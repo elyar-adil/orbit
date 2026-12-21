@@ -16,7 +16,6 @@ jobs:
         with:
           run-id: ${{ inputs.run_id }}
           github-token: ${{ github.token }}
-          pattern: mac-arm64
           merge-multiple: true
       - env:
           GH_TOKEN: ${{ github.token }}
@@ -25,7 +24,14 @@ jobs:
         run: |
           archive=Orbit-tauri-mac-arm64.zip
           unzip -tq "$archive"
-          sha256sum "$archive" > SHA256SUMS.txt
-          wc -c "$archive"
+          shopt -s nullglob
+          assets=("$archive" *.exe *.deb)
+          sha256sum "${assets[@]}" > SHA256SUMS.txt
+          wc -c "${assets[@]}"
+          if gh release view v2.0.0-preview.1 >/dev/null 2>&1; then
+            gh release upload v2.0.0-preview.1 *.exe *.deb
+            gh release upload v2.0.0-preview.1 SHA256SUMS.txt --clobber
+            exit 0
+          fi
           source=$(gh run view "$BUILD_RUN" --json headSha --jq .headSha)
-          gh release create v2.0.0-preview.1 --prerelease --target "$source" --title 'Orbit 2.0.0 · Tauri Preview' --notes 'Apple Silicon preview. Uses the system WebView and bundles the Orbit Node.js backend. Existing Electron chat history is not imported. Ad hoc signed, not notarized.' "$archive" SHA256SUMS.txt
+          gh release create v2.0.0-preview.1 --prerelease --target "$source" --title 'Orbit 2.0.0 · Tauri Preview' --notes 'Apple Silicon preview. Uses the system WebView and bundles the Orbit Node.js backend. Existing Electron chat history is not imported. Ad hoc signed, not notarized.' "${assets[@]}" SHA256SUMS.txt
