@@ -98,6 +98,16 @@ app.on("browser-window-created", (_, w) => {
           "document.querySelector('.projectPath')?.textContent.endsWith('/repo')",
         );
         await wait("!!document.querySelector('#soloEngine')");
+        assert(
+          await js(`
+          getComputedStyle(document.querySelector("main > header")).webkitAppRegion === "drag" &&
+          getComputedStyle(document.querySelector("#side")).webkitAppRegion === "no-drag" &&
+          document.querySelector("#side").getBoundingClientRect().right <= innerWidth - 150
+        `),
+        );
+        await js('document.querySelector("#collapse").click()');
+        assert(await js('document.querySelector("#expand").offsetWidth > 0'));
+        await js('document.querySelector("#expand").click()');
         if (process.env.ORBIT_SHOTS)
           await js(
             "new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>r(true))))",

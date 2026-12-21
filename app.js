@@ -741,6 +741,7 @@ window.onbeforeunload = (e) => {
   }
 };
 paint();
+document.body.classList.add(window.orbit.mac ? "mac" : "overlay");
 if (window.orbit.mac) $("kbd").textContent = "⌘ K";
 async function boot() {
   await loadGroups();

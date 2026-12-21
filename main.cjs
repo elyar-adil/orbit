@@ -100,7 +100,18 @@ function create() {
     minWidth: 920,
     minHeight: 600,
     title: "Orbit",
-    backgroundColor: "#111216",
+    backgroundColor: "#161718",
+    titleBarStyle: "hidden",
+    autoHideMenuBar: true,
+    ...(mac
+      ? { trafficLightPosition: { x: 16, y: 19 }, titleBarOverlay: true }
+      : {
+          titleBarOverlay: {
+            color: "#161718",
+            symbolColor: "#c6c8cc",
+            height: 52,
+          },
+        }),
     webPreferences: {
       preload: path.join(__dirname, "preload.cjs"),
       sandbox: true,
@@ -138,6 +149,15 @@ function create() {
             }, 100)
           })
         `);
+        if (mac) {
+          const controls = win.getWindowButtonPosition();
+          const safe = await win.webContents.executeJavaScript(`
+            document.querySelector("aside header svg").getBoundingClientRect().left >= 84 &&
+            getComputedStyle(document.querySelector("#collapse")).webkitAppRegion === "no-drag"
+          `);
+          if (!safe || controls?.x !== 16 || controls?.y !== 19)
+            throw new Error("Window control layout failed");
+        }
         const pty = require("node-pty").spawn("/bin/echo", ["OrbitPTY"], {
           cwd: app.getPath("temp"),
         });

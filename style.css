@@ -1415,3 +1415,45 @@ main:has(#team:not([hidden])) footer {
 .avatar.raven {
   filter: saturate(1.7) brightness(1.65) contrast(0.9);
 }
+
+/* Native window buttons share the first row with the workspace. */
+aside > header,
+main > header,
+article > header,
+.starting main::before {
+  -webkit-app-region: drag;
+  user-select: none;
+}
+header button,
+header [popover],
+#chatTools,
+#location {
+  -webkit-app-region: no-drag;
+}
+.starting main::before {
+  content: "";
+  flex: 0 0 53px;
+}
+.mac {
+  --lights: max(92px, env(titlebar-area-x, 92px));
+}
+.mac aside > header {
+  padding-left: calc(var(--lights) - 10px);
+}
+.mac.leftOff main > header {
+  padding-left: var(--lights);
+}
+.overlay main > header {
+  padding-right: max(
+    156px,
+    calc(100vw - env(titlebar-area-width, 100vw) + 12px)
+  );
+}
+@media (min-width: 981px) {
+  .overlay:not(.rightOff) main > header {
+    margin-right: -264px;
+  }
+  .overlay article {
+    margin-top: 53px;
+  }
+}
