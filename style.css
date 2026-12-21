@@ -547,16 +547,10 @@ h2 {
 .avatar {
   width: 35px;
   height: 35px;
-  display: grid;
-  place-items: center;
   border-radius: 10px;
-  color: var(--bot);
-  background: color-mix(in srgb, var(--bot) 15%, transparent);
+  background: url("./animals.png") no-repeat;
+  background-size: 300% 300%;
   flex: none;
-}
-.avatar svg {
-  height: 21px;
-  width: 21px;
 }
 .role .row > u,
 .lane .row > u {
@@ -1130,21 +1124,6 @@ select:focus-visible {
   padding: 2px 4px;
   border-radius: 3px;
 }
-#records .avatar {
-  width: 28px;
-  height: 28px;
-  border-radius: 50%;
-}
-
-#records .avatar svg {
-  width: 16px;
-  height: 16px;
-}
-#records .recentLabel {
-  display: block;
-  padding: 20px 10px 8px;
-  color: var(--muted);
-}
 #records button > div:not(.avatar) {
   min-width: 0;
   text-align: left;
@@ -1306,8 +1285,8 @@ main:has(#team:not([hidden])) footer {
 }
 #records .avatar {
   border-radius: 8px;
-  background: transparent;
-  width: 18px;
+  width: 32px;
+  height: 32px;
 }
 #records button u {
   font-size: 13px;

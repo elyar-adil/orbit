@@ -800,17 +800,16 @@ function choice(parent, items, value, fn) {
   s.onchange = () => fn(s.value);
   return s;
 }
-function badge(parent, b) {
+// Stable positions in the 3 × 3 portrait sheet, independent of chat order.
+const portraits = { codex: 0, claude: 1, gemini: 2, opencode: 3 };
+const teamPortraits = [5, 4, 6, 7, 8, 0];
+function badge(parent, b, direct = false) {
   parent.style.setProperty("--bot", colors[b.color % colors.length]);
   const a = el("div", parent);
   a.className = "avatar";
-  a.append(
-    icon(
-      ["orbit", "code-xml", "scan-search", "flask-conical", "sparkles", "bot"][
-        b.color % 6
-      ],
-    ),
-  );
+  a.setAttribute("aria-hidden", "true");
+  const tile = (direct ? portraits[b.agent] : teamPortraits[b.color]) ?? 0;
+  a.style.backgroundPosition = `${(tile % 3) * 50}% ${Math.floor(tile / 3) * 50}%`;
 }
 async function loadGroups() {
   db = await new Promise((ok, fail) => {
@@ -853,7 +852,7 @@ function records(p) {
         r.dataset.agent = b.agent;
         listed.add(b.agent);
       }
-      badge(r, b);
+      badge(r, b, g.mode === "solo");
       const label = el("div", r);
       el("u", label, b.name);
       const preview = b.log.findLast((m) => m.kind === "user");
@@ -880,7 +879,7 @@ function records(p) {
     if (!engines[agent] || (listed.has(agent) && !composing)) continue;
     const contact = el("button", box);
     contact.dataset.agent = agent;
-    badge(contact, { color: Object.keys(engines).indexOf(agent) });
+    badge(contact, { agent, color: Object.keys(engines).indexOf(agent) }, true);
     const label = el("div", contact);
     el("u", label, engines[agent]);
     small(label, "新对话");
@@ -1146,7 +1145,9 @@ function renderSetup(p) {
       agent: p.agents[0] || "codex",
       model: "",
       memory: "",
-      color: roster.length,
+      color: teamPortraits.findIndex(
+        (_, i) => !roster.some((b) => b.color === i),
+      ),
     });
     storeTeam();
     teamView(p);
@@ -1704,7 +1705,7 @@ function renderGroup(g) {
     lane.className =
       "lane" + (!g.approval && focusBot !== "all" ? " focused" : "");
     const h = row(lane);
-    badge(h, b);
+    badge(h, b, g.mode === "solo");
     const who = el("div", h);
     who.style.minWidth = "0";
     el("u", who, b.name).style.display = "block";
