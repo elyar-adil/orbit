@@ -473,7 +473,7 @@ h2 {
   font-size: 12px;
   color: #aaa5b8;
 }
-#scope input {
+#scope input:not([type="checkbox"]) {
   width: auto;
   accent-color: #b59af6;
   margin: 0;
@@ -930,4 +930,203 @@ button:focus-visible,
 input:focus-visible,
 select:focus-visible {
   outline: 2px solid var(--violet);
+}
+
+/* Conversations occupy the sidebar. Project actions stay next to the project list. */
+.sidebar-heading,
+.sidebar-footer {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  padding: 4px 5px;
+}
+.sidebar-heading strong {
+  font-size: 12px;
+  font-weight: 550;
+  color: var(--muted);
+}
+.sidebar-heading #new {
+  background: transparent;
+  color: inherit;
+}
+.sidebar-heading #new:hover {
+  background: #25242e;
+}
+#records {
+  flex: 1;
+  max-height: none;
+}
+#records:empty::before {
+  content: "暂无会话";
+  display: block;
+  padding: 9px;
+  color: var(--muted);
+  font-size: 12px;
+}
+#projects {
+  max-height: 26%;
+  min-height: 0;
+  border-top: 1px solid var(--line);
+  padding-top: 6px;
+}
+.sidebar-footer {
+  justify-content: space-between;
+  border-top: 1px solid var(--line);
+}
+#project-menu {
+  position: relative;
+}
+#project-menu summary,
+.model-picker summary {
+  cursor: pointer;
+  padding: 6px 8px;
+  border-radius: 6px;
+}
+#project-menu summary:hover,
+.model-picker summary:hover {
+  background: #2a2934;
+}
+.project-actions,
+.model-popup {
+  position: absolute;
+  bottom: calc(100% + 6px);
+  left: 0;
+  z-index: 8;
+  border: 1px solid #393842;
+  border-radius: 9px;
+  background: #1b1c23;
+  padding: 6px;
+  box-shadow: 0 10px 24px #0006;
+}
+.project-actions button {
+  width: 100%;
+}
+#scope {
+  min-width: 0;
+}
+#scope select,
+#scope input:not([type="checkbox"]) {
+  max-width: 170px;
+}
+#scope input:not([type="checkbox"]) {
+  margin: 0;
+  width: 132px;
+  padding: 5px 8px;
+}
+.model-picker {
+  position: relative;
+  min-width: 0;
+  max-width: 230px;
+}
+.model-picker summary {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.model-popup {
+  width: min(350px, 70vw);
+}
+.model-popup input,
+#scope .model-popup input {
+  width: 100%;
+  max-width: none;
+  margin: 0 0 6px;
+}
+.model-options {
+  max-height: 220px;
+  overflow: auto;
+}
+.model-options button {
+  display: block;
+  width: 100%;
+  text-align: left;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.role .model-popup,
+#fields .model-popup {
+  position: static;
+  width: 100%;
+}
+.role .row > div {
+  min-width: 0;
+}
+.soloArea {
+  width: min(640px, 100%);
+  gap: 6px;
+  padding: 24px;
+}
+.soloArea h2 {
+  font-size: 26px;
+}
+.agent-connection {
+  margin-top: 10px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.agent-connection summary {
+  cursor: pointer;
+  width: fit-content;
+}
+.agent-connection pre {
+  user-select: all;
+}
+.first-commit {
+  width: fit-content;
+}
+#team:has(#soloTab.active) #compose {
+  width: min(780px, 100%);
+  align-self: center;
+}
+#team:has(#soloTab.active) .lane {
+  border: 0;
+  background: transparent;
+}
+#team:has(#soloTab.active) .log {
+  width: min(780px, 100%);
+  margin: 0 auto;
+  padding: 18px 8px;
+}
+.log .markdown {
+  white-space: normal;
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+}
+.log .markdown p {
+  margin: 0 0 0.7em;
+}
+.log .markdown h1,
+.log .markdown h2,
+.log .markdown h3 {
+  font-size: 1.1em;
+  margin: 0.8em 0 0.4em;
+}
+.log .markdown blockquote {
+  margin: 0.6em 0;
+  padding-left: 12px;
+  border-left: 2px solid #646078;
+  color: #b6b3c8;
+}
+.log .markdown ul,
+.log .markdown ol {
+  padding-left: 24px;
+}
+.log .markdown table {
+  border-collapse: collapse;
+  display: block;
+  overflow: auto;
+}
+.log .markdown th,
+.log .markdown td {
+  border: 1px solid var(--line);
+  padding: 5px 8px;
+  text-align: left;
+}
+.log .markdown a {
+  color: #bcadf4;
+}
+.log .markdown :not(pre) > code {
+  background: #272631;
+  padding: 2px 4px;
+  border-radius: 3px;
 }

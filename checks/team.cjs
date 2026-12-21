@@ -39,6 +39,15 @@ process.stdin.setEncoding('utf8').on('data',s=>p+=s).on('end',()=>{
 `,
   { mode: 0o755 },
 );
+fs.writeFileSync(
+  path.join(root, "opencode"),
+  [
+    "#!/usr/bin/env node",
+    'if (process.argv[2] === "models") console.log("openai/gpt-test\\nanthropic/claude-test");',
+    'else {process.stdin.resume(); process.stdin.on("end",()=>{require("fs").writeFileSync("result.txt",process.cwd()); console.log(JSON.stringify({type:"text",part:{text:"## 任务完成\\n\\n- **已验证**\\n\\n<script>blocked</script>"}}))})}',
+  ].join("\n"),
+  { mode: 0o755 },
+);
 process.env.PATH = root + ":" + process.env.PATH;
 const timeout = setTimeout(() => {
   console.error("Timeout");
@@ -49,7 +58,17 @@ app.on("browser-window-created", (_, w) => {
   c.on("console-message", (_, d) => console.log(d.message));
   const js = (code) => c.executeJavaScript(code);
   async function wait(code) {
-    while (!(await js(code))) await new Promise((r) => setTimeout(r, 100));
+    const deadline = Date.now() + 5000;
+    while (!(await js(code))) {
+      if (Date.now() > deadline)
+        throw Error(
+          "UI did not reach " +
+            code +
+            "\n" +
+            (await js("document.body.innerText.slice(-1200)")),
+        );
+      await new Promise((r) => setTimeout(r, 100));
+    }
   }
   let stage = 0;
   c.on("did-finish-load", async () => {
@@ -97,15 +116,37 @@ app.on("browser-window-created", (_, w) => {
           await js("document.querySelector('#brief').value"),
           "@hello.js ",
         );
+        await js(
+          "const engine = document.querySelector('#soloEngine'); engine.value = 'opencode'; engine.dispatchEvent(new Event('change')); document.querySelector('#soloModel summary').click()",
+        );
+        await wait(
+          "document.querySelector('.model-options')?.textContent.includes('anthropic/claude-test')",
+        );
+        await js(
+          "Array.from(document.querySelectorAll('.model-options button')).find(b=>b.textContent==='anthropic/claude-test').click()",
+        );
+        assert.equal(
+          await js("document.querySelector('#soloModel').value"),
+          "anthropic/claude-test",
+        );
         await js("document.querySelector('#dispatch').click()");
         await wait("document.body.innerText.includes('任务完成')");
         assert.equal(await js("document.querySelectorAll('.lane').length"), 1);
+        assert(
+          await js(
+            "!!document.querySelector('.markdown h2') && !!document.querySelector('.markdown li strong') && !document.querySelector('.markdown script')",
+          ),
+        );
         assert.equal(
           fs.readFileSync(path.join(repo, "result.txt"), "utf8"),
           fs.realpathSync(repo),
         );
         fs.unlinkSync(path.join(repo, "result.txt"));
         await js("document.querySelector('#teamTab').click()");
+        assert.equal(await js('document.querySelectorAll(".role").length'), 0);
+        await js(
+          'Array.from(document.querySelectorAll("#board button")).find(b=>b.textContent.includes("使用三人模板")).click()',
+        );
         await wait('document.querySelectorAll(".role").length===3');
         await js(
           "document.querySelector('#brief').value='工作流集成测试';document.querySelector('#dispatch').click()",

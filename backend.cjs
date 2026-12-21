@@ -60,6 +60,31 @@ function command({ target, root, port }, interactive = false, args = []) {
 }
 
 function request(q) {
+  if (q.op === "opencodeModels") {
+    const [bin, args] = command(q, true, ["opencode", "models"]);
+    if (q.target) args[args.indexOf("-tt")] = "-T";
+    return new Promise((resolve, reject) => {
+      execFile(
+        bin,
+        args,
+        {
+          cwd: q.target ? undefined : q.root,
+          windowsHide: true,
+          timeout: 30000,
+          maxBuffer: 2 * 1024 * 1024,
+          env: { ...process.env, NO_COLOR: "1" },
+        },
+        (err, out) => {
+          if (err) return reject(Error("无法读取 OpenCode 模型列表"));
+          const ids = out
+            .split(/\r?\n/)
+            .map((line) => line.trim())
+            .filter((line) => /^[\w.-]+\/[^\s/]+(?:\/[^\s/]+)*$/.test(line));
+          resolve([...new Set(ids)].sort());
+        },
+      );
+    });
+  }
   if (!q.target) return local(q);
   return new Promise((resolve, reject) => {
     const [bin, args] = command(q);

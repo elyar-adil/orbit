@@ -1,3 +1,5 @@
+import MarkdownIt from "markdown-it";
+import { modelControl } from "./model-catalog.js";
 import "./style.css";
 import "./art.js";
 import { createIcons, icons } from "lucide";
@@ -172,7 +174,12 @@ async function pick() {
   const root = await window.orbit.pick();
   if (root) await connect({ root });
 }
-$("#openLocal").onclick = $("#add").onclick = pick;
+$("#openLocal").onclick = pick;
+$("#project-menu")
+  .querySelector(".project-actions")
+  .addEventListener("click", () => {
+    $("#project-menu").open = false;
+  });
 function prepareProject(clone) {
   const fields = clone
     ? [["remote", "仓库地址（HTTPS 或 SSH，使用已有凭据）"]]
@@ -875,20 +882,7 @@ function teamView(p) {
     selectedGroup = null;
     focusBot = null;
     isolated = !!p.head;
-    roster =
-      JSON.parse(localStorage["team:" + projectKey] || "null") ||
-      [
-        ["协调者", "分析目标，拆解任务，汇总交付结果与风险。"],
-        ["开发工程师", "负责核心实现，遵循现有项目结构，说明改动文件。"],
-        ["测试工程师", "独立设计边界用例并编写测试，报告运行结果。"],
-      ].map(([name, role], i) => ({
-        name,
-        role,
-        agent: p.agents[i] || p.agents[0] || "codex",
-        model: "",
-        memory: "",
-        color: i,
-      }));
+    roster = JSON.parse(localStorage["team:" + projectKey] || "null") || [];
     mode.value = "solo";
   }
   const draftKey = selectedGroup?.id || projectKey;
@@ -931,91 +925,94 @@ function soloProfile() {
     role: "根据用户要求完成当前项目的开发任务，说明改动和实际验证结果。",
   };
 }
+const markdown = new MarkdownIt({ html: false, breaks: true });
+markdown.disable("image");
+
+function mountModel(parent, p, engine, value, onChange) {
+  return modelControl(parent, {
+    project: p,
+    engine,
+    value,
+    change: onChange,
+    load: (project) => api(project, "opencodeModels"),
+  });
+}
+
 function renderSolo(p) {
   const area = el("div", board);
   area.className = "soloArea";
-  const top = row(area);
-  badge(top, { color: 1 });
-  el("h2", top, name(p));
+  el("h2", area, name(p));
   const path = el("div", area, (p.target || "本地") + " · " + p.root);
   path.className = "projectPath";
-  const tools = row(area, "localTools");
-  btn(tools, "square-terminal", "打开终端", () => launch());
-  btn(tools, "files", "浏览文件", () => {
-    document.body.classList.remove("rightOff");
-    panel("files");
-  });
-  if (p.repository)
-    btn(
-      tools,
-      "git-branch",
-      p.head ? p.branch || p.head.slice(0, 8) : "准备首次提交",
-      () => {
-        document.body.classList.remove("rightOff");
-        panel("git");
-      },
-    );
-  const panelBox = el("div", area);
-  panelBox.className = "setupGuide";
-  const header = row(panelBox);
-  el("strong", header, "连接开发助手");
-  el("b", header);
-  btn(header, "refresh-cw", "重新检测", () => connect(p));
+  if (p.repository && !p.head) {
+    const firstCommit = btn(area, "git-branch", "准备首次提交", () => {
+      document.body.classList.remove("rightOff");
+      panel("git");
+    });
+    firstCommit.className = "first-commit";
+  }
   const engineKey = "preferred:" + projectKey;
-  const activeEngine = p.agents.includes(localStorage[engineKey])
+  const activeEngine = Object.hasOwn(engines, localStorage[engineKey])
     ? localStorage[engineKey]
     : p.agents[0] || "codex";
-  const fields = row(panelBox);
   const engine = choice(
-    fields,
-    Object.entries(engines).map(([k, v]) => [
+    scope,
+    Object.entries(engines).map(([k, label]) => [
       k,
-      v + (p.agents.includes(k) ? "" : " · 未检测到"),
+      label + (p.agents.includes(k) ? "" : " · 未安装"),
     ]),
     activeEngine,
-    (k) => {
-      localStorage[engineKey] = k;
+    (key) => {
+      localStorage[engineKey] = key;
       draw();
     },
   );
   engine.id = "soloEngine";
   engine.setAttribute("aria-label", "引擎");
-  const model = el("input", fields);
-  model.id = "soloModel";
-  model.placeholder = "默认模型（可选填型号）";
-  model.onchange = () =>
-    (localStorage["model:" + projectKey + engine.value] = model.value.trim());
-  const details = el("div", panelBox);
-  details.className = "hint";
+  const modelSlot = el("div", scope);
+  const details = el("details", area);
+  details.className = "agent-connection";
+  el("summary", details, "引擎设置");
+  const help = el("div", details);
+  help.className = "hint";
   function draw() {
-    const k = engine.value,
-      installed = p.agents.includes(k);
-    model.value = localStorage["model:" + projectKey + k] || "";
-    details.replaceChildren();
-    const packages = {
-      codex: "@openai/codex",
-      claude: "@anthropic-ai/claude-code",
-      gemini: "@google/gemini-cli",
-      opencode: "opencode-ai",
-    };
+    const key = engine.value;
+    const installed = p.agents.includes(key);
+    const modelKey = "model:" + projectKey + key;
+    modelSlot.replaceChildren();
+    const control = mountModel(
+      modelSlot,
+      p,
+      key,
+      localStorage[modelKey] || "",
+      (value) => {
+        localStorage[modelKey] = value;
+      },
+    );
+    control.id = "soloModel";
+    help.replaceChildren();
+    details.open = !installed;
     if (installed) {
-      details.append("已在目标机器找到 " + engines[k] + "。登录状态尚未验证。");
-      btn(details, "log-in", "打开 CLI 登录或检查账号", () => launch(k));
+      btn(help, "log-in", "在终端登录或检查账号", () => launch(key));
     } else {
-      details.append(
-        "在项目所在机器的终端中安装所选工具，完成登录后重新检测。可用 npm 安装：",
+      const packages = {
+        codex: "@openai/codex",
+        claude: "@anthropic-ai/claude-code",
+        gemini: "@google/gemini-cli",
+        opencode: "opencode-ai",
+      };
+      help.append(
+        "在" + (p.target ? "远程主机" : "本机") + "安装并登录 " + engines[key],
       );
-      el("pre", details, "npm install -g " + packages[k] + "\n" + k);
+      el("pre", help, "npm install -g " + packages[key]);
     }
+    btn(help, "refresh-cw", "重新检测引擎", () => connect(p));
     $("#dispatch").disabled = !installed;
     paint();
   }
   draw();
-  brief.placeholder =
-    "描述任务，输入 @ 引用文件。" +
-    (window.orbit.mac ? "⌘" : "Ctrl") +
-    " + Enter 发送";
-  $("#dispatch").lastChild.textContent = "开始对话";
+  brief.placeholder = "描述任务，输入 @ 引用文件";
+  $("#dispatch").lastChild.textContent = "发送";
 }
 let mentionSeq = 0;
 const suggestions = el("div", $("#compose"));
@@ -1098,6 +1095,27 @@ function renderSetup(p) {
     storeTeam();
     teamView(p);
   });
+  if (!roster.length) {
+    el("div", board, "按任务添加需要的成员，或使用模板后再调整。").className =
+      "hint";
+    btn(actions, "layout-template", "使用三人模板", () => {
+      roster = [
+        ["协调者", "拆解任务并汇总结果"],
+        ["开发", "实现指定改动"],
+        ["测试", "设计测试并记录验证结果"],
+      ].map(([name, role], color) => ({
+        name,
+        role,
+        color,
+        agent: p.agents[0] || "codex",
+        model: "",
+        memory: "",
+      }));
+      storeTeam();
+      teamView(p);
+    });
+    $("#dispatch").disabled = true;
+  }
   const deck = el("div", board);
   deck.className = "deck";
   roster.forEach((b, i) => {
@@ -1128,25 +1146,29 @@ function renderSetup(p) {
         teamView(p);
       }).title = "移出团队";
     const engine = row(card);
+    const drawModel = () => {
+      modelSlot.replaceChildren();
+      mountModel(modelSlot, p, b.agent, b.model, (value) => {
+        b.model = value;
+        storeTeam();
+      });
+    };
     choice(
       engine,
-      Object.entries(engines).map(([k, v]) => [
-        k,
-        v + (p.agents.includes(k) ? "" : " · 未安装"),
+      Object.entries(engines).map(([key, label]) => [
+        key,
+        label + (p.agents.includes(key) ? "" : " · 未安装"),
       ]),
       b.agent,
-      (v) => {
-        b.agent = v;
+      (value) => {
+        b.agent = value;
+        b.model = "";
         storeTeam();
+        drawModel();
       },
     );
-    const model = el("input", engine);
-    model.placeholder = "默认模型";
-    model.value = b.model;
-    model.oninput = () => {
-      b.model = model.value.trim();
-      storeTeam();
-    };
+    const modelSlot = el("div", engine);
+    drawModel();
     const role = el("textarea", card);
     role.rows = 3;
     role.value = b.role;
@@ -1428,9 +1450,11 @@ function renderLog(b) {
     block.className = "msg " + m.kind;
     if (m.kind === "error") block.classList.add("failed");
     if (m.kind === "tool") block.append("› ");
-    for (const [i, chunk] of m.body.split("```").entries()) {
-      if (i % 2) el("pre", block, chunk);
-      else block.append(chunk);
+    if (m.kind === "reply") {
+      block.classList.add("markdown");
+      block.innerHTML = markdown.render(m.body);
+    } else {
+      block.append(m.body);
     }
   }
   if (busy(b)) small(log, "正在处理…");
@@ -1508,30 +1532,41 @@ async function review(g, b) {
   d.showModal();
 }
 function swap(g, b) {
-  modal(
-    "切换引擎并带入上下文",
-    [["model", "模型（可选）", b.model]],
-    ({ model, engine }) => {
-      b.session = null;
-      b.agent = engine;
-      b.model = model;
-      remember(
-        g,
-        b,
-        "tool",
-        "已切换到 " + engine + "，下一轮带入原始目标和近期对话。",
-      );
-      refresh(g);
+  let model = b.model;
+  modal("切换引擎并带入上下文", [], ({ engine }) => {
+    if (!engine) throw Error("当前工作环境没有检测到可用引擎");
+    b.session = null;
+    b.agent = engine;
+    b.model = model;
+    remember(
+      g,
+      b,
+      "tool",
+      "已切换到 " + engine + "，下一轮带入原始目标和近期对话。",
+    );
+    refresh(g);
+  });
+  const fields = $("#fields");
+  const draw = () => {
+    models.replaceChildren();
+    mountModel(models, { ...g.p, ...b.work }, select.value, model, (value) => {
+      model = value;
+    });
+  };
+  const select = choice(
+    fields,
+    current.agents.map((a) => [a, engines[a]]),
+    current.agents.includes(b.agent) ? b.agent : current.agents[0],
+    () => {
+      model = "";
+      draw();
     },
   );
-  const select = choice(
-    $("#fields"),
-    current.agents.map((a) => [a, engines[a]]),
-    b.agent,
-    () => {},
-  );
+  if (select.value !== b.agent) model = "";
   select.name = "engine";
   select.required = true;
+  const models = el("div", fields);
+  draw();
 }
 function retry(g, b) {
   if (b.retry?.taskType === "plan") return plan(g);
@@ -1664,6 +1699,13 @@ function renderGroup(g) {
     (v) => (g.receiver = v),
   );
   if (focusBot) receiver.value = focusBot;
+  if (g.bots.length === 1) {
+    receiver.hidden = true;
+    small(
+      scope,
+      [engines[g.bots[0].agent], g.bots[0].model].filter(Boolean).join(" · "),
+    );
+  }
   brief.placeholder = "继续追问，或选择全体成员发送补充要求…";
   $("#dispatch").lastChild.textContent = "发送";
   $("#dispatch").disabled = !!g.approval;
@@ -1704,6 +1746,7 @@ async function dispatch() {
     return Promise.all(recipients.map((b) => run(g, b, text)));
   }
   const members = mode.value === "solo" ? [soloProfile()] : roster;
+  if (!members.length) return notice("请先添加成员");
   if (members.some((b) => !current.agents.includes(b.agent)))
     return notice("部分引擎未安装，请切换引擎或重新检测");
   if (mode.value === "lead" && roster.length < 2)

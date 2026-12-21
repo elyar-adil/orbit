@@ -14,24 +14,46 @@
         <i data-lucide="orbit"></i><strong>Orbit</strong><b></b
         ><button id="collapse" title="折叠侧栏" data-icon="panel-left"></button>
       </header>
-      <button id="new" data-icon="square-pen">
-        新建任务<b></b><kbd>Ctrl K</kbd>
-      </button>
-      <button id="openLocal" data-icon="folder-open">打开本地文件夹</button>
-      <button id="init" data-icon="folder-plus">新建本地仓库</button>
-      <button id="clone" data-icon="git-fork">克隆仓库</button>
-      <button id="inbox" data-icon="inbox">
-        任务收件箱<b></b><small id="attention"></small></button
-      ><button id="ssh" data-icon="monitor">SSH 远程连接</button>
-      <label
-        >项目<b></b
-        ><button id="add" title="打开本地文件夹" data-icon="plus"></button
-      ></label>
-      <div id="projects"></div>
-      <label>任务记录<b></b><small id="count"></small></label>
+      <div class="sidebar-heading">
+        <strong>会话</strong><small id="count"></small><b></b>
+        <button
+          id="inbox"
+          title="任务收件箱"
+          aria-label="任务收件箱"
+          data-icon="inbox"
+        >
+          <small id="attention"></small>
+        </button>
+        <button
+          id="new"
+          title="新建会话"
+          aria-label="新建会话"
+          data-icon="square-pen"
+        >
+          <kbd hidden>Ctrl K</kbd>
+        </button>
+      </div>
       <div id="records"></div>
-      <b></b>
-      <button id="settings" data-icon="settings">设置</button>
+      <div id="projects"></div>
+      <div class="sidebar-footer">
+        <details id="project-menu">
+          <summary>项目</summary>
+          <div class="project-actions">
+            <button id="openLocal" data-icon="folder-open">
+              打开本地文件夹
+            </button>
+            <button id="init" data-icon="folder-plus">新建本地仓库</button>
+            <button id="clone" data-icon="git-fork">克隆仓库</button>
+            <button id="ssh" data-icon="monitor">SSH 远程连接</button>
+          </div>
+        </details>
+        <button
+          id="settings"
+          title="设置"
+          aria-label="设置"
+          data-icon="settings"
+        ></button>
+      </div>
     </aside>
     <main>
       <header>

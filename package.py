@@ -30,6 +30,12 @@ with tempfile.TemporaryDirectory() as d:
         (base/'Electron.app').rename(bundle)
         contents=bundle/'Contents'
         resources=contents/'Resources'
+        # The app currently ships Chinese and English UI text. Retain their
+        # Chromium resources before signing the modified framework.
+        framework_resources=contents/'Frameworks/Electron Framework.framework/Versions/A/Resources'
+        for locale in framework_resources.glob('*.lproj'):
+            if locale.stem not in {'en','en_US','en-US','en_GB','en-GB','zh_CN','zh-CN','zh_TW','zh-TW','zh_HK','zh-HK','Base'}:
+                shutil.rmtree(locale)
         plist=contents/'Info.plist'
         props=plistlib.loads(plist.read_bytes())
         props.update(CFBundleName='Orbit',CFBundleDisplayName='Orbit',CFBundleIdentifier='studio.orbit.desktop',CFBundleShortVersionString=version,CFBundleVersion=version,CFBundleExecutable='Orbit')
