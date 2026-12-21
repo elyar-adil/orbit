@@ -23,7 +23,9 @@ jobs:
           GH_REPO: ${{ github.repository }}
           BUILD_RUN: ${{ inputs.run_id }}
         run: |
-          find . -maxdepth 4 -type f
+          while IFS= read -r path; do
+            if [[ $(dirname "$path") != "." ]]; then mv "$path" .; fi
+          done < <(find . -type f \( -name "*.exe" -o -name "*.deb" -o -name "Orbit-tauri-mac-arm64.zip" \))
           archive=Orbit-tauri-mac-arm64.zip
           unzip -tq "$archive"
           shopt -s nullglob
