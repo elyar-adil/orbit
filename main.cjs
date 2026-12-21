@@ -24,6 +24,15 @@ function handle(name, fn) {
   });
 }
 handle("request", request);
+handle("createProject", async (data) => {
+  const selection = await dialog.showOpenDialog(win, {
+    title: "选择项目的上级文件夹",
+    buttonLabel: "在此创建",
+    properties: ["openDirectory", "createDirectory"],
+  });
+  if (selection.canceled || !selection.filePaths.length) return null;
+  return require("./projects.cjs").createProject(selection.filePaths[0], data);
+});
 handle("workspace", () => {
   const root = path.join(app.getPath("userData"), "Projects");
   fs.mkdirSync(root, { recursive: true });
@@ -122,7 +131,7 @@ function create() {
         await win.webContents.executeJavaScript(`
           new Promise((resolve) => {
             const t = setInterval(() => {
-              if (document.querySelector(".role") && window.orbit) {
+              if (document.querySelector("#start:not([hidden]), #soloEngine, .role") && window.orbit) {
                 clearInterval(t);
                 resolve(true);
               }
@@ -134,7 +143,7 @@ function create() {
         });
         let output = "";
         pty.onData((s) => (output += s));
-        pty.onExit(({exitCode}) => {
+        pty.onExit(({ exitCode }) => {
           clearTimeout(deadline);
           const ok = exitCode === 0 && output.includes("OrbitPTY");
           console.log("Orbit smoke test", ok ? "passed" : "failed");
@@ -177,6 +186,8 @@ app.whenReady().then(() => {
       {
         label: "项目",
         submenu: [
+          action("新建本地仓库…", "CmdOrCtrl+Shift+N", "init"),
+          action("克隆仓库…", undefined, "clone"),
           action("打开文件夹…", "CmdOrCtrl+O", "folder"),
           action("SSH 远程连接…", "CmdOrCtrl+Shift+O", "ssh"),
           action("新建会话", "CmdOrCtrl+K", "new"),

@@ -107,6 +107,13 @@ async function local(q) {
       return {
         root,
         agents: available.filter(Boolean),
+        head: (
+          await git("rev-parse", "--verify", "HEAD").catch(() => "")
+        ).trim(),
+        repository:
+          (
+            await git("rev-parse", "--is-inside-work-tree").catch(() => "")
+          ).trim() === "true",
         branch: (await git("branch", "--show-current").catch(() => "")).trim(),
       };
     }

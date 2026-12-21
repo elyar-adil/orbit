@@ -172,16 +172,81 @@ async function pick() {
   const root = await window.orbit.pick();
   if (root) await connect({ root });
 }
-$("#add").onclick = pick;
+$("#openLocal").onclick = $("#add").onclick = pick;
+function prepareProject(clone) {
+  const fields = clone
+    ? [["remote", "仓库地址（HTTPS 或 SSH，使用已有凭据）"]]
+    : [];
+  fields.push(["name", "新目录名称"]);
+  modal(clone ? "克隆仓库" : "新建本地仓库", fields, async (data) => {
+    const busy = $("#modal .primary");
+    busy.textContent = clone ? "正在克隆…" : "正在创建…";
+    try {
+      const root = await window.orbit.createProject(data);
+      if (root) await connect({ root });
+    } finally {
+      busy.textContent = "选择上级目录";
+    }
+  });
+  $("#modal .primary").textContent = "选择上级目录";
+  if (clone) {
+    const f = $("#modal").elements;
+    f.remote.oninput = () => {
+      if (!f.namedItem("name").dataset.edited)
+        f.namedItem("name").value = f.remote.value
+          .trim()
+          .split(/[/:]/)
+          .pop()
+          .replace(/\.git$/, "");
+    };
+    f.namedItem("name").oninput = () =>
+      (f.namedItem("name").dataset.edited = "yes");
+  }
+}
+$("#clone").onclick = () => prepareProject(true);
+$("#init").onclick = () => prepareProject(false);
+document
+  .querySelectorAll("[data-action]")
+  .forEach((b) => (b.onclick = () => $("#" + b.dataset.action).click()));
+$("#scratch").onclick = () => launch();
+function welcome() {
+  document.body.classList.add("starting");
+  $("#sky").append($("canvas"));
+  $("#start").hidden = false;
+  $("#location").textContent = "Orbit";
+  const list = $("#recent");
+  list.replaceChildren();
+  if (projects.length) small(list, "最近项目");
+  for (const p of projects.slice(0, 4))
+    btn(
+      list,
+      p.target ? "monitor" : "folder",
+      (p.target || "本地") + " · " + p.root,
+      () => connect(p),
+    );
+  sidebar();
+}
+
 window.orbit.onAction((action) => {
-  if (action === "folder") pick();
+  if (action === "clone" || action === "init")
+    prepareProject(action === "clone");
+  else if (action === "folder") pick();
   else if (action === "ssh") sshList();
   else if (action === "shell") launch();
   else if (action === "new") $("#new").click();
 });
 
+let connecting = 0;
 async function connect(config) {
-  const info = await api(config, "info");
+  const seq = ++connecting;
+  let info;
+  try {
+    info = await api(config, "info");
+  } catch (err) {
+    if (seq !== connecting) return;
+    throw err;
+  }
+  if (seq !== connecting) return;
   let p = projects.find(
     (p) =>
       p.target === config.target &&
@@ -205,7 +270,10 @@ function sidebar() {
     let b = btn(list, p.target ? "monitor" : "folder", name(p), () =>
       connect(p),
     );
-    b.title = (p.target || "") + " " + p.root;
+    b.title = (p.target || "本地") + " · " + p.root;
+    const title = b.querySelector("u");
+    const subtitle = small(title, (p.target || "本地") + " · " + p.root);
+    subtitle.className = "directoryLabel";
     if (p === current) b.className = "selected";
     el("b", b);
     let remove = el("small", b, "×");
@@ -232,6 +300,8 @@ function sidebar() {
 }
 function show(p, t) {
   if (!p) return;
+  document.body.classList.remove("starting");
+  if ($("#sky canvas")) $(".welcome").prepend($("#sky canvas"));
   if (p !== current) {
     if (current) currentDraft.set(current, draft.value);
     draft.value = currentDraft.get(p) || "";
@@ -258,8 +328,9 @@ function show(p, t) {
   for (let s of $("#panes").children) s.hidden = s !== (t?.node || $("#team"));
   if (!t) teamView(p);
   else records(p);
-  $("#location").textContent = name(p);
-  $("#title").textContent = t?.label.slice(0, 25) || "Bot 工作台";
+  $("#location").textContent = (p.target || "本地") + " · " + p.root;
+  $("#location").title = $("#location").textContent;
+  $("#title").textContent = t?.label.slice(0, 25) || "工作台";
   $("#connection").textContent = p.target ? "SSH · " + p.target : "本地工作区";
   $("#branch").replaceChildren(icon("git-branch"), p.branch || "无分支");
   $("#context").replaceChildren(
@@ -275,7 +346,9 @@ function show(p, t) {
 const currentDraft = new Map();
 agent.onchange = () => (localStorage.agent = agent.value);
 $("#new").onclick = () => {
+  if (!current) return pick();
   selectedGroup = null;
+  focusBot = null;
   show(current);
   $("#brief").focus();
 };
@@ -320,7 +393,8 @@ function task(label, symbol) {
   show(current, t);
   return t;
 }
-function launch(cli, prompt, forward, verify) {
+async function launch(cli, prompt, forward, verify) {
+  if (!current) await connect({ root: await window.orbit.workspace() });
   if (!current) return;
   if (cli && !current.agents.includes(cli))
     return notice("请在目标机器安装并登录 " + cli + "，然后重新打开项目");
@@ -597,7 +671,12 @@ async function panel(tab = view) {
     btn(tools, "check", "提交", () =>
       modal("提交已暂存的更改", [["message", "提交说明"]], async (q) => {
         await api(p, "commit", q);
-        panel();
+        const info = await api(p, "info");
+        Object.assign(p, info);
+        if (p === current) {
+          if (!active && !selectedGroup) teamView(p);
+          panel();
+        }
       }),
     );
     btn(tools, "history", "", async () => {
@@ -605,6 +684,16 @@ async function panel(tab = view) {
       el("pre", container, await api(p, "log"));
     }).title = "提交历史";
     paint();
+    if (!p.repository) {
+      el("pre", container, "该目录没有 Git 仓库。可通过新建本地仓库创建项目。");
+      return;
+    }
+    if (!p.head)
+      el(
+        "div",
+        container,
+        "尚无提交。先添加文件，检查下方列表，暂存并提交后即可创建独立工作树。",
+      ).className = "hint";
     let status = await api(p, "status");
     if (revision === id)
       el("pre", container, status.trim() || "没有待提交的更改");
@@ -637,13 +726,17 @@ paint();
 if (window.orbit.mac) $("kbd").textContent = "⌘ K";
 async function boot() {
   await loadGroups();
-  const fallback = { root: await window.orbit.workspace() };
+  const fallback = await window.orbit.workspace();
+  if (
+    !projects.length ||
+    (projects[0].root === fallback && !projects[0].target)
+  )
+    return welcome();
   try {
-    await connect(projects[0] || fallback);
+    await connect(projects[0]);
   } catch (e) {
     notice(e);
-    sidebar();
-    if (projects.length) await connect(fallback);
+    welcome();
   }
 }
 
@@ -775,12 +868,13 @@ function storeTeam() {
   localStorage["team:" + projectKey] = JSON.stringify(roster);
 }
 function teamView(p) {
+  hideSuggestions();
   if (projectKey !== key(p)) {
     projectKey = key(p);
 
     selectedGroup = null;
     focusBot = null;
-    isolated = !!p.branch;
+    isolated = !!p.head;
     roster =
       JSON.parse(localStorage["team:" + projectKey] || "null") ||
       [
@@ -795,7 +889,7 @@ function teamView(p) {
         memory: "",
         color: i,
       }));
-    mode.value = "lead";
+    mode.value = "solo";
   }
   const draftKey = selectedGroup?.id || projectKey;
   if (brief.dataset.context !== draftKey) {
@@ -806,12 +900,170 @@ function teamView(p) {
   board.replaceChildren();
   scope.replaceChildren();
   records(p);
-  mode.hidden = !!selectedGroup;
+  mode.hidden = !!selectedGroup || mode.value === "solo";
+  mode.options[0].hidden = true;
+  const solo = (selectedGroup?.mode || mode.value) === "solo";
+  $("#teamTab").classList.toggle("active", !solo);
+  $("#soloTab").classList.toggle("active", solo);
   $("#dispatch").disabled = false;
   if (selectedGroup) renderGroup(selectedGroup);
+  else if (mode.value === "solo") renderSolo(p);
   else renderSetup(p);
   paint();
 }
+function newConversation(next) {
+  selectedGroup = null;
+  focusBot = null;
+  mode.value = next;
+  show(current);
+  brief.focus();
+}
+$("#soloTab").onclick = () => newConversation("solo");
+$("#teamTab").onclick = () => newConversation("lead");
+function soloProfile() {
+  const engine = $("#soloEngine").value;
+  return {
+    name: engines[engine],
+    agent: engine,
+    model: $("#soloModel").value.trim(),
+    color: 1,
+    memory: "",
+    role: "根据用户要求完成当前项目的开发任务，说明改动和实际验证结果。",
+  };
+}
+function renderSolo(p) {
+  const area = el("div", board);
+  area.className = "soloArea";
+  const top = row(area);
+  badge(top, { color: 1 });
+  el("h2", top, name(p));
+  const path = el("div", area, (p.target || "本地") + " · " + p.root);
+  path.className = "projectPath";
+  const tools = row(area, "localTools");
+  btn(tools, "square-terminal", "打开终端", () => launch());
+  btn(tools, "files", "浏览文件", () => {
+    document.body.classList.remove("rightOff");
+    panel("files");
+  });
+  if (p.repository)
+    btn(
+      tools,
+      "git-branch",
+      p.head ? p.branch || p.head.slice(0, 8) : "准备首次提交",
+      () => {
+        document.body.classList.remove("rightOff");
+        panel("git");
+      },
+    );
+  const panelBox = el("div", area);
+  panelBox.className = "setupGuide";
+  const header = row(panelBox);
+  el("strong", header, "连接开发助手");
+  el("b", header);
+  btn(header, "refresh-cw", "重新检测", () => connect(p));
+  const engineKey = "preferred:" + projectKey;
+  const activeEngine = p.agents.includes(localStorage[engineKey])
+    ? localStorage[engineKey]
+    : p.agents[0] || "codex";
+  const fields = row(panelBox);
+  const engine = choice(
+    fields,
+    Object.entries(engines).map(([k, v]) => [
+      k,
+      v + (p.agents.includes(k) ? "" : " · 未检测到"),
+    ]),
+    activeEngine,
+    (k) => {
+      localStorage[engineKey] = k;
+      draw();
+    },
+  );
+  engine.id = "soloEngine";
+  engine.setAttribute("aria-label", "引擎");
+  const model = el("input", fields);
+  model.id = "soloModel";
+  model.placeholder = "默认模型（可选填型号）";
+  model.onchange = () =>
+    (localStorage["model:" + projectKey + engine.value] = model.value.trim());
+  const details = el("div", panelBox);
+  details.className = "hint";
+  function draw() {
+    const k = engine.value,
+      installed = p.agents.includes(k);
+    model.value = localStorage["model:" + projectKey + k] || "";
+    details.replaceChildren();
+    const packages = {
+      codex: "@openai/codex",
+      claude: "@anthropic-ai/claude-code",
+      gemini: "@google/gemini-cli",
+      opencode: "opencode-ai",
+    };
+    if (installed) {
+      details.append("已在目标机器找到 " + engines[k] + "。登录状态尚未验证。");
+      btn(details, "log-in", "打开 CLI 登录或检查账号", () => launch(k));
+    } else {
+      details.append(
+        "在项目所在机器的终端中安装所选工具，完成登录后重新检测。可用 npm 安装：",
+      );
+      el("pre", details, "npm install -g " + packages[k] + "\n" + k);
+    }
+    $("#dispatch").disabled = !installed;
+    paint();
+  }
+  draw();
+  brief.placeholder =
+    "描述任务，输入 @ 引用文件。" +
+    (window.orbit.mac ? "⌘" : "Ctrl") +
+    " + Enter 发送";
+  $("#dispatch").lastChild.textContent = "开始对话";
+}
+let mentionSeq = 0;
+const suggestions = el("div", $("#compose"));
+suggestions.id = "suggestions";
+suggestions.hidden = true;
+function hideSuggestions() {
+  mentionSeq++;
+  suggestions.hidden = true;
+}
+brief.oninput = async () => {
+  hideSuggestions();
+  const m = brief.value
+    .slice(0, brief.selectionStart)
+    .match(/(?:^|\s)@([^\s@]*)$/);
+  if (!m || !current) return;
+  const end = brief.selectionStart,
+    seq = mentionSeq;
+  const prefix = m[1],
+    base = prefix.slice(0, prefix.lastIndexOf("/") + 1);
+  if (base.startsWith("/") || base.includes("..") || base.includes("\\"))
+    return;
+  let list;
+  try {
+    list = await api(current, "list", { path: base });
+  } catch {
+    return;
+  }
+  if (seq !== mentionSeq) return;
+  suggestions.replaceChildren();
+  const q = prefix.slice(base.length).toLowerCase();
+  for (const [file, isDir] of list
+    .filter(([n]) => n.toLowerCase().includes(q))
+    .slice(0, 10)) {
+    btn(suggestions, isDir ? "folder" : "file", base + file, () => {
+      const text = base + file + (isDir ? "/" : " ");
+      brief.setRangeText(text, end - prefix.length, end, "end");
+      hideSuggestions();
+      brief.focus();
+      if (isDir) brief.oninput();
+    });
+  }
+  suggestions.hidden = !suggestions.children.length;
+  paint();
+};
+document.addEventListener("pointerdown", (e) => {
+  if (!suggestions.contains(e.target) && e.target !== brief) hideSuggestions();
+});
+
 function renderSetup(p) {
   const intro = el("div", board);
   intro.className = "intro";
@@ -933,7 +1185,16 @@ function renderSetup(p) {
     }[mode.value],
   );
   hint.className = "hint";
-  if (mode.value !== "relay") {
+  if (mode.value !== "relay" && !p.head) {
+    el(
+      "div",
+      board,
+      p.repository
+        ? "当前仓库未有首次提交。请先提交，或确认后共用当前目录。"
+        : "此目录没有 Git 基线。多成员将共用当前目录。",
+    ).className = "hint";
+  }
+  if (mode.value !== "relay" && p.head) {
     const check = el("input", scope);
     check.type = "checkbox";
     check.checked = isolated;
@@ -948,7 +1209,7 @@ function renderSetup(p) {
 mode.onchange = () => teamView(current);
 $("#classic").onclick = () => {
   for (const s of $("#panes").children) s.hidden = s !== home;
-  $("#title").textContent = "交互终端";
+  $("#title").textContent = "AI 命令行";
   draft.focus();
 };
 $("#ref").onclick = () => {
@@ -1395,7 +1656,10 @@ function renderGroup(g) {
   }
   const receiver = choice(
     scope,
-    [...g.bots.map((b) => [b.id, b.name]), ["all", "全体成员"]],
+    [
+      ...g.bots.map((b) => [b.id, b.name]),
+      ...(g.bots.length > 1 ? [["all", "全体成员"]] : []),
+    ],
     g.receiver || focusBot || g.bots[0].id,
     (v) => (g.receiver = v),
   );
@@ -1414,7 +1678,7 @@ async function dispatch() {
     if (
       recipients.length === 1 &&
       busy(recipients[0]) &&
-      g.mode === "parallel"
+      ["parallel", "solo"].includes(g.mode)
     ) {
       const b = recipients[0];
       if (b.queued) return notice("该成员已有排队消息，请先撤回");
@@ -1439,15 +1703,17 @@ async function dispatch() {
     g.receiver = id;
     return Promise.all(recipients.map((b) => run(g, b, text)));
   }
-  if (roster.some((b) => !current.agents.includes(b.agent)))
+  const members = mode.value === "solo" ? [soloProfile()] : roster;
+  if (members.some((b) => !current.agents.includes(b.agent)))
     return notice("部分引擎未安装，请切换引擎或重新检测");
   if (mode.value === "lead" && roster.length < 2)
     return notice("协调者模式至少需要两位成员");
-  const isolate = mode.value !== "relay" && isolated;
+  const isolate =
+    !!current.head && !["relay", "solo"].includes(mode.value) && isolated;
   if (
     !isolate &&
     mode.value !== "relay" &&
-    roster.length > 1 &&
+    members.length > 1 &&
     !confirm("将共享当前目录，多个 Bot 可能同时修改文件。继续？")
   )
     return;
@@ -1458,7 +1724,7 @@ async function dispatch() {
     mode: mode.value,
     isolate,
     time: now(),
-    bots: roster.map((b) => ({ ...b, id: uid(), log: [] })),
+    bots: members.map((b) => ({ ...b, id: uid(), log: [] })),
   };
   groups.unshift(next);
   selectedGroup = next;
@@ -1469,6 +1735,18 @@ async function dispatch() {
 }
 $("#dispatch").onclick = dispatch;
 brief.onkeydown = (e) => {
+  if (e.isComposing) return;
+  if (!suggestions.hidden) {
+    if (e.key === "Escape") {
+      hideSuggestions();
+      return;
+    }
+    if (e.key === "Tab") {
+      e.preventDefault();
+      suggestions.querySelector("button")?.click();
+      return;
+    }
+  }
   if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && !e.isComposing)
     dispatch();
 };

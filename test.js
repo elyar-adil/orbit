@@ -167,3 +167,50 @@ for (const target of ["", ...(process.env.TEST_LOOPBACK ? ["dev"] : [])])
       );
     },
   );
+import projects from "./projects.cjs";
+test("Project creation protects existing files and handles an unborn branch", async (t) => {
+  const dir = temp(t);
+  for (const name of ["..", "../other", ".", "new/child", "bad\\name"])
+    await assert.rejects(projects.createProject(dir, { name }));
+  const root = await projects.createProject(dir, { name: "新项目" });
+  await assert.rejects(projects.createProject(dir, { name: "新项目" }));
+  const info = await backend.request({ op: "info", root });
+  assert.equal(info.head, "");
+  assert.equal(info.repository, true);
+  assert.equal(info.branch, "main");
+  execFileSync(
+    "git",
+    [
+      "-c",
+      "user.name=Test",
+      "-c",
+      "user.email=test@example.invalid",
+      "commit",
+      "--allow-empty",
+      "-qm",
+      "base",
+    ],
+    { cwd: root },
+  );
+  assert.match(
+    (await backend.request({ op: "info", root })).head,
+    /^[a-f0-9]{40,64}$/,
+  );
+});
+test("Clone accepts remote repositories without embedded secrets", () => {
+  for (const url of [
+    "https://example.org/a/b.git",
+    "git@dev:group/repo.git",
+    "ssh://user@dev:2222/group/repo",
+  ])
+    assert.equal(projects.validateRemote(url), url);
+  for (const url of [
+    "file:///tmp/x",
+    "--help",
+    "https://name:credential@example.org/a",
+    "http://example.org/a",
+    "https://example.org/a?token=abc",
+    "/tmp/x",
+  ])
+    assert.throws(() => projects.validateRemote(url));
+});

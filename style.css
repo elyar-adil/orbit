@@ -753,3 +753,181 @@ dialog.patch pre {
 .queue button {
   margin-left: auto;
 }
+.starting article,
+.starting footer,
+.starting main > header {
+  display: none;
+}
+#start {
+  overflow: auto;
+  align-items: center;
+  justify-content: safe center;
+  padding: 25px 0;
+}
+.landing {
+  width: min(620px, 90%);
+  text-align: center;
+}
+.landing canvas {
+  width: min(395px, 88%);
+}
+#choices {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+  margin: 26px 0 18px;
+}
+#choices button {
+  display: grid;
+  grid-template-columns: 36px 1fr;
+  gap: 5px 12px;
+  text-align: left;
+  padding: 20px 16px;
+  border-radius: 14px;
+  border: 1px solid #333440;
+  background: #1b1c23;
+  color: #eeedf5;
+  font-size: 15px;
+}
+#choices button:hover {
+  border-color: #a68bed;
+  background: #23202e;
+}
+#choices button svg {
+  grid-row: span 2;
+  width: 24px;
+  height: 24px;
+  color: var(--violet);
+  justify-self: center;
+}
+#choices button:nth-child(even) svg {
+  color: #74d7bd;
+}
+#recent {
+  text-align: left;
+}
+#recent button {
+  max-width: 100%;
+}
+#scratch {
+  margin: 12px auto;
+}
+.directoryLabel {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 10px;
+  margin-top: 3px;
+  direction: rtl;
+  text-align: left;
+  unicode-bidi: plaintext;
+}
+#location,
+#title {
+  max-width: 48%;
+  overflow: hidden;
+  white-space: nowrap;
+  display: block;
+  text-overflow: ellipsis;
+}
+#title {
+  max-width: 23%;
+}
+#projects {
+  flex-shrink: 1;
+  min-height: 52px;
+}
+aside {
+  overflow: auto;
+}
+aside > button {
+  flex-shrink: 0;
+}
+.topline button.active {
+  background: #322c48;
+  color: #dacaff;
+}
+.soloArea {
+  width: min(590px, 100%);
+  margin: auto;
+  display: grid;
+  gap: 15px;
+  padding: 18px 0;
+}
+.soloArea h2 {
+  font-size: 23px;
+  overflow-wrap: anywhere;
+}
+.projectPath {
+  font: 13px/1.6 monospace;
+  color: #b1afbf;
+  overflow-wrap: anywhere;
+}
+.localTools {
+  flex-wrap: wrap;
+}
+.localTools button {
+  background: #21222a;
+}
+.localTools button svg {
+  color: #bba8f8;
+}
+.setupGuide {
+  background: #191a20;
+  border: 1px solid #30313a;
+  border-radius: 13px;
+  padding: 15px 18px;
+}
+.setupGuide strong {
+  font-size: 15px;
+  letter-spacing: 0;
+}
+.setupGuide input,
+.setupGuide select {
+  margin: 12px 0;
+  flex: 1;
+  min-width: 0;
+  padding: 9px;
+  border: 1px solid #383945;
+  border-radius: 7px;
+  background: #15161a;
+}
+.setupGuide pre {
+  background: #111216;
+  border-radius: 8px;
+  padding: 10px;
+  user-select: text;
+}
+.setupGuide .hint button {
+  margin-top: 6px;
+  color: var(--violet);
+}
+#compose {
+  position: relative;
+}
+#suggestions {
+  position: absolute;
+  bottom: 100%;
+  left: 0;
+  max-height: 220px;
+  overflow: auto;
+  z-index: 4;
+  background: #20212a;
+  border: 1px solid #41414b;
+  border-radius: 10px;
+  padding: 6px;
+  min-width: 230px;
+  max-width: 100%;
+  box-shadow: 0 6px 32px #0006;
+}
+#suggestions button {
+  width: 100%;
+}
+#suggestions button:first-child {
+  background: #37324c;
+}
+button:focus-visible,
+input:focus-visible,
+select:focus-visible {
+  outline: 2px solid var(--violet);
+}

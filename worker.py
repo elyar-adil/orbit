@@ -43,7 +43,8 @@ def main(q):
         if not re.fullmatch('[0-9a-f]{40,64}',q['base']):raise ValueError('无效版本')
         return git('status','--short')+'\n'+git('diff','--no-color',q['base'])
     if op=='info':
-        return dict(root=str(root),branch=git('branch','--show-current',check=False).strip() if shutil.which('git') else '',agents=[x for x in ('codex','claude','opencode','gemini') if shutil.which(x)])
+        has_git=bool(shutil.which('git'))
+        return dict(root=str(root),head=git('rev-parse','--verify','HEAD',check=False).strip() if has_git else '',repository=has_git and git('rev-parse','--is-inside-work-tree',check=False).strip()=='true',branch=git('branch','--show-current',check=False).strip() if shutil.which('git') else '',agents=[x for x in ('codex','claude','opencode','gemini') if shutil.which(x)])
     if op=='list':
         return sorted([[x.name,x.is_dir()] for x in p.iterdir() if x.name not in ('.git','node_modules','__pycache__')],key=lambda a:(not a[1],a[0].lower()))
     if op=='read':

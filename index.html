@@ -17,11 +17,15 @@
       <button id="new" data-icon="square-pen">
         新建任务<b></b><kbd>Ctrl K</kbd>
       </button>
+      <button id="openLocal" data-icon="folder-open">打开本地文件夹</button>
+      <button id="init" data-icon="folder-plus">新建本地仓库</button>
+      <button id="clone" data-icon="git-fork">克隆仓库</button>
       <button id="inbox" data-icon="inbox">
         任务收件箱<b></b><small id="attention"></small></button
       ><button id="ssh" data-icon="monitor">SSH 远程连接</button>
       <label
-        >项目<b></b><button id="add" title="添加项目" data-icon="plus"></button
+        >项目<b></b
+        ><button id="add" title="打开本地文件夹" data-icon="plus"></button
       ></label>
       <div id="projects"></div>
       <label>任务记录<b></b><small id="count"></small></label>
@@ -32,26 +36,51 @@
     <main>
       <header>
         <button id="expand" data-icon="panel-left"></button
-        ><span id="location"></span><small>/</small
-        ><span id="title">新建任务</span><b></b
+        ><span id="location"></span><small>/</small><span id="title">欢迎</span
+        ><b></b
         ><button
           hidden
           id="forward"
           title="SSH 端口转发"
           data-icon="network"
         ></button
-        ><button
-          id="shell"
-          title="打开终端"
-          data-icon="square-terminal"
-        ></button
+        ><button id="shell" title="打开终端" data-icon="square-terminal">
+          终端</button
         ><button id="side" title="切换工具栏" data-icon="panel-right"></button>
       </header>
       <div id="panes">
-        <section id="team">
+        <section id="start" hidden>
+          <div class="landing">
+            <div id="sky"></div>
+            <h1>从哪里开始？</h1>
+            <div class="hint">
+              选择本地或远程项目。编辑文件、使用 Git 和终端无需 AI 账号。
+            </div>
+            <div id="choices">
+              <button data-action="openLocal" data-icon="folder-open">
+                打开本地文件夹<small>选择已有项目</small>
+              </button>
+              <button data-action="init" data-icon="folder-plus">
+                新建本地仓库<small>创建目录并初始化 Git</small>
+              </button>
+              <button data-action="clone" data-icon="git-fork">
+                克隆仓库<small>使用 HTTPS 或 SSH 地址</small>
+              </button>
+              <button data-action="ssh" data-icon="monitor">
+                SSH 远程连接<small>选择主机与远端目录</small>
+              </button>
+            </div>
+            <div id="recent"></div>
+            <button id="scratch" data-icon="square-terminal">
+              打开本地终端
+            </button>
+          </div>
+        </section>
+        <section id="team" hidden>
           <div class="row topline">
-            <h2>Bot 工作台</h2>
-            <b></b><button id="classic" data-icon="terminal">交互终端</button>
+            <button id="soloTab" data-icon="message-square">单 Agent</button
+            ><button id="teamTab" data-icon="users">多 Bot 协作</button> <b></b
+            ><button id="classic" data-icon="terminal">AI 命令行</button>
           </div>
           <div id="board"></div>
           <div id="compose">
@@ -63,6 +92,7 @@
             <div class="row">
               <button id="ref" title="引用文件" data-icon="at-sign"></button
               ><select id="mode">
+                <option value="solo">单 Agent</option>
                 <option value="lead">协调者分工</option>
                 <option value="parallel">并行协作</option>
                 <option value="relay">顺序接力</option></select

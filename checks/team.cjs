@@ -1,10 +1,10 @@
 // Run with Electron on Linux after npm run build. No provider calls.
-const { app } = require("electron");
+const { app, dialog } = require("electron");
 const fs = require("node:fs"),
   os = require("node:os"),
   path = require("node:path"),
   assert = require("node:assert/strict");
-if(process.platform!=="linux")throw Error("Linux test only")
+if (process.platform !== "linux") throw Error("Linux test only");
 const root = fs.mkdtempSync(path.join(os.tmpdir(), "orbit-e2e-"));
 const repo = path.join(root, "repo");
 fs.mkdirSync(repo);
@@ -22,6 +22,11 @@ git(
   "initial",
 );
 app.setPath("userData", root);
+dialog.showOpenDialog = async (_, opts) => ({
+  filePaths: [opts.title ? root : repo],
+  canceled: false,
+});
+fs.writeFileSync(path.join(repo, "hello.js"), "// hello");
 fs.writeFileSync(
   path.join(root, "codex"),
   `#!/usr/bin/env node
@@ -41,6 +46,7 @@ const timeout = setTimeout(() => {
 }, 35000);
 app.on("browser-window-created", (_, w) => {
   const c = w.webContents;
+  c.on("console-message", (_, d) => console.log(d.message));
   const js = (code) => c.executeJavaScript(code);
   async function wait(code) {
     while (!(await js(code))) await new Promise((r) => setTimeout(r, 100));
@@ -48,18 +54,59 @@ app.on("browser-window-created", (_, w) => {
   let stage = 0;
   c.on("did-finish-load", async () => {
     try {
-      await wait('document.querySelectorAll(".role").length===3');
       if (stage === 0) {
+        await wait("document.body.classList.contains('starting')");
+        if (process.env.ORBIT_SHOTS)
+          await js(
+            "new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>r(true))))",
+          );
+        if (process.env.ORBIT_SHOTS)
+          fs.writeFileSync(
+            path.join(process.env.ORBIT_SHOTS, "welcome.png"),
+            (await c.capturePage()).toPNG(),
+          );
         await js(
-          "localStorage.projects=" +
-            JSON.stringify(JSON.stringify([{ root: repo }])) +
-            ";true",
+          "document.querySelector('[data-action=init]').click();document.querySelector('#modal input').value='fresh';document.querySelector('#modal').requestSubmit()",
         );
-        stage++;
-        c.reload();
-        return;
-      }
-      if (stage === 1) {
+        await wait(
+          "document.querySelector('.projectPath')?.textContent.endsWith('/fresh') && !document.querySelector('dialog').open",
+        );
+        await js("document.querySelector('#teamTab').click()");
+        assert.equal(await js("document.querySelector('#scope input')"), null);
+        assert(await js("document.body.innerText.includes('首次提交')"));
+        await js("document.querySelector('#openLocal').click()");
+        await wait(
+          "document.querySelector('.projectPath')?.textContent.endsWith('/repo')",
+        );
+        await wait("!!document.querySelector('#soloEngine')");
+        if (process.env.ORBIT_SHOTS)
+          await js(
+            "new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>r(true))))",
+          );
+        if (process.env.ORBIT_SHOTS)
+          fs.writeFileSync(
+            path.join(process.env.ORBIT_SHOTS, "local.png"),
+            (await c.capturePage()).toPNG(),
+          );
+        await js(
+          "document.querySelector('#brief').value='@hell';document.querySelector('#brief').dispatchEvent(new Event('input'))",
+        );
+        await wait("!!document.querySelector('#suggestions button')");
+        await js("document.querySelector('#suggestions button').click()");
+        assert.equal(
+          await js("document.querySelector('#brief').value"),
+          "@hello.js ",
+        );
+        await js("document.querySelector('#dispatch').click()");
+        await wait("document.body.innerText.includes('任务完成')");
+        assert.equal(await js("document.querySelectorAll('.lane').length"), 1);
+        assert.equal(
+          fs.readFileSync(path.join(repo, "result.txt"), "utf8"),
+          fs.realpathSync(repo),
+        );
+        fs.unlinkSync(path.join(repo, "result.txt"));
+        await js("document.querySelector('#teamTab').click()");
+        await wait('document.querySelectorAll(".role").length===3');
         await js(
           "document.querySelector('#brief').value='工作流集成测试';document.querySelector('#dispatch').click()",
         );
@@ -79,12 +126,13 @@ app.on("browser-window-created", (_, w) => {
         c.reload();
         return;
       }
+      await wait('!!document.querySelector("#records button")');
       await js('document.querySelector("#records button").click()');
       await wait('document.body.innerText.includes("集成测试汇总")');
       assert.equal(await js('document.querySelectorAll(".lane").length'), 3);
       clearTimeout(timeout);
       console.log(
-        "PASS approval, parallel worktrees, synthesis, durable history",
+        "PASS welcome, local, mentions, single agent, approval, parallel worktrees, synthesis, durable history",
       );
       app.exit(0);
     } catch (error) {

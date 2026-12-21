@@ -11,6 +11,7 @@ contextBridge.exposeInMainWorld("orbit", {
   saveHost: (q) => ipc.invoke("saveHost", q),
   keyPath: () => ipc.invoke("keyPath"),
   request: (q) => ipc.invoke("request", q),
+  createProject: (data) => ipc.invoke("createProject", data),
   pick: () => ipc.invoke("pick"),
   workspace: () => ipc.invoke("workspace"),
   onAction: (fn) => ipc.on("action", (_, a) => fn(a)),
