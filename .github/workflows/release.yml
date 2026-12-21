@@ -1,0 +1,56 @@
+name: Build Orbit 1.1 release assets
+on:
+  push:
+    branches: [release/v1.1.0]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 297cb9fee608c969ae76cff61c885a2bad974d4f
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm ci --no-audit
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+      - run: npm run build
+      - name: Prepare ad hoc signing tool
+        run: |
+          f=apple-codesign-0.29.0-x86_64-unknown-linux-musl.tar.gz
+          curl -fsSL "https://github.com/indygreg/apple-platform-rs/releases/download/apple-codesign/0.29.0/$f" -o "$f"
+          echo "dbe85cedd8ee4217b64e9a0e4c2aef92ab8bcaaa41f20bde99781ff02e600002  $f" | sha256sum -c -
+          tar xzf "$f"
+          echo "$PWD/${f%.tar.gz}" >> "$GITHUB_PATH"
+      - run: |
+          for arch in linux-x64 darwin-arm64 darwin-x64 win32-x64; do
+            python3 package.py "$arch"
+          done
+          cd release
+          sha256sum *.zip > SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: portable
+          path: release/
+          compression-level: 0
+  upload:
+    needs: build
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: portable
+      - run: |
+          sha256sum -c SHA256SUMS.txt
+          test "$(gh release view v1.1.0 --json isDraft --jq .isDraft)" = true
+          gh release upload v1.1.0 *.zip SHA256SUMS.txt --clobber
+        env:
+          GH_REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
