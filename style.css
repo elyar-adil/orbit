@@ -550,6 +550,7 @@ h2 {
   border-radius: 10px;
   background: url("./animals.png") no-repeat;
   background-size: 300% 300%;
+  filter: saturate(1.5) brightness(1.25) contrast(0.88);
   flex: none;
 }
 .role .row > u,
@@ -1409,4 +1410,8 @@ main:has(#team:not([hidden])) footer {
 }
 #project-menu summary:hover {
   background: #242527;
+}
+
+.avatar.raven {
+  filter: saturate(1.7) brightness(1.65) contrast(0.9);
 }

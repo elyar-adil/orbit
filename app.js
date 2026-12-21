@@ -809,6 +809,7 @@ function badge(parent, b, direct = false) {
   a.className = "avatar";
   a.setAttribute("aria-hidden", "true");
   const tile = (direct ? portraits[b.agent] : teamPortraits[b.color]) ?? 0;
+  a.classList.toggle("raven", tile === portraits.opencode);
   a.style.backgroundPosition = `${(tile % 3) * 50}% ${Math.floor(tile / 3) * 50}%`;
 }
 async function loadGroups() {
