@@ -1,7 +1,9 @@
 """Build portable releases on Linux using official Electron archives."""
 import sys,subprocess,shutil,os,hashlib,plistlib,tempfile,json
 from pathlib import Path
-ver=json.load(open('package.json'))['devDependencies']['electron']
+meta=json.load(open('package.json'))
+ver=meta['devDependencies']['electron']
+version=meta['version']
 target=sys.argv[1] if len(sys.argv)>1 else 'linux-x64'
 assert target in ['linux-x64','win32-x64','darwin-arm64','darwin-x64']
 mac=target.startswith('darwin')
@@ -22,13 +24,16 @@ with tempfile.TemporaryDirectory() as d:
     base=Path(d)/'Orbit'
     subprocess.run(['unzip','-q',runtime,'-d',base],check=True)
     if mac:
+        if sys.platform!='darwin':
+            raise SystemExit('Build macOS releases on a Mac with Xcode Command Line Tools')
         bundle=base/'Orbit.app'
         (base/'Electron.app').rename(bundle)
         contents=bundle/'Contents'
         resources=contents/'Resources'
         plist=contents/'Info.plist'
         props=plistlib.loads(plist.read_bytes())
-        props.update(CFBundleName='Orbit',CFBundleDisplayName='Orbit',CFBundleIdentifier='studio.orbit.desktop',CFBundleShortVersionString='1.1.0',CFBundleVersion='1.1.0')
+        props.update(CFBundleName='Orbit',CFBundleDisplayName='Orbit',CFBundleIdentifier='studio.orbit.desktop',CFBundleShortVersionString=version,CFBundleVersion=version,CFBundleExecutable='Orbit')
+        (contents/"MacOS/Electron").rename(contents/"MacOS/Orbit")
         plist.write_bytes(plistlib.dumps(props))
     else:
         resources=base/'resources'
@@ -54,8 +59,26 @@ with tempfile.TemporaryDirectory() as d:
         if mac:(dest/folder/'spawn-helper').chmod(0o755)
     for file in app.rglob('*'):
         file.chmod(0o755 if file.is_dir() or file.name=='spawn-helper' else 0o644)
-    if mac:
-        subprocess.run([os.getenv('RCODESIGN','rcodesign'),'sign',bundle],check=True)
     out=release/f'Orbit-{target}.zip'
-    subprocess.run(['zip','-qy1r',Path(d)/'out.zip','Orbit'],cwd=d,check=True)
+    if mac:
+        def sign(f):
+            subprocess.run(['codesign','--force','--sign','-',str(f)],check=True)
+        native=dest/'prebuilds'/target
+        sign(native/'pty.node')
+        sign(native/'spawn-helper')
+        # Sign nested binaries and bundles inside-out, preserving framework symlinks.
+        frameworks=contents/'Frameworks'
+        for item in sorted(frameworks.rglob('*'),key=lambda p: -len(p.parts)):
+            if item.is_symlink():
+                continue
+            if item.is_file() and (item.suffix=='.dylib' or os.access(item,os.X_OK)):
+                if 'Mach-O' in subprocess.check_output(['file','-b',str(item)],text=True):
+                    sign(item)
+            elif item.is_dir() and item.suffix in ('.app','.framework','.xpc'):
+                sign(item)
+        sign(bundle)
+        subprocess.run(['codesign','--verify','--deep','--strict','--verbose=2',bundle],check=True)
+        subprocess.run(['ditto','-c','-k','--keepParent',base,Path(d)/'out.zip'],check=True)
+    else:
+        subprocess.run(['zip','-qy1r',Path(d)/'out.zip','Orbit'],cwd=d,check=True)
     shutil.move(str(Path(d)/'out.zip'),out)

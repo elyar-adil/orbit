@@ -115,6 +115,37 @@ function create() {
     for (const id of sessions.keys()) stop(id);
     win = null;
   });
+  if (app.commandLine.hasSwitch("orbit-smoke-test")) {
+    const deadline = setTimeout(() => app.exit(2), 25000);
+    win.webContents.once("did-finish-load", async () => {
+      try {
+        await win.webContents.executeJavaScript(`
+          new Promise((resolve) => {
+            const t = setInterval(() => {
+              if (document.querySelector(".role") && window.orbit) {
+                clearInterval(t);
+                resolve(true);
+              }
+            }, 100)
+          })
+        `);
+        const pty = require("node-pty").spawn("/bin/echo", ["OrbitPTY"], {
+          cwd: app.getPath("temp"),
+        });
+        let output = "";
+        pty.onData((s) => (output += s));
+        pty.onExit(({exitCode}) => {
+          clearTimeout(deadline);
+          const ok = exitCode === 0 && output.includes("OrbitPTY");
+          console.log("Orbit smoke test", ok ? "passed" : "failed");
+          app.exit(ok ? 0 : 1);
+        });
+      } catch (error) {
+        console.error(error);
+        app.exit(1);
+      }
+    });
+  }
   win.loadFile(entry);
 }
 function action(label, accelerator, key) {
