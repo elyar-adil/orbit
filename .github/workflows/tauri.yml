@@ -20,6 +20,9 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
@@ -30,7 +33,17 @@ jobs:
           sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev
       - run: npm ci
       - run: npm test
-      - run: npm run package:tauri -- --bundles ${{ matrix.bundles }}
+      - if: runner.os != 'Windows'
+        run: python checks/stage-tauri.py && node checks/sidecar-smoke.cjs src-tauri/sidecar
+      - shell: bash
+        run: |
+          set -o pipefail
+          npm run package:tauri -- --bundles ${{ matrix.bundles }} 2>&1 | tee build-output.txt
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: diagnostics-${{ matrix.label }}
+          path: build-output.txt
       - if: runner.os == 'macOS'
         run: |
           app=src-tauri/target/release/bundle/macos/Orbit.app
