@@ -65,3 +65,9 @@ Intel Mac 目标使用 darwin-x64。Linux x64 可构建 linux-x64、win32-x64，
 - 收件箱显示跨项目状态，任务需要人工验收。IndexedDB 持久化对话、工具活动和任务记录，未额外加密。避免输入敏感信息。关闭程序不会保证远程任务继续执行，也无法确认所有远端进程已终止。重试前检查实际工作目录。
 - Linux 上构建后可用 node_modules/.bin/electron checks/team.cjs 运行模拟 CLI 的端到端测试。尚未完成四种真实账号的兼容矩阵。
 
+
+### Tauri 桌面预览版
+
+在安装了 Rust、Node.js 24、Python 3 和目标平台 Tauri 2 构建依赖的原生环境中运行 `npm ci` 和 `npm run package:tauri`。GitHub Actions 的 **Tauri desktop preview** 工作流分别构建 Apple Silicon、Windows x64 和 Linux x64 安装包。
+
+Tauri 使用系统 WebView，安装包内附 Node.js 后端和 PTY 扩展。项目和 SSH 配置仍读取实际文件系统。Electron 中的 IndexedDB 聊天记录及草稿暂未导入 Tauri 的 WebView 数据目录。
