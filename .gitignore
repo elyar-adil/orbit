@@ -4,3 +4,6 @@ dist/
 *.log
 release/
 cache/
+
+/src-tauri/target/
+/src-tauri/sidecar/

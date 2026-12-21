@@ -1,3 +1,4 @@
+import "./desktop-bridge.js";
 import MarkdownIt from "markdown-it";
 import { modelControl } from "./model-catalog.js";
 import "./style.css";

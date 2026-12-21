@@ -1457,3 +1457,15 @@ header [popover],
     margin-top: 53px;
   }
 }
+
+/* Windows and Linux use the system frame in the Tauri build. */
+.tauri.overlay main > header {
+  padding-right: 22px;
+  margin-right: 0;
+}
+.tauri.overlay article {
+  margin-top: 0;
+}
+.tauri.overlay.starting main::before {
+  display: none;
+}

@@ -6,12 +6,14 @@
     "test": "node --test test.js",
     "build": "vite build --base=./",
     "start": "npm run build && electron .",
-    "package": "python3 package.py"
+    "package": "python3 package.py",
+    "package:tauri": "python checks/stage-tauri.py && tauri build"
   },
   "keywords": [],
   "author": "",
   "type": "module",
   "dependencies": {
+    "@tauri-apps/api": "^2.13.0",
     "@xterm/addon-fit": "^0.11.0",
     "@xterm/xterm": "^6.0.0",
     "ace-builds": "^1.45.2",
@@ -24,6 +26,7 @@
   "main": "main.cjs",
   "productName": "Orbit",
   "devDependencies": {
+    "@tauri-apps/cli": "^2.13.1",
     "electron": "43.0.0"
   }
 }

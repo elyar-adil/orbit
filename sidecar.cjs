@@ -1,0 +1,66 @@
+const readline = require("node:readline");
+const { request, launch } = require("./backend.cjs");
+const { runBot } = require("./bots.cjs");
+const { hosts, saveHost } = require("./ssh.cjs");
+const { createProject } = require("./projects.cjs");
+const sessions = new Map();
+const send = (message) => process.stdout.write(JSON.stringify(message) + "\n");
+function stop(key) {
+  const session = sessions.get(key);
+  sessions.delete(key);
+  session?.kill();
+}
+function open(key, data) {
+  const output = (value) => send({ key, value });
+  const done = () => {
+    sessions.delete(key);
+    output(null);
+  };
+  try {
+    if (data.bot) {
+      const child = runBot(data, (event) => {
+        if (sessions.get(key) !== child) return;
+        output(event);
+        if (event.done) done();
+      });
+      sessions.set(key, child);
+    } else {
+      const terminal = launch(data, output);
+      sessions.set(key, terminal);
+      terminal.onData(output);
+      terminal.onExit(({ exitCode }) => {
+        if (sessions.get(key) !== terminal) return;
+        output("\r\n[进程退出 " + exitCode + "]");
+        done();
+      });
+    }
+  } catch (error) {
+    output(data.bot ? { done: true, error: error.message } : error.message);
+    done();
+  }
+}
+const methods = {
+  request, hosts, saveHost,
+  createProject: ({ folder, data }) => createProject(folder, data),
+  open: ({ key, data }) => open(key, data),
+  stop: ({ key }) => stop(key),
+  input: ({ key, data }) => {
+    const terminal = sessions.get(key);
+    if (typeof data.input === "string") terminal?.write?.(data.input);
+    else if (data.cols > 0 && data.rows > 0) terminal?.resize?.(data.cols, data.rows);
+  },
+};
+readline.createInterface({ input: process.stdin }).on("line", async (line) => {
+  let id;
+  try {
+    const message = JSON.parse(line);
+    id = message.id;
+    if (!Object.hasOwn(methods, message.method)) throw Error("Unknown desktop operation");
+    send({ id, value: (await methods[message.method](message.data)) ?? null });
+  } catch (error) {
+    send({ id, error: error.message });
+  }
+}).on("close", () => {
+  for (const key of sessions.keys()) stop(key);
+  process.exit(0);
+});
