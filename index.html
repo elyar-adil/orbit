@@ -8,14 +8,14 @@
     name="viewport"
     content="width=device-width,initial-scale=1"
   /><title>Orbit · 开发工作台</title>
-  <body>
+  <body class="rightOff">
     <aside>
       <header>
         <i data-lucide="orbit"></i><strong>Orbit</strong><b></b
         ><button id="collapse" title="折叠侧栏" data-icon="panel-left"></button>
       </header>
       <div class="sidebar-heading">
-        <strong>会话</strong><small id="count"></small><b></b>
+        <strong>聊天</strong><small id="count"></small><b></b>
         <button
           id="inbox"
           title="任务收件箱"
@@ -25,6 +25,12 @@
           <small id="attention"></small>
         </button>
         <button
+          id="createGroup"
+          title="新建协作聊天"
+          aria-label="新建协作聊天"
+          data-icon="users-round"
+        ></button>
+        <button
           id="new"
           title="新建会话"
           aria-label="新建会话"
@@ -33,12 +39,14 @@
           <kbd hidden>Ctrl K</kbd>
         </button>
       </div>
+      <div id="contacts"></div>
       <div id="records"></div>
       <div id="projects"></div>
       <div class="sidebar-footer">
         <details id="project-menu">
           <summary>项目</summary>
           <div class="project-actions">
+            <button id="classic" data-icon="terminal">AI 命令行</button>
             <button id="openLocal" data-icon="folder-open">
               打开本地文件夹
             </button>
@@ -99,22 +107,17 @@
           </div>
         </section>
         <section id="team" hidden>
-          <div class="row topline">
-            <button id="soloTab" data-icon="message-square">单 Agent</button
-            ><button id="teamTab" data-icon="users">多 Bot 协作</button> <b></b
-            ><button id="classic" data-icon="terminal">AI 命令行</button>
-          </div>
           <div id="board"></div>
           <div id="compose">
             <textarea
               id="brief"
               rows="3"
-              placeholder="给团队分配任务…  Ctrl / ⌘ + Enter 发送"
+              placeholder="给团队分配任务…  Shift + Enter 换行"
             ></textarea>
             <div class="row">
               <button id="ref" title="引用文件" data-icon="at-sign"></button
               ><select id="mode">
-                <option value="solo">单 Agent</option>
+                <option value="solo">聊天</option>
                 <option value="lead">协调者分工</option>
                 <option value="parallel">并行协作</option>
                 <option value="relay">顺序接力</option></select

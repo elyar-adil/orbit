@@ -1074,15 +1074,15 @@ select:focus-visible {
 .first-commit {
   width: fit-content;
 }
-#team:has(#soloTab.active) #compose {
+#team:has(.focused, .soloArea) #compose {
   width: min(780px, 100%);
   align-self: center;
 }
-#team:has(#soloTab.active) .lane {
+#team:has(.focused, .soloArea) .lane {
   border: 0;
   background: transparent;
 }
-#team:has(#soloTab.active) .log {
+#team:has(.focused, .soloArea) .log {
   width: min(780px, 100%);
   margin: 0 auto;
   padding: 18px 8px;
@@ -1129,4 +1129,108 @@ select:focus-visible {
   background: #272631;
   padding: 2px 4px;
   border-radius: 3px;
+}
+#contacts button {
+  width: 100%;
+  padding: 7px 10px;
+  font-size: 14px;
+}
+#contacts small {
+  margin-left: auto;
+}
+#contacts .avatar,
+#records .avatar {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+}
+#contacts .avatar svg,
+#records .avatar svg {
+  width: 16px;
+  height: 16px;
+}
+#records .recentLabel {
+  display: block;
+  padding: 20px 10px 8px;
+  color: var(--muted);
+}
+#records button > div:not(.avatar) {
+  min-width: 0;
+  text-align: left;
+}
+#records button u,
+#records button div small {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+#records button u {
+  font-size: 13px;
+  color: #dddde6;
+  margin-bottom: 4px;
+}
+#records button {
+  gap: 10px;
+  padding-block: 9px;
+}
+#team {
+  padding-top: 12px;
+  gap: 6px;
+}
+#board {
+  gap: 4px;
+}
+#board:has(.focused) > .caption,
+.focused > .row {
+  width: min(780px, 100%);
+  margin-inline: auto;
+  border: 0;
+  padding: 4px;
+}
+#board:has(.focused) > .caption {
+  color: var(--muted);
+  font-size: 12px;
+}
+#board .focused .log {
+  font-size: 14px;
+  line-height: 1.75;
+}
+.log .user {
+  width: fit-content;
+  max-width: 84%;
+  margin: 16px 0 22px auto;
+  padding: 10px 16px;
+  border-radius: 16px 16px 4px 16px;
+}
+.soloArea {
+  justify-items: center;
+  text-align: center;
+  gap: 12px;
+}
+.soloArea .avatar {
+  width: 50px;
+  height: 50px;
+  border-radius: 16px;
+}
+.soloArea summary {
+  margin: auto;
+}
+.focused > .row button u {
+  display: none;
+}
+.focused > .row button {
+  padding: 6px;
+}
+.focused > .row {
+  gap: 4px;
+}
+.focused > .row small {
+  max-width: 28vw;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+#records:empty::before {
+  content: none;
 }

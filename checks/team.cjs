@@ -90,7 +90,7 @@ app.on("browser-window-created", (_, w) => {
         await wait(
           "document.querySelector('.projectPath')?.textContent.endsWith('/fresh') && !document.querySelector('dialog').open",
         );
-        await js("document.querySelector('#teamTab').click()");
+        await js("document.querySelector('#createGroup').click()");
         assert.equal(await js("document.querySelector('#scope input')"), null);
         assert(await js("document.body.innerText.includes('首次提交')"));
         await js("document.querySelector('#openLocal').click()");
@@ -142,7 +142,24 @@ app.on("browser-window-created", (_, w) => {
           fs.realpathSync(repo),
         );
         fs.unlinkSync(path.join(repo, "result.txt"));
-        await js("document.querySelector('#teamTab').click()");
+        if (process.env.ORBIT_SHOTS)
+          fs.writeFileSync(
+            path.join(process.env.ORBIT_SHOTS, "chat.png"),
+            (await c.capturePage()).toPNG(),
+          );
+        await js(
+          "document.querySelector('#brief').value='OpenCode draft'; document.querySelector('[data-agent=codex]').click()",
+        );
+        assert.equal(await js("document.querySelector('#brief').value"), "");
+        await js(
+          "document.querySelector('#brief').value='Codex draft';document.querySelector('[data-agent=opencode]').click()",
+        );
+        assert.equal(
+          await js("document.querySelector('#brief').value"),
+          "OpenCode draft",
+        );
+        assert(await js("!!document.querySelector('.markdown h2')"));
+        await js("document.querySelector('#createGroup').click()");
         assert.equal(await js('document.querySelectorAll(".role").length'), 0);
         await js(
           'Array.from(document.querySelectorAll("#board button")).find(b=>b.textContent.includes("使用三人模板")).click()',
@@ -168,9 +185,20 @@ app.on("browser-window-created", (_, w) => {
         return;
       }
       await wait('!!document.querySelector("#records button")');
-      await js('document.querySelector("#records button").click()');
+
       await wait('document.body.innerText.includes("集成测试汇总")');
-      assert.equal(await js('document.querySelectorAll(".lane").length'), 3);
+      assert.equal(await js('document.querySelectorAll(".lane").length'), 1);
+      await js("document.querySelectorAll('#records button')[1].click()");
+      assert(
+        await js(
+          "document.querySelector('.log').id === 'log-'+document.querySelector('#scope select').value",
+        ),
+      );
+      assert(
+        await js(
+          "!document.querySelector('.log').innerText.includes('集成测试汇总')",
+        ),
+      );
       clearTimeout(timeout);
       console.log(
         "PASS welcome, local, mentions, single agent, approval, parallel worktrees, synthesis, durable history",
