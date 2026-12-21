@@ -1,0 +1,1546 @@
+import "./style.css";
+import "./art.js";
+import { createIcons, icons } from "lucide";
+import { Terminal } from "@xterm/xterm";
+import { FitAddon } from "@xterm/addon-fit";
+import "@xterm/xterm/css/xterm.css";
+import ace from "ace-builds/src-noconflict/ace";
+import "ace-builds/src-noconflict/theme-tomorrow_night";
+import "ace-builds/src-noconflict/mode-javascript";
+import "ace-builds/src-noconflict/mode-typescript";
+import "ace-builds/src-noconflict/mode-python";
+import "ace-builds/src-noconflict/mode-html";
+import "ace-builds/src-noconflict/mode-css";
+import "ace-builds/src-noconflict/mode-json";
+import "ace-builds/src-noconflict/mode-markdown";
+import "ace-builds/src-noconflict/mode-sh";
+const $ = (s) => document.querySelector(s),
+  el = (tag, parent, txt = "") => {
+    let e = document.createElement(tag);
+    e.textContent = txt;
+    parent.append(e);
+    return e;
+  };
+function icon(name) {
+  let i = document.createElement("i");
+  i.dataset.lucide = name;
+  return i;
+}
+function paint() {
+  createIcons({ icons });
+}
+function btn(parent, name, text, fn) {
+  const b = el("button", parent);
+  b.append(icon(name));
+  el("u", b, text);
+  b.onclick = fn;
+  return b;
+}
+document
+  .querySelectorAll("[data-icon]")
+  .forEach((b) => b.prepend(icon(b.dataset.icon)));
+const home = $("#home"),
+  tree = $("#tree"),
+  tools = $("#tools"),
+  draft = $("#composer textarea"),
+  agent = $("#agent");
+let projects = JSON.parse(localStorage.projects || "[]"),
+  current,
+  active,
+  view = "files",
+  tasks = [],
+  timer,
+  mention = false,
+  revision = 0;
+const name = (p) => p.root.split(/[\\/]/).pop() || "/";
+function notice(e) {
+  let t = $("#toast");
+  t.textContent = e.message || e;
+  t.hidden = false;
+  clearTimeout(timer);
+  timer = setTimeout(() => (t.hidden = true), 6000);
+}
+window.onunhandledrejection = (e) => notice(e.reason);
+async function api(p, op, extra = {}) {
+  return window.orbit.request({ ...p, op, ...extra });
+}
+function modal(title, fields, run) {
+  let d = $("dialog"),
+    box = $("#fields"),
+    form = $("#modal");
+  $("h3").textContent = title;
+  box.replaceChildren();
+  $("p").textContent = "";
+  for (let [key, label, value] of fields) {
+    el("small", box, label);
+    const inp = el("input", box);
+    inp.name = key;
+    inp.value = value || "";
+    inp.required = !["port", "memory", "model"].includes(key);
+  }
+  form.onsubmit = async (e) => {
+    e.preventDefault();
+    const button = form.querySelector(".primary");
+    button.disabled = true;
+    try {
+      await run(Object.fromEntries(new FormData(form)));
+      d.close();
+    } catch (e) {
+      $("p").textContent = e.message;
+    } finally {
+      button.disabled = false;
+    }
+  };
+  form.querySelector(".primary").textContent = "确定";
+  if (!d.open) d.showModal();
+}
+$("#cancel").onclick = () => $("dialog").close();
+async function sshList(selected = "") {
+  const { hosts, path } = await window.orbit.hosts();
+  modal(
+    "SSH 远程连接",
+    [
+      ["target", "SSH 别名或 user@host", selected],
+      ["port", "覆盖端口（可选）"],
+      ["root", "远程项目目录", "~"],
+    ],
+    connect,
+  );
+  const box = $("#fields"),
+    list = document.createElement("div");
+  box.prepend(list);
+  const header = el("div", list);
+  header.className = "row";
+  const label = el("u", header, "~/.ssh/config · " + hosts.length + " 台主机");
+  label.title = path;
+  el("b", header);
+  btn(header, "plus", "添加主机", newHost).type = "button";
+  btn(header, "refresh-cw", "", () => sshList()).type = "button";
+  const rows = el("div", list);
+  rows.className = "hosts";
+  for (const alias of hosts) {
+    const item = btn(rows, "monitor", alias, () => {
+      $("#modal").elements.target.value = alias;
+      rows
+        .querySelectorAll("button")
+        .forEach((b) => b.classList.toggle("active", b === item));
+    });
+    item.type = "button";
+    if (selected === alias) item.classList.add("active");
+  }
+  const verify = btn(
+    box,
+    "fingerprint",
+    "首次连接 · 在终端核对主机指纹",
+    () => {
+      const { target, port } = Object.fromEntries(new FormData($("#modal")));
+      if (!target) return ($("p").textContent = "请先选择主机");
+      $("dialog").close();
+      launch(null, null, null, { target, port });
+    },
+  );
+  verify.type = "button";
+  $("#modal .primary").textContent = "连接";
+  paint();
+}
+function newHost() {
+  modal(
+    "添加 SSH 主机",
+    [
+      ["alias", "主机别名"],
+      ["hostname", "HostName · 域名或 IP"],
+      ["user", "User · 用户名（可选）"],
+      ["port", "Port · 端口（可选）"],
+      ["identity", "IdentityFile · 私钥路径（可选）"],
+    ],
+    async (data) => {
+      const alias = await window.orbit.saveHost(data);
+      setTimeout(() => sshList(alias), 0);
+    },
+  );
+  const form = $("#modal");
+  form.elements.user.required = form.elements.identity.required = false;
+  btn($("#fields"), "key-round", "选择密钥文件", async () => {
+    const file = await window.orbit.keyPath();
+    if (file) form.elements.identity.value = file;
+  }).type = "button";
+  $("#modal .primary").textContent = "保存到 SSH 配置";
+  paint();
+}
+$("#ssh").onclick = () => sshList();
+async function pick() {
+  const root = await window.orbit.pick();
+  if (root) await connect({ root });
+}
+$("#add").onclick = pick;
+window.orbit.onAction((action) => {
+  if (action === "folder") pick();
+  else if (action === "ssh") sshList();
+  else if (action === "shell") launch();
+  else if (action === "new") $("#new").click();
+});
+
+async function connect(config) {
+  const info = await api(config, "info");
+  let p = projects.find(
+    (p) =>
+      p.target === config.target &&
+      p.port === config.port &&
+      p.root === info.root,
+  );
+  if (!p) {
+    p = { ...config };
+    projects.unshift(p);
+  }
+  Object.assign(p, info);
+  projects = [p, ...projects.filter((x) => x !== p)];
+  localStorage.projects = JSON.stringify(projects);
+  show(p);
+  panel();
+}
+function sidebar() {
+  const list = $("#projects");
+  list.replaceChildren();
+  for (let p of projects) {
+    let b = btn(list, p.target ? "monitor" : "folder", name(p), () =>
+      connect(p),
+    );
+    b.title = (p.target || "") + " " + p.root;
+    if (p === current) b.className = "selected";
+    el("b", b);
+    let remove = el("small", b, "×");
+    remove.title = "移除项目";
+    remove.onclick = (e) => {
+      e.stopPropagation();
+      if (tasks.some((t) => t.p === p))
+        return notice("请先关闭此项目下的会话和文件");
+      if (p === current) return notice("请先切换到其他项目");
+      projects = projects.filter((x) => x !== p);
+      localStorage.projects = JSON.stringify(projects);
+      sidebar();
+    };
+    for (let t of tasks.filter((t) => t.p === p)) {
+      let row = btn(list, t.icon, (t.dirty ? "● " : "") + t.label, () => {
+        show(p, t);
+        panel();
+      });
+      row.className = "task" + (active === t ? " active" : "");
+      row.title = t.path || t.label;
+    }
+  }
+  paint();
+}
+function show(p, t) {
+  if (!p) return;
+  if (p !== current) {
+    if (current) currentDraft.set(current, draft.value);
+    draft.value = currentDraft.get(p) || "";
+    agent.replaceChildren();
+    for (let a of ["codex", "claude", "gemini", "opencode"]) {
+      let opt = el(
+        "option",
+        agent,
+        {
+          codex: "Codex",
+          claude: "Claude Code",
+          gemini: "Gemini",
+          opencode: "OpenCode",
+        }[a] + (p.agents.includes(a) ? "" : " · 未检测到"),
+      );
+      opt.value = a;
+    }
+    agent.value = localStorage.agent || p.agents[0] || "codex";
+  }
+  $("#forward").hidden = !p.target;
+  current = p;
+  active = t;
+  mention = false;
+  for (let s of $("#panes").children) s.hidden = s !== (t?.node || $("#team"));
+  if (!t) teamView(p);
+  else records(p);
+  $("#location").textContent = name(p);
+  $("#title").textContent = t?.label.slice(0, 25) || "Bot 工作台";
+  $("#connection").textContent = p.target ? "SSH · " + p.target : "本地工作区";
+  $("#branch").replaceChildren(icon("git-branch"), p.branch || "无分支");
+  $("#context").replaceChildren(
+    icon(p.target ? "monitor" : "folder"),
+    p.target || name(p),
+    ...(p.branch ? [" · ", icon("git-branch"), p.branch] : []),
+  );
+  sidebar();
+  t?.focus?.();
+  if (innerWidth < 681) document.body.classList.add("leftOff");
+  if (innerWidth < 981) document.body.classList.add("rightOff");
+}
+const currentDraft = new Map();
+agent.onchange = () => (localStorage.agent = agent.value);
+$("#new").onclick = () => {
+  selectedGroup = null;
+  show(current);
+  $("#brief").focus();
+};
+$("#collapse").onclick = $("#expand").onclick = () =>
+  document.body.classList.toggle("leftOff");
+$("#side").onclick = () => document.body.classList.toggle("rightOff");
+$("#settings").onclick = () =>
+  modal(
+    "工作台设置",
+    [["size", "编辑器和终端字号（11–24）", localStorage.size || 14]],
+    ({ size }) => {
+      if (!Number.isInteger(+size) || size < 11 || size > 24)
+        throw Error("请输入 11–24 的整数");
+      localStorage.size = size;
+      tasks.forEach((t) => t.resize?.(+size));
+    },
+  );
+function task(label, symbol) {
+  let node = el("section", $("#panes")),
+    bar = el("div", node);
+  bar.className = "row bar";
+  el("u", bar, label);
+  el("b", bar);
+  let surface = el("div", node);
+  surface.className = "surface";
+  let t = { node, bar, label, icon: symbol, p: current, surface };
+  tasks.push(t);
+  btn(bar, "x", "关闭", () => {
+    if (
+      (t.dirty || t.running) &&
+      !confirm(t.dirty ? "放弃未保存的修改？" : "结束正在运行的进程？")
+    )
+      return;
+    t.dispose?.();
+    node.remove();
+    tasks = tasks.filter((x) => x !== t);
+    show(
+      t.p,
+      tasks.findLast((x) => x.p === t.p),
+    );
+  });
+  show(current, t);
+  return t;
+}
+function launch(cli, prompt, forward, verify) {
+  if (!current) return;
+  if (cli && !current.agents.includes(cli))
+    return notice("请在目标机器安装并登录 " + cli + "，然后重新打开项目");
+  let t = task(
+    verify
+      ? "SSH · " + verify.target
+      : forward
+        ? forward.local + " → " + forward.remote
+        : prompt ||
+          cli ||
+          "终端 " + (1 + tasks.filter((t) => t.icon === "terminal").length),
+    cli ? "bot" : "terminal",
+  );
+  t.surface.classList.add("terminal");
+  let term = new Terminal({
+      fontSize: +localStorage.size || 14,
+      cursorBlink: true,
+      theme: { background: "#111216" },
+      scrollback: 8000,
+    }),
+    fit = new FitAddon();
+  term.loadAddon(fit);
+  term.open(t.surface);
+  fit.fit();
+  t.running = true;
+  const channel = window.orbit.open(
+    {
+      ...t.p,
+      ...verify,
+      verify: !!verify,
+      agent: cli,
+      prompt,
+      forward,
+      cols: term.cols,
+      rows: term.rows,
+    },
+    (data) => {
+      if (data === null) {
+        t.running = false;
+        term.write("\r\n[连接已关闭]");
+      } else term.write(data);
+    },
+  );
+  term.onData((input) => window.orbit.send(channel, { input }));
+  term.onResize((size) => window.orbit.send(channel, size));
+  let observer = new ResizeObserver(() => {
+    if (!t.node.hidden) fit.fit();
+  });
+  observer.observe(t.surface);
+  t.resize = (n) => {
+    term.options.fontSize = n;
+    fit.fit();
+  };
+  t.dispose = () => {
+    observer.disconnect();
+    window.orbit.close(channel);
+    term.dispose();
+  };
+  t.focus = () => term.focus();
+  t.focus();
+  if (cli) draft.value = "";
+}
+$("#forward").onclick = () =>
+  modal(
+    "SSH 端口转发",
+    [
+      ["local", "本机端口", "3000"],
+      ["remote", "远端回环地址端口", "3000"],
+    ],
+    (data) => {
+      if (
+        !Object.values(data).every(
+          (n) => /^[1-9]\d{0,4}$/.test(n) && +n <= 65535,
+        )
+      )
+        throw Error("请输入有效端口");
+      launch(null, null, data);
+    },
+  );
+$("#shell").onclick = () => launch();
+$("#composer").onsubmit = (e) => {
+  e.preventDefault();
+  launch(agent.value, draft.value.trim());
+};
+draft.onkeydown = (e) => {
+  if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
+    e.preventDefault();
+    $("#composer").requestSubmit();
+  }
+};
+$("#attach").onclick = () => {
+  mention = true;
+  document.body.classList.remove("rightOff");
+  panel("files");
+  notice("选择一个文件加入任务");
+};
+draft.oninput = () => {
+  if (draft.value.endsWith("@")) $("#attach").click();
+};
+document.querySelectorAll("#quick button").forEach(
+  (b, i) =>
+    (b.onclick = () => {
+      draft.value = [
+        "请解释当前代码库的结构、入口和主要模块。",
+        "请审查当前 Git 更改，列出潜在问题和修复建议。",
+        "请为以下功能编写并运行测试：",
+      ][i];
+      draft.focus();
+    }),
+);
+async function openFile(path, line) {
+  let p = current;
+  if (mention === "team") {
+    $("#brief").value += " @" + path + " ";
+    mention = false;
+    $("#brief").focus();
+    return;
+  }
+  if (mention) {
+    draft.value = draft.value.replace(/@$/, "") + "@" + path + " ";
+    mention = false;
+    draft.focus();
+    return;
+  }
+  let t = tasks.find((t) => t.p === p && t.path === path);
+  if (!t) {
+    let file = await api(p, "read", { path });
+    if (current !== p) return;
+    t = task(path.split("/").pop(), "file-code");
+    t.path = path;
+    let ed = (t.ed = ace.edit(t.surface));
+    let mode = {
+      js: "javascript",
+      ts: "typescript",
+      py: "python",
+      md: "markdown",
+      json: "json",
+      css: "css",
+      html: "html",
+      sh: "sh",
+    }[path.split(".").pop()];
+    ed.setTheme("ace/theme/tomorrow_night");
+    ed.session.setUseWorker(false);
+    if (mode) ed.session.setMode("ace/mode/" + mode);
+    ed.setOptions({
+      fontSize: +localStorage.size || 14,
+      showPrintMargin: false,
+    });
+    ed.setValue(file.body, -1);
+    ed.on("change", () => {
+      if (!t.dirty) {
+        t.dirty = true;
+        sidebar();
+      }
+    });
+    t.focus = () => {
+      ed.resize();
+      ed.focus();
+    };
+    t.dispose = () => ed.destroy();
+    t.resize = (n) => ed.setFontSize(n);
+    t.save = async () => {
+      if (t.busy || !t.dirty) return;
+      t.busy = true;
+      try {
+        let body = ed.getValue();
+        file.version = await api(p, "save", {
+          body,
+          path,
+          version: file.version,
+        });
+        t.dirty = body !== ed.getValue();
+        sidebar();
+        if (view === "git") panel();
+      } finally {
+        t.busy = false;
+      }
+    };
+    btn(t.bar, "save", "保存", t.save);
+    paint();
+  }
+  show(p, t);
+  if (line) t.ed.gotoLine(line, 0, true);
+}
+async function directory(p, parent, base = "", depth = 0) {
+  for (let [key, folder] of await api(p, "list", { path: base })) {
+    let path = base + key,
+      child;
+    let b = btn(
+      parent,
+      folder
+        ? "folder"
+        : /\.(js|ts|html|py)$/.test(key)
+          ? "file-code"
+          : "file-text",
+      key,
+      async () => {
+        if (!folder) return openFile(path);
+        if (child) {
+          child.remove();
+          child = null;
+          b.querySelector("svg").replaceWith(icon("folder"));
+          paint();
+          return;
+        }
+        child = document.createElement("div");
+        b.after(child);
+        b.querySelector("svg").replaceWith(icon("folder-open"));
+        paint();
+        await directory(p, child, path + "/", depth + 1);
+      },
+    );
+    b.style.paddingLeft = 8 + depth * 13 + "px";
+    b.className = folder
+      ? "folder"
+      : /\.(js|json|ts)$/.test(key)
+        ? "code"
+        : /\.(md|css|html)$/.test(key)
+          ? "web"
+          : "";
+  }
+  paint();
+}
+async function panel(tab = view) {
+  if (!current) return;
+  if (tab !== "files") mention = false;
+  view = tab;
+  let p = current,
+    id = ++revision;
+  for (let b of document.querySelectorAll("article header button"))
+    b.classList.toggle("active", b.id === tab);
+  tools.replaceChildren();
+  tree.replaceChildren();
+  let container = el("div", tree);
+  if (tab === "files") {
+    el("u", tools, name(p));
+    el("b", tools);
+    for (let folder of [false, true])
+      btn(tools, folder ? "folder-plus" : "file-plus", "", () =>
+        modal(
+          folder ? "新建目录" : "新建文件",
+          [["path", "相对于项目根目录的路径"]],
+          async ({ path }) => {
+            await api(p, "create", { path, folder });
+            panel();
+            if (!folder) await openFile(path);
+          },
+        ),
+      ).title = folder ? "新建目录" : "新建文件";
+    btn(tools, "refresh-cw", "", () => panel()).title = "刷新";
+    paint();
+    await directory(p, container);
+  } else if (tab === "find") {
+    let input = el("input", tools);
+    input.placeholder = "全文搜索，回车确认";
+    input.focus();
+    input.onkeydown = async (e) => {
+      if (e.key !== "Enter" || !input.value) return;
+      container.textContent = "搜索中…";
+      let hits = await api(p, "search", { query: input.value });
+      container.textContent = hits.length + " 条结果（最多 100）";
+      for (let [path, line, text] of hits)
+        btn(container, "file", path + ":" + line + " " + text, () =>
+          openFile(path, line),
+        ).title = text;
+      paint();
+    };
+  } else {
+    btn(tools, "refresh-cw", "", () => panel());
+    btn(tools, "plus", "暂存全部", async () => {
+      await api(p, "stage");
+      panel();
+    });
+    btn(tools, "check", "提交", () =>
+      modal("提交已暂存的更改", [["message", "提交说明"]], async (q) => {
+        await api(p, "commit", q);
+        panel();
+      }),
+    );
+    btn(tools, "history", "", async () => {
+      container.replaceChildren();
+      el("pre", container, await api(p, "log"));
+    }).title = "提交历史";
+    paint();
+    let status = await api(p, "status");
+    if (revision === id)
+      el("pre", container, status.trim() || "没有待提交的更改");
+  }
+  paint();
+}
+for (let k of ["files", "find", "git"]) $("#" + k).onclick = () => panel(k);
+window.onkeydown = (e) => {
+  if (!(e.metaKey || e.ctrlKey) || $("dialog").open) return;
+  if (e.key === "s" && active?.save) {
+    e.preventDefault();
+    active.save();
+  }
+  if (e.key === "k") {
+    e.preventDefault();
+    $("#new").click();
+  }
+  if (e.key === "\x60") {
+    e.preventDefault();
+    launch();
+  }
+};
+window.onbeforeunload = (e) => {
+  if (runs.size || tasks.some((t) => t.running || t.dirty)) {
+    e.preventDefault();
+    e.returnValue = true;
+  }
+};
+paint();
+if (window.orbit.mac) $("kbd").textContent = "⌘ K";
+async function boot() {
+  await loadGroups();
+  const fallback = { root: await window.orbit.workspace() };
+  try {
+    await connect(projects[0] || fallback);
+  } catch (e) {
+    notice(e);
+    sidebar();
+    if (projects.length) await connect(fallback);
+  }
+}
+
+// A project has a reusable team. Each dispatch snapshots the profiles and
+// stores independent threads so later roster edits never change past runs.
+const runs = new Map(),
+  groups = [],
+  colors = ["#ac94ff", "#68cfbe", "#eeb074", "#83b7ff", "#e98cb3", "#96d781"];
+const brief = $("#brief"),
+  board = $("#board"),
+  mode = $("#mode"),
+  scope = $("#scope");
+let db,
+  selectedGroup = null,
+  focusBot = null,
+  roster = [],
+  projectKey = "",
+  isolated = false;
+const key = (p) => JSON.stringify([p.target, p.port, p.root]);
+const now = () => Date.now();
+const uid = () => crypto.randomUUID().replaceAll("-", "").slice(0, 12);
+const busy = (b) => runs.has(b.id);
+const status = (b) => (busy(b) ? "运行中" : b.state || "待分配");
+const projectGroups = (p) => groups.filter((g) => key(g.p) === key(p));
+const engines = {
+  codex: "Codex",
+  claude: "Claude Code",
+  gemini: "Gemini",
+  opencode: "OpenCode",
+};
+function row(parent, cls = "") {
+  let r = el("div", parent);
+  r.className = "row " + cls;
+  return r;
+}
+function small(parent, s) {
+  return el("small", parent, s);
+}
+function choice(parent, items, value, fn) {
+  let s = el("select", parent);
+  for (const [k, v] of items) el("option", s, v).value = k;
+  s.value = value;
+  s.onchange = () => fn(s.value);
+  return s;
+}
+function badge(parent, b) {
+  parent.style.setProperty("--bot", colors[b.color % colors.length]);
+  const a = el("div", parent);
+  a.className = "avatar";
+  a.append(
+    icon(
+      ["orbit", "code-xml", "scan-search", "flask-conical", "sparkles", "bot"][
+        b.color % 6
+      ],
+    ),
+  );
+}
+async function loadGroups() {
+  db = await new Promise((ok, fail) => {
+    const req = indexedDB.open("orbit-team", 1);
+    req.onupgradeneeded = () =>
+      req.result.createObjectStore("tasks", { keyPath: "id" });
+    req.onsuccess = () => ok(req.result);
+    req.onerror = () => fail(req.error);
+  });
+  const data = await new Promise((ok, fail) => {
+    const req = db.transaction("tasks").objectStore("tasks").getAll();
+    req.onsuccess = () => ok(req.result);
+    req.onerror = () => fail(req.error);
+  });
+  for (const g of data.sort((a, b) => b.time - a.time)) {
+    for (const b of g.bots)
+      if (["运行中", "排队中"].includes(b.state)) b.state = "已中断";
+    groups.push(g);
+  }
+}
+function saveGroup(g) {
+  if (!groups.includes(g)) return;
+  const tx = db.transaction("tasks", "readwrite");
+  tx.objectStore("tasks").put(g);
+  tx.onabort = () => notice("保存失败，请检查本地磁盘空间");
+}
+function records(p) {
+  const box = $("#records");
+  box.replaceChildren();
+  $("#attention").textContent =
+    groups.filter((g) => !g.closed && !g.bots.some(busy)).length || "";
+  const list = projectGroups(p);
+  $("#count").textContent = runs.size
+    ? runs.size + " 个运行中"
+    : list.length + " 项";
+  for (const g of list) {
+    const n = g.bots.filter(busy).length;
+    const err = !g.approval && g.bots.some((b) => status(b) !== "已完成");
+    const r = btn(
+      box,
+      n
+        ? "loader-circle"
+        : err
+          ? "circle-alert"
+          : g.closed
+            ? "circle-check"
+            : "messages-square",
+      g.title,
+      () => {
+        selectedGroup = g;
+        focusBot = null;
+        show(p);
+      },
+    );
+    r.title = g.title;
+    if (selectedGroup === g && !active) r.className = "active";
+    small(
+      r,
+      n
+        ? n + " 运行"
+        : err
+          ? "需处理"
+          : g.closed
+            ? "已完成"
+            : g.approval
+              ? "待确认"
+              : "待验收",
+    ).className = n ? "running" : err ? "failed" : "";
+  }
+  if (!list.length) small(box, "暂无任务");
+}
+function storeTeam() {
+  localStorage["team:" + projectKey] = JSON.stringify(roster);
+}
+function teamView(p) {
+  if (projectKey !== key(p)) {
+    projectKey = key(p);
+
+    selectedGroup = null;
+    focusBot = null;
+    isolated = !!p.branch;
+    roster =
+      JSON.parse(localStorage["team:" + projectKey] || "null") ||
+      [
+        ["协调者", "分析目标，拆解任务，汇总交付结果与风险。"],
+        ["开发工程师", "负责核心实现，遵循现有项目结构，说明改动文件。"],
+        ["测试工程师", "独立设计边界用例并编写测试，报告运行结果。"],
+      ].map(([name, role], i) => ({
+        name,
+        role,
+        agent: p.agents[i] || p.agents[0] || "codex",
+        model: "",
+        memory: "",
+        color: i,
+      }));
+    mode.value = "lead";
+  }
+  const draftKey = selectedGroup?.id || projectKey;
+  if (brief.dataset.context !== draftKey) {
+    if (brief.dataset.context) drafts.set(brief.dataset.context, brief.value);
+    brief.dataset.context = draftKey;
+    brief.value = drafts.get(draftKey) || "";
+  }
+  board.replaceChildren();
+  scope.replaceChildren();
+  records(p);
+  mode.hidden = !!selectedGroup;
+  $("#dispatch").disabled = false;
+  if (selectedGroup) renderGroup(selectedGroup);
+  else renderSetup(p);
+  paint();
+}
+function renderSetup(p) {
+  const intro = el("div", board);
+  intro.className = "intro";
+  badge(intro, { color: 0 });
+  const desc = el("div", intro);
+  el("h2", desc, "组建你的 Bot 团队");
+  const info = el(
+    "div",
+    desc,
+    p.agents.length
+      ? "已检测到 " +
+          p.agents.map((a) => engines[a]).join(" · ") +
+          "  /  " +
+          (p.target || "本地")
+      : "没有检测到 AI CLI，请先在项目所在机器安装并登录。",
+  );
+  info.className = "hint";
+  const actions = row(board, "caption");
+  el("u", actions, "团队成员 · " + roster.length);
+  el("b", actions);
+  btn(actions, "refresh-cw", "检测引擎", () => connect(p));
+  btn(actions, "plus", "添加 Bot", () => {
+    if (roster.length >= 6) return notice("每组最多 6 个 Bot");
+    roster.push({
+      name: "Bot " + (roster.length + 1),
+      role: "根据任务说明独立完成工作。",
+      agent: p.agents[0] || "codex",
+      model: "",
+      memory: "",
+      color: roster.length,
+    });
+    storeTeam();
+    teamView(p);
+  });
+  const deck = el("div", board);
+  deck.className = "deck";
+  roster.forEach((b, i) => {
+    const card = el("div", deck);
+    card.className = "role";
+    const h = row(card);
+    badge(h, b);
+    el("u", h, b.name);
+    el("b", h);
+    btn(h, "settings-2", "", () =>
+      modal(
+        "Bot 身份与记忆",
+        [
+          ["name", "显示名称", b.name],
+          ["memory", "每次任务附带的项目记忆（可选）", b.memory || ""],
+        ],
+        (data) => {
+          Object.assign(b, data);
+          storeTeam();
+          teamView(p);
+        },
+      ),
+    ).title = "编辑身份和记忆";
+    if (roster.length > 1)
+      btn(h, "x", "", () => {
+        roster.splice(i, 1);
+        storeTeam();
+        teamView(p);
+      }).title = "移出团队";
+    const engine = row(card);
+    choice(
+      engine,
+      Object.entries(engines).map(([k, v]) => [
+        k,
+        v + (p.agents.includes(k) ? "" : " · 未安装"),
+      ]),
+      b.agent,
+      (v) => {
+        b.agent = v;
+        storeTeam();
+      },
+    );
+    const model = el("input", engine);
+    model.placeholder = "默认模型";
+    model.value = b.model;
+    model.oninput = () => {
+      b.model = model.value.trim();
+      storeTeam();
+    };
+    const role = el("textarea", card);
+    role.rows = 3;
+    role.value = b.role;
+    role.placeholder = "角色职责与本次分工";
+    role.oninput = () => {
+      b.role = role.value;
+      storeTeam();
+    };
+    const foot = row(card);
+    small(foot, "0" + (i + 1));
+    el("b", foot);
+    small(
+      foot,
+      mode.value === "lead"
+        ? i
+          ? "执行成员"
+          : "协调者"
+        : mode.value === "relay"
+          ? "第 " + (i + 1) + " 步"
+          : "独立执行",
+    );
+    if (i)
+      btn(foot, "arrow-left", "", () => {
+        [roster[i - 1], roster[i]] = [b, roster[i - 1]];
+        storeTeam();
+        teamView(p);
+      }).title = "调整顺序";
+  });
+  const hint = el(
+    "div",
+    board,
+    {
+      lead: "首位 Bot 先拟定分工，你确认后并行执行，最后由它汇总结果。",
+      relay: "按卡片顺序执行，共用当前目录。每一步都能读取上一步的结果。",
+      parallel: "所有 Bot 同时收到目标，按各自职责执行。",
+    }[mode.value],
+  );
+  hint.className = "hint";
+  if (mode.value !== "relay") {
+    const check = el("input", scope);
+    check.type = "checkbox";
+    check.checked = isolated;
+    check.onchange = () => (isolated = check.checked);
+    scope.append("独立工作树");
+    scope.title = "从 HEAD 创建独立分支，不含未提交文件";
+  }
+  brief.placeholder = "描述团队目标，使用 @ 引用文件…";
+  $("#dispatch").lastChild.textContent =
+    mode.value === "lead" ? "生成分工" : "派发任务";
+}
+mode.onchange = () => teamView(current);
+$("#classic").onclick = () => {
+  for (const s of $("#panes").children) s.hidden = s !== home;
+  $("#title").textContent = "交互终端";
+  draft.focus();
+};
+$("#ref").onclick = () => {
+  mention = "team";
+  document.body.classList.remove("rightOff");
+  panel("files");
+};
+function live(g) {
+  return (
+    current &&
+    key(current) === key(g.p) &&
+    selectedGroup === g &&
+    !$("#team").hidden
+  );
+}
+function refresh(g) {
+  saveGroup(g);
+  if (live(g)) teamView(current);
+  else if (current) {
+    records(current);
+    paint();
+  }
+}
+function last(b) {
+  return b.log.filter((x) => x.kind === "reply").at(-1)?.body || "";
+}
+function remember(g, b, kind, body) {
+  b.log.push({ kind, body, time: now() });
+  saveGroup(g);
+}
+function history(b) {
+  return b.log
+    .filter((x) => ["reply", "user"].includes(x.kind))
+    .slice(-10)
+    .map((x) => x.kind + ": " + x.body)
+    .join("\n")
+    .slice(-14000);
+}
+function run(g, b, message, taskType = "chat") {
+  if (busy(b)) return Promise.resolve(false);
+  g.closed = false;
+  b.state = "运行中";
+  b.started = now();
+  b.retry = { message, taskType };
+  const prompt = [
+    "你的身份：" + b.name + "。职责：" + b.role,
+    "项目记忆：" + b.memory,
+    "原始目标：" + g.title,
+    g.isolate ? "当前工作树只包含基线版本。请勿切换分支、合并或推送。" : null,
+    !b.session && b.log.length ? "之前的对话（供参考）：\n" + history(b) : "",
+    message === g.title ? null : message,
+  ]
+    .filter(Boolean)
+    .join("\n\n");
+  remember(
+    g,
+    b,
+    "user",
+    taskType === "plan"
+      ? "根据目标拟定成员分工"
+      : taskType === "summary"
+        ? "汇总各成员的执行报告"
+        : message,
+  );
+  return new Promise((resolve) => {
+    const token = {};
+    runs.set(b.id, token);
+    let reply, update;
+    const finish = (error, stop = false) => {
+      if (runs.get(b.id) !== token) return;
+      runs.delete(b.id);
+      clearTimeout(update);
+      b.state = stop ? "已停止" : error ? "失败" : "已完成";
+      b.duration = now() - b.started;
+      if (error) remember(g, b, "error", String(error));
+      if (!error && !stop && b.queued) {
+        const next = b.queued;
+        b.queued = null;
+        run(g, b, next).then(resolve);
+        return;
+      }
+      refresh(g);
+      resolve(!error && !stop);
+    };
+    token.stop = () => {
+      if (token.channel) window.orbit.close(token.channel);
+      finish("", true);
+    };
+    refresh(g);
+    async function start() {
+      if (g.isolate && !b.work) {
+        b.work = await api(g.p, "worktree", { id: b.id });
+        saveGroup(g);
+        if (!busy(b) || runs.get(b.id) !== token) return;
+      }
+      const workspace = { ...g.p, ...b.work };
+      token.channel = window.orbit.open(
+        {
+          ...workspace,
+          bot: true,
+          agent: b.agent,
+          model: b.model,
+          session: b.session,
+          prompt,
+        },
+        (e) => {
+          if (runs.get(b.id) !== token) return;
+          if (!e || e.done) return finish(e?.error || (!e ? "连接已断开" : ""));
+          if (e.session) b.session = e.session;
+          if (e.tokens) b.tokens = (b.tokens || 0) + e.tokens;
+          if (e.tool) b.log.push({ kind: "tool", body: e.tool, time: now() });
+          if (e.text) {
+            if (!reply || b.log.at(-1) !== reply) {
+              reply = { kind: "reply", body: "", time: now() };
+              b.log.push(reply);
+            }
+            reply.body += e.text;
+          }
+          if (!update)
+            update = setTimeout(() => {
+              update = null;
+              saveGroup(g);
+              if (live(g)) renderLog(b);
+            }, 130);
+        },
+      );
+    }
+    start().catch((e) => finish(e.message));
+  });
+}
+function handoff(b) {
+  return (
+    b.name +
+    " [" +
+    (b.work?.branch || "共享目录") +
+    "]\n" +
+    last(b).slice(-10000)
+  );
+}
+async function plan(g) {
+  const lead = g.bots[0];
+  const workers = g.bots.slice(1);
+  const ok = await run(
+    g,
+    lead,
+    "仅做规划，不修改文件。为以下每位成员各分配一个不重叠的任务，包含验收标准。只返回 JSON 字符串数组，按成员顺序，每人一个字符串。\n" +
+      workers.map((x) => x.name + "：" + x.role).join("\n"),
+    "plan",
+  );
+  if (!ok) return;
+  try {
+    const text = last(lead),
+      items = JSON.parse(
+        text.slice(text.indexOf("["), text.lastIndexOf("]") + 1),
+      );
+    if (
+      items.length !== workers.length ||
+      items.some((x) => typeof x !== "string" || !x.trim())
+    )
+      throw Error();
+    workers.forEach((x, i) => (x.assignment = items[i]));
+  } catch {
+    remember(g, lead, "tool", "未能解析分工，请参照回复手动调整。");
+    workers.forEach((x) => (x.assignment = x.role));
+  }
+  g.approval = true;
+  refresh(g);
+}
+async function execute(g, start = 0) {
+  g.approval = false;
+  if (g.mode === "relay") {
+    for (const b of g.bots.slice(start)) b.state = "排队中";
+    for (let i = start; i < g.bots.length; i++) {
+      const b = g.bots[i];
+      if (
+        !(await run(
+          g,
+          b,
+          i
+            ? "接续上一位成员的工作，完成自己的职责。\n" +
+                handoff(g.bots[i - 1])
+            : g.title,
+          "relay",
+        ))
+      ) {
+        for (const next of g.bots.slice(i + 1)) next.state = "等待接力";
+        refresh(g);
+        return;
+      }
+    }
+  } else {
+    const members = g.mode === "lead" ? g.bots.slice(1) : g.bots;
+    const ok = await Promise.all(
+      members.map((b) => run(g, b, b.assignment || g.title, "worker")),
+    );
+    if (g.mode === "lead" && ok.every(Boolean)) await summarize(g);
+  }
+}
+function summarize(g) {
+  return run(
+    g,
+    g.bots[0],
+    "仅根据以下成员报告汇总交付物、冲突风险、验证情况及未完成事项，不修改代码。\n" +
+      g.bots.slice(1).map(handoff).join("\n\n"),
+    "summary",
+  );
+}
+function renderLog(b) {
+  const log = document.getElementById("log-" + b.id);
+  if (!log) return;
+  const bottom = log.scrollHeight - log.clientHeight - log.scrollTop < 55;
+  log.replaceChildren();
+  if (!b.log.length) small(log, b.role);
+  for (const m of b.log) {
+    const block = el("div", log);
+    block.className = "msg " + m.kind;
+    if (m.kind === "error") block.classList.add("failed");
+    if (m.kind === "tool") block.append("› ");
+    for (const [i, chunk] of m.body.split("```").entries()) {
+      if (i % 2) el("pre", block, chunk);
+      else block.append(chunk);
+    }
+  }
+  if (busy(b)) small(log, "正在处理…");
+  if (bottom) log.scrollTop = log.scrollHeight;
+}
+async function review(g, b) {
+  const diff = await api({ ...g.p, ...b.work }, b.work ? "review" : "status", {
+    base: b.work?.base,
+  });
+  const d = el("dialog", document.body);
+  d.id = "review";
+  const title = row(d);
+  el("u", title, b.work?.branch || "共享目录 · 全部未提交更改");
+  el("b", title);
+  btn(title, "x", "关闭", () => d.close());
+  small(d, "点击差异行，引用到给 " + b.name + " 的反馈中");
+  if (b.work && !busy(b)) {
+    btn(title, "git-pull-request", "带回原项目", async () => {
+      try {
+        const params = { id: b.id, base: b.work.base };
+        const preview = await api(g.p, "integrate", params);
+        const check = el("dialog", document.body);
+        check.className = "patch";
+        el("h3", check, "带回改动到 " + g.p.root);
+        small(check, "仅应用下方补丁，未跟踪文件需先暂存。不会自动提交。");
+        el("pre", check, preview.patch);
+        const r = row(check);
+        btn(r, "x", "取消", () => check.close());
+        btn(r, "check", "确认应用", async () => {
+          try {
+            const result = await api(g.p, "integrate", {
+              ...params,
+              hash: preview.hash,
+            });
+            if (!result.applied) throw Error("补丁已变化，请重新审查");
+            remember(g, b, "tool", "已应用补丁到 " + g.p.root);
+            check.close();
+            d.close();
+            refresh(g);
+            panel("git");
+          } catch (err) {
+            el("p", check, err.message);
+          }
+        }).className = "primary";
+        check.onclose = () => check.remove();
+        paint();
+        check.showModal();
+      } catch (err) {
+        el("p", d, err.message);
+      }
+    });
+  }
+  const pre = el("pre", d);
+  let file = "",
+    hunk = "";
+  for (const line of (diff.trimEnd() || "没有可显示的改动").split("\n")) {
+    if (line.startsWith("diff --git")) file = line;
+    if (line.startsWith("@@")) hunk = line;
+    const loc = file + "\n" + hunk;
+    const r = el("div", pre, line);
+    r.className = line.startsWith("+")
+      ? "plus"
+      : line.startsWith("-")
+        ? "minus"
+        : "";
+    r.onclick = () => {
+      d.close();
+      scope.querySelector("select").value = b.id;
+      brief.value += "\n请检查这段改动：\n" + loc + "\n" + line + "\n";
+      brief.focus();
+    };
+  }
+  d.onclose = () => d.remove();
+  paint();
+  d.showModal();
+}
+function swap(g, b) {
+  modal(
+    "切换引擎并带入上下文",
+    [["model", "模型（可选）", b.model]],
+    ({ model, engine }) => {
+      b.session = null;
+      b.agent = engine;
+      b.model = model;
+      remember(
+        g,
+        b,
+        "tool",
+        "已切换到 " + engine + "，下一轮带入原始目标和近期对话。",
+      );
+      refresh(g);
+    },
+  );
+  const select = choice(
+    $("#fields"),
+    current.agents.map((a) => [a, engines[a]]),
+    b.agent,
+    () => {},
+  );
+  select.name = "engine";
+  select.required = true;
+}
+function retry(g, b) {
+  if (b.retry?.taskType === "plan") return plan(g);
+  if (g.mode === "relay" && b.retry?.taskType === "relay")
+    return execute(g, g.bots.indexOf(b));
+  return run(g, b, b.retry?.message || g.title, b.retry?.taskType);
+}
+function renderGroup(g) {
+  const header = row(board, "caption");
+  const title = el("u", header, g.title);
+  title.title = g.title;
+  el("b", header);
+  const any = g.bots.some(busy);
+  if (any)
+    btn(header, "square", "全部停止", () =>
+      g.bots.forEach((b) => runs.get(b.id)?.stop()),
+    );
+  else {
+    if (
+      g.mode === "lead" &&
+      !g.approval &&
+      g.bots.slice(1).every((b) => b.state === "已完成")
+    )
+      btn(header, "combine", "汇总", () => summarize(g));
+    btn(header, "circle-check", g.closed ? "重新打开" : "验收完成", () => {
+      g.closed = !g.closed;
+      refresh(g);
+    }).disabled = !!g.approval || g.bots.some((b) => b.state !== "已完成");
+    btn(header, "trash-2", "", () => {
+      if (!confirm("删除本机任务记录？Git 分支和工作树会保留。")) return;
+      db.transaction("tasks", "readwrite").objectStore("tasks").delete(g.id);
+      groups.splice(groups.indexOf(g), 1);
+      selectedGroup = null;
+      teamView(current);
+    }).title = "删除记录";
+  }
+  if (focusBot)
+    btn(header, "columns-3", "全部成员", () => {
+      focusBot = null;
+      teamView(current);
+    });
+  if (g.approval && focusBot) {
+    focusBot = null;
+  }
+  if (g.approval) {
+    const r = row(board, "caption");
+    small(r, "确认各成员分工后开始执行");
+    el("b", r);
+    btn(r, "play", "确认并执行", () => {
+      if (g.bots.slice(1).some((b) => !b.assignment?.trim()))
+        return notice("每位成员都需要明确的分工");
+      focusBot = null;
+      execute(g);
+    }).className = "primary";
+  }
+  const lanes = el("div", board);
+  lanes.className = "lanes";
+  for (const [i, b] of g.bots.entries()) {
+    if (focusBot && focusBot !== b.id) continue;
+    const lane = el("div", lanes);
+    lane.className = "lane" + (focusBot ? " focused" : "");
+    const h = row(lane);
+    badge(h, b);
+    const who = el("div", h);
+    who.style.minWidth = "0";
+    el("u", who, b.name).style.display = "block";
+    small(who, engines[b.agent] + (b.model ? " · " + b.model : ""));
+    el("b", h);
+    const state = small(h, status(b));
+    state.className = busy(b) ? "running" : b.state === "失败" ? "failed" : "";
+    state.title =
+      (b.duration ? Math.round(b.duration / 1000) + " 秒 " : "") +
+      (b.tokens ? b.tokens + " 输出 tokens" : "");
+    btn(h, focusBot ? "minimize-2" : "maximize-2", "", () => {
+      focusBot = focusBot ? null : b.id;
+      teamView(current);
+    }).title = "切换聚焦";
+    const log = el("div", lane);
+    log.className = "log";
+    log.id = "log-" + b.id;
+    if (g.approval && i) {
+      small(log, "可编辑分工");
+      const edit = el("textarea", log);
+      edit.rows = 10;
+      edit.value = b.assignment;
+      edit.oninput = () => {
+        b.assignment = edit.value;
+        saveGroup(g);
+      };
+    } else renderLog(b);
+    if (b.queued) {
+      const q = row(lane, "queue");
+      el("u", q, "排队中 · " + b.queued);
+      btn(q, "x", "", () => {
+        brief.value = b.queued;
+        b.queued = null;
+        refresh(g);
+      });
+    }
+    const actions = row(lane, "actions");
+    if (busy(b)) btn(actions, "square", "停止", () => runs.get(b.id)?.stop());
+    else if (!g.approval) {
+      if (["失败", "已中断", "已停止"].includes(b.state))
+        btn(actions, "rotate-cw", "重试", () => retry(g, b));
+      btn(actions, "repeat-2", "换引擎", () => swap(g, b));
+      if (last(b) && g.bots.length > 1)
+        btn(actions, "forward", "转交", () => {
+          const peers = g.bots.filter((x) => x !== b && !busy(x));
+          if (!peers.length) return notice("其他成员正在运行");
+          const dest = peers[0];
+          scope.querySelector("select").value = dest.id;
+          brief.value = "请接手以下工作：\n" + handoff(b);
+          brief.focus();
+        });
+    }
+    btn(actions, "git-compare", "差异", () => review(g, b));
+    if (b.work)
+      btn(actions, "folder-open", "工作树", () =>
+        connect({ ...g.p, ...b.work }),
+      ).title = b.work.root;
+    requestAnimationFrame(() => (log.scrollTop = log.scrollHeight));
+  }
+  const receiver = choice(
+    scope,
+    [...g.bots.map((b) => [b.id, b.name]), ["all", "全体成员"]],
+    g.receiver || focusBot || g.bots[0].id,
+    (v) => (g.receiver = v),
+  );
+  if (focusBot) receiver.value = focusBot;
+  brief.placeholder = "继续追问，或选择全体成员发送补充要求…";
+  $("#dispatch").lastChild.textContent = "发送";
+  $("#dispatch").disabled = !!g.approval;
+}
+async function dispatch() {
+  const text = brief.value.trim();
+  if (!text) return notice("请先填写任务");
+  const g = selectedGroup;
+  if (g) {
+    const id = scope.querySelector("select").value;
+    const recipients = g.bots.filter((b) => b.id === id || id === "all");
+    if (
+      recipients.length === 1 &&
+      busy(recipients[0]) &&
+      g.mode === "parallel"
+    ) {
+      const b = recipients[0];
+      if (b.queued) return notice("该成员已有排队消息，请先撤回");
+      b.queued = text;
+      brief.value = "";
+      refresh(g);
+      return;
+    }
+    if (
+      (g.mode === "relay" && g.bots.some(busy)) ||
+      g.approval ||
+      recipients.some((b) => busy(b) || b.state === "排队中")
+    )
+      return notice("请先等待当前步骤结束");
+    if (
+      recipients.length > 1 &&
+      !g.isolate &&
+      !confirm("多个 Bot 将共用同一目录，可能同时修改文件。确定发送？")
+    )
+      return;
+    brief.value = "";
+    g.receiver = id;
+    return Promise.all(recipients.map((b) => run(g, b, text)));
+  }
+  if (roster.some((b) => !current.agents.includes(b.agent)))
+    return notice("部分引擎未安装，请切换引擎或重新检测");
+  if (mode.value === "lead" && roster.length < 2)
+    return notice("协调者模式至少需要两位成员");
+  const isolate = mode.value !== "relay" && isolated;
+  if (
+    !isolate &&
+    mode.value !== "relay" &&
+    roster.length > 1 &&
+    !confirm("将共享当前目录，多个 Bot 可能同时修改文件。继续？")
+  )
+    return;
+  const next = {
+    id: uid(),
+    p: { ...current },
+    title: text,
+    mode: mode.value,
+    isolate,
+    time: now(),
+    bots: roster.map((b) => ({ ...b, id: uid(), log: [] })),
+  };
+  groups.unshift(next);
+  selectedGroup = next;
+  focusBot = null;
+  brief.value = "";
+  if (next.mode === "lead") return plan(next);
+  return execute(next);
+}
+$("#dispatch").onclick = dispatch;
+brief.onkeydown = (e) => {
+  if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && !e.isComposing)
+    dispatch();
+};
+const drafts = new Map();
+$("#inbox").onclick = () => {
+  const d = el("dialog", document.body);
+  d.className = "inbox";
+  const head = row(d);
+  el("h2", head, "跨项目任务");
+  el("b", head);
+  btn(head, "x", "", () => d.close());
+  const search = el("input", d);
+  search.placeholder = "搜索项目、主机、任务或 Bot";
+  const box = el("div", d);
+  function draw() {
+    box.replaceChildren();
+    const buckets = { 需要处理: [], 运行中: [], 待验收: [], 已完成: [] };
+    for (const g of groups) {
+      if (
+        ![g.p.root, g.p.target, g.title, ...g.bots.map((b) => b.name)]
+          .join(" ")
+          .toLowerCase()
+          .includes(search.value.toLowerCase())
+      )
+        continue;
+      const k = g.closed
+        ? "已完成"
+        : g.bots.some(busy)
+          ? "运行中"
+          : g.approval || g.bots.some((b) => b.state !== "已完成")
+            ? "需要处理"
+            : "待验收";
+      buckets[k].push(g);
+    }
+    for (const [label, list] of Object.entries(buckets)) {
+      if (!list.length) continue;
+      el("label", box, label + " · " + list.length);
+      for (const g of list) {
+        const button = btn(box, "messages-square", g.title, async () => {
+          d.close();
+          try {
+            await connect(g.p);
+          } catch (err) {
+            notice(err);
+            show(g.p);
+          }
+          selectedGroup = g;
+          focusBot = null;
+          teamView(current);
+        });
+        el("b", button);
+        small(
+          button,
+          (g.p.target || "本地") +
+            " / " +
+            name(g.p) +
+            " · " +
+            g.bots.length +
+            " Bots",
+        );
+      }
+    }
+    if (!box.children.length) small(box, "没有匹配的任务");
+    paint();
+  }
+  search.oninput = draw;
+  draw();
+  d.showModal();
+  const timer = setInterval(draw, 2500);
+  d.onclose = () => {
+    clearInterval(timer);
+    d.remove();
+  };
+};
+boot();

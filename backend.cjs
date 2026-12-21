@@ -1,0 +1,133 @@
+const { readFileSync } = require("fs"),
+  { execFile } = require("child_process"),
+  pty = require("node-pty");
+const { agents, local } = require("./local.cjs");
+const worker = readFileSync(
+  require("path").join(__dirname, "worker.py"),
+  "utf8",
+);
+const quote = (s) => "'" + s.replaceAll("'", "'\\''") + "'";
+function command({ target, root, port }, interactive = false, args = []) {
+  if (!root || typeof root !== "string") throw Error("请输入项目目录");
+  if (!target) {
+    if (!interactive) throw Error("缺少目标");
+    if (process.platform === "win32") {
+      const powershell =
+        process.env.SystemRoot +
+        "\\System32\\WindowsPowerShell\\v1.0\\powershell.exe";
+      if (args[0] === "bash") return [powershell, ["-NoLogo"]];
+      const code =
+        "& " + args.map((a) => "'" + a.replaceAll("'", "''") + "'").join(" ");
+      return [
+        powershell,
+        [
+          "-NoProfile",
+          "-EncodedCommand",
+          Buffer.from(code, "utf16le").toString("base64"),
+        ],
+      ];
+    }
+    return args[0] === "bash"
+      ? [process.env.SHELL || "/bin/bash", ["-l"]]
+      : [args[0], args.slice(1)];
+  }
+  if (
+    !/^([\w.-]+@)?[a-zA-Z0-9_][\w.-]*$/.test(target) ||
+    target.startsWith("-")
+  )
+    throw Error("SSH 地址应为别名或 user@host");
+  if (port && (!/^\d+$/.test(port) || port > 65535)) throw Error("端口无效");
+  const run = interactive
+    ? "cd " + quote(root) + " && exec " + args.map(quote).join(" ")
+    : "python3 -c " + quote(worker);
+  return [
+    "ssh",
+    [
+      ...(process.env.ORBIT_SSH_CONFIG
+        ? ["-F", process.env.ORBIT_SSH_CONFIG]
+        : []),
+      "-oBatchMode=yes",
+      "-oStrictHostKeyChecking=yes",
+      "-oConnectTimeout=10",
+      "-oServerAliveInterval=20",
+      ...(port ? ["-p", String(port)] : []),
+      interactive ? "-tt" : "-T",
+      "--",
+      target,
+      "sh -lc " + quote(run),
+    ],
+  ];
+}
+
+function request(q) {
+  if (!q.target) return local(q);
+  return new Promise((resolve, reject) => {
+    const [bin, args] = command(q);
+    const proc = execFile(
+      bin,
+      args,
+      { timeout: 35000, maxBuffer: 16000000, windowsHide: true },
+      (err, out, stderr) => {
+        if (err) return reject(Error(stderr || err.code));
+        try {
+          resolve(JSON.parse(out));
+        } catch {
+          reject(Error("无法解析远端输出，请检查 shell 启动脚本"));
+        }
+      },
+    );
+    proc.stdin.on("error", () => {});
+    proc.stdin.end(JSON.stringify(q));
+  });
+}
+function launch(q, output) {
+  if (q.agent && !agents.includes(q.agent)) throw Error("未知工具");
+  const prompt = q.prompt?.startsWith("-") ? " " + q.prompt : q.prompt;
+  const flags = { gemini: ["-i"], opencode: ["--prompt"] };
+  const args = q.agent
+    ? [q.agent, ...(prompt ? [...(flags[q.agent] || []), prompt] : [])]
+    : ["bash", "-l"];
+  const [bin, argv] = command(q, true, args);
+  if (q.verify && q.target) {
+    argv[argv.indexOf("-oStrictHostKeyChecking=yes")] =
+      "-oStrictHostKeyChecking=ask";
+    argv[argv.indexOf("-oBatchMode=yes")] = "-oBatchMode=no";
+    argv[argv.length - 1] = "echo 'SSH OK'";
+  }
+  if (q.forward) {
+    const { local, remote } = q.forward;
+    if (
+      !q.target ||
+      ![local, remote].every((n) => /^[1-9]\d{0,4}$/.test(n) && +n <= 65535)
+    )
+      throw Error("端口无效");
+    argv.splice(
+      argv.indexOf("-tt"),
+      4,
+      "-N",
+      "-T",
+      "-oExitOnForwardFailure=yes",
+      "-L",
+      "127.0.0.1:" + local + ":127.0.0.1:" + remote,
+      "--",
+      q.target,
+    );
+    output(
+      "正在建立转发 127.0.0.1:" +
+        local +
+        " → " +
+        q.target +
+        ":" +
+        remote +
+        "\r\n保持此会话打开，关闭时停止转发。\r\n",
+    );
+  }
+  return pty.spawn(bin, argv, {
+    name: "xterm-256color",
+    cwd: q.target ? require("os").homedir() : q.root,
+    cols: q.cols,
+    rows: q.rows,
+    env: { ...process.env, TERM: "xterm-256color" },
+  });
+}
+module.exports = { request, launch, command };

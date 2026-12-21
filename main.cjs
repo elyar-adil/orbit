@@ -1,0 +1,190 @@
+const { app, BrowserWindow, Menu, dialog, ipcMain } = require("electron");
+const path = require("node:path"),
+  fs = require("node:fs");
+const { pathToFileURL } = require("node:url");
+const { launch, request } = require("./backend.cjs");
+const entry = path.join(__dirname, "dist", "index.html");
+const mac = process.platform === "darwin";
+app.setName("Orbit");
+let win;
+const sessions = new Map();
+function trusted(e) {
+  return (
+    win &&
+    !win.isDestroyed() &&
+    e.sender === win.webContents &&
+    e.senderFrame === win.webContents.mainFrame &&
+    e.senderFrame.url === pathToFileURL(entry).href
+  );
+}
+function handle(name, fn) {
+  ipcMain.handle(name, (e, ...args) => {
+    if (!trusted(e)) throw Error("Invalid sender");
+    return fn(...args);
+  });
+}
+handle("request", request);
+handle("workspace", () => {
+  const root = path.join(app.getPath("userData"), "Projects");
+  fs.mkdirSync(root, { recursive: true });
+  return root;
+});
+handle(
+  "pick",
+  async () =>
+    (
+      await dialog.showOpenDialog(win, {
+        properties: ["openDirectory", "createDirectory"],
+      })
+    ).filePaths[0],
+);
+ipcMain.on("open", (e, id, q) => {
+  if (!trusted(e) || sessions.has(id)) return;
+  const send = (data) => {
+    if (!e.sender.isDestroyed()) e.sender.send("output", id, data);
+  };
+  try {
+    if (q.bot) {
+      const child = require("./bots.cjs").runBot(q, (event) => {
+        if (sessions.get(id) !== child) return;
+        send(event);
+        if (event.done) {
+          sessions.delete(id);
+          send(null);
+        }
+      });
+      sessions.set(id, child);
+      return;
+    }
+    const t = launch(q, send);
+    sessions.set(id, t);
+    t.onData(send);
+    t.onExit(({ exitCode }) => {
+      if (sessions.get(id) !== t) return;
+      sessions.delete(id);
+      send("\r\n[进程退出 " + exitCode + "]");
+      send(null);
+    });
+  } catch (err) {
+    send(q.bot ? { done: true, error: err.message } : err.message);
+    send(null);
+  }
+});
+ipcMain.on("input", (e, id, q) => {
+  if (!trusted(e)) return;
+  const t = sessions.get(id);
+  if (q.input !== undefined) t?.write(q.input);
+  else if (q.cols > 0 && q.rows > 0) t?.resize(q.cols, q.rows);
+});
+function stop(id) {
+  const t = sessions.get(id);
+  sessions.delete(id);
+  t?.kill();
+}
+ipcMain.on("stop", (e, id) => {
+  if (trusted(e)) stop(id);
+});
+function create() {
+  win = new BrowserWindow({
+    width: 1360,
+    height: 880,
+    minWidth: 920,
+    minHeight: 600,
+    title: "Orbit",
+    backgroundColor: "#111216",
+    webPreferences: {
+      preload: path.join(__dirname, "preload.cjs"),
+      sandbox: true,
+      contextIsolation: true,
+      nodeIntegration: false,
+    },
+  });
+  win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+  win.webContents.on("will-navigate", (e) => e.preventDefault());
+  win.webContents.on("will-prevent-unload", (e) => {
+    if (
+      dialog.showMessageBoxSync(win, {
+        message: "退出将结束终端并丢弃未保存的修改。",
+        buttons: ["取消", "退出"],
+        cancelId: 0,
+      }) === 1
+    )
+      e.preventDefault();
+  });
+  win.on("closed", () => {
+    for (const id of sessions.keys()) stop(id);
+    win = null;
+  });
+  win.loadFile(entry);
+}
+function action(label, accelerator, key) {
+  return {
+    label,
+    accelerator,
+    click: () => win?.webContents.send("action", key),
+  };
+}
+app.whenReady().then(() => {
+  if (mac) {
+    try {
+      process.env.PATH = require("child_process")
+        .execFileSync(
+          process.env.SHELL || "/bin/zsh",
+          ["-ilc", 'printf "%s" "$PATH"'],
+          { encoding: "utf8", timeout: 4000 },
+        )
+        .trim()
+        .split("\n")
+        .pop();
+    } catch {
+      process.env.PATH += ":/opt/homebrew/bin:/usr/local/bin";
+    }
+  }
+  Menu.setApplicationMenu(
+    Menu.buildFromTemplate([
+      ...(mac ? [{ role: "appMenu" }] : []),
+      {
+        label: "项目",
+        submenu: [
+          action("打开文件夹…", "CmdOrCtrl+O", "folder"),
+          action("SSH 远程连接…", "CmdOrCtrl+Shift+O", "ssh"),
+          action("新建会话", "CmdOrCtrl+K", "new"),
+          action("打开终端", "CmdOrCtrl+Shift+T", "shell"),
+          { role: mac ? "close" : "quit" },
+        ],
+      },
+      { role: "editMenu" },
+      {
+        label: "视图",
+        submenu: [
+          { role: "zoomIn" },
+          { role: "zoomOut" },
+          { role: "resetZoom" },
+          { role: "togglefullscreen" },
+        ],
+      },
+      { role: "windowMenu" },
+    ]),
+  );
+  create();
+  app.on("activate", () => {
+    if (!win) create();
+  });
+});
+app.on("window-all-closed", () => {
+  if (!mac) app.quit();
+});
+const { hosts, saveHost } = require("./ssh.cjs");
+handle("hosts", hosts);
+handle("saveHost", saveHost);
+handle(
+  "keyPath",
+  async () =>
+    (
+      await dialog.showOpenDialog(win, {
+        title: "选择 SSH 私钥",
+        defaultPath: path.join(app.getPath("home"), ".ssh"),
+        properties: ["openFile", "showHiddenFiles"],
+      })
+    ).filePaths[0],
+);

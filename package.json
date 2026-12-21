@@ -1,0 +1,28 @@
+{
+  "name": "orbit",
+  "version": "1.1.0",
+  "description": "",
+  "scripts": {
+    "test": "node --test test.js",
+    "build": "vite build --base=./",
+    "start": "npm run build && electron .",
+    "package": "python3 package.py"
+  },
+  "keywords": [],
+  "author": "",
+  "type": "module",
+  "dependencies": {
+    "@xterm/addon-fit": "^0.11.0",
+    "@xterm/xterm": "^6.0.0",
+    "ace-builds": "^1.45.2",
+    "lucide": "^1.94.0",
+    "node-pty": "^1.1.0",
+    "prettier": "^3.10.3",
+    "vite": "^8.4.4"
+  },
+  "main": "main.cjs",
+  "productName": "Orbit",
+  "devDependencies": {
+    "electron": "43.0.0"
+  }
+}

@@ -1,0 +1,28 @@
+const { contextBridge, ipcRenderer: ipc } = require("electron");
+let id = 0;
+const sessions = new Map();
+ipc.on("output", (_, key, data) => {
+  sessions.get(key)?.(data);
+  if (data === null) sessions.delete(key);
+});
+contextBridge.exposeInMainWorld("orbit", {
+  mac: process.platform === "darwin",
+  hosts: () => ipc.invoke("hosts"),
+  saveHost: (q) => ipc.invoke("saveHost", q),
+  keyPath: () => ipc.invoke("keyPath"),
+  request: (q) => ipc.invoke("request", q),
+  pick: () => ipc.invoke("pick"),
+  workspace: () => ipc.invoke("workspace"),
+  onAction: (fn) => ipc.on("action", (_, a) => fn(a)),
+  open(q, fn) {
+    const key = ++id;
+    sessions.set(key, fn);
+    ipc.send("open", key, q);
+    return key;
+  },
+  send: (key, data) => ipc.send("input", key, data),
+  close(key) {
+    sessions.delete(key);
+    ipc.send("stop", key);
+  },
+});

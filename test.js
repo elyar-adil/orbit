@@ -1,0 +1,169 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { execFileSync } from "node:child_process";
+import ssh from "./ssh.cjs";
+import backend from "./backend.cjs";
+function temp(t) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "orbit-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+test("SSH config preserves comments and defaults, reads includes, rejects duplicates and newlines", (t) => {
+  const dir = temp(t),
+    config = path.join(dir, "config"),
+    prior = process.env.ORBIT_SSH_CONFIG;
+  process.env.ORBIT_SSH_CONFIG = config;
+  t.after(() => {
+    if (prior) process.env.ORBIT_SSH_CONFIG = prior;
+    else delete process.env.ORBIT_SSH_CONFIG;
+  });
+  fs.writeFileSync(
+    config,
+    "# original\nInclude " +
+      dir +
+      "/hosts-*\nHost a b\n  User bob\nHost *\n  Port 22\n",
+  );
+  fs.writeFileSync(path.join(dir, "hosts-1"), "Host other\n  User alice\n");
+  assert.deepEqual(ssh.hosts().hosts, ["a", "b", "other"]);
+  const item = {
+    alias: "dev",
+    hostname: "localhost",
+    port: "22466",
+    user: "alice",
+    identity: "~/.ssh/my key",
+  };
+  ssh.saveHost(item);
+  assert.throws(() => ssh.saveHost(item));
+  assert.throws(() =>
+    ssh.saveHost({ ...item, alias: "invalid", identity: "file\nHost new" }),
+  );
+  assert.match(fs.readFileSync(config, "utf8"), /^# original/);
+  const out = execFileSync("ssh", ["-G", "-F", config, "dev"], {
+    encoding: "utf8",
+  });
+  assert.match(out, /port 22466/);
+  assert.match(out, /user alice/);
+  assert.match(out, /identityfile ~\/.ssh\/my key/);
+});
+for (const target of ["", ...(process.env.TEST_LOOPBACK ? ["dev"] : [])])
+  test("Project " + (target || "local"), { timeout: 45000 }, async (t) => {
+    const root = temp(t);
+    const git = (...a) => execFileSync("git", a, { cwd: root });
+    git("init", "-q");
+    git("config", "user.email", "test@example.invalid");
+    git("config", "user.name", "test");
+    const call = (op, extra = {}) =>
+      backend.request({
+        root,
+        target,
+        op,
+        path: ["save", "read", "create"].includes(op) ? "hello.txt" : "",
+        ...extra,
+      });
+    assert.equal((await call("info")).root, fs.realpathSync(root));
+    await call("create");
+    const { version } = await call("read");
+    await call("save", { version, body: "你好" });
+    await assert.rejects(call("save", { version, body: "冲突" }));
+    await assert.rejects(call("read", { path: "../config" }));
+    assert.equal((await call("search", { query: "你好" })).length, 1);
+    await call("stage");
+    await call("commit", { message: "initial" });
+    assert.match(await call("log"), /initial/);
+    const p = backend.launch({ target, root, cols: 80, rows: 24 }, () => {});
+    t.after(() => p.kill(process.platform === "win32" ? undefined : "SIGKILL"));
+    await new Promise((resolve, reject) => {
+      let text = "";
+      p.onData((data) => {
+        text += data;
+        if (text.includes("orbit42")) resolve();
+      });
+      p.onExit(() => reject(Error(text)));
+      p.write(
+        process.platform === "win32" && !target
+          ? "'orbit'+42\r"
+          : "printf 'orbit%d' 42\r",
+      );
+    });
+  });
+import bots from "./bots.cjs";
+import { randomBytes } from "node:crypto";
+test("Provider protocol, handoff and SSH invocation", () => {
+  const result = [];
+  for (const e of [
+    { type: "thread.started", thread_id: "c1" },
+    { type: "item.completed", item: { type: "agent_message", text: "one" } },
+    {
+      type: "assistant",
+      session_id: "a1",
+      message: { content: [{ type: "text", text: "two" }] },
+    },
+    { type: "message", role: "assistant", content: "three" },
+    { type: "text", sessionID: "o1", part: { text: "four" } },
+  ])
+    bots.parseEvent(e, (x) => result.push(x));
+  assert.deepEqual(result.map((x) => x.text?.trim()).filter(Boolean), [
+    "one",
+    "two",
+    "three",
+    "four",
+  ]);
+  for (const agent of ["codex", "claude", "gemini", "opencode"]) {
+    const [bin, args, stdin] = bots.invocation({
+      root: "/tmp/joe's repo",
+      agent,
+      target: "dev",
+      prompt: "test prompt",
+      session: "thread-123",
+    });
+    assert.equal(bin, "ssh");
+    assert(args.includes("-T"));
+    assert.match(args.at(-1), /thread-123/);
+    assert.equal(stdin, "test prompt");
+  }
+});
+for (const target of ["", ...(process.env.TEST_LOOPBACK ? ["dev"] : [])])
+  test(
+    "Isolated worktree review and guarded integration " + target,
+    async (t) => {
+      const root = path.join(temp(t), "repo");
+      fs.mkdirSync(root);
+      const git = (...args) => execFileSync("git", args, { cwd: root });
+      git("init", "-q");
+      const f = path.join(root, "example.txt");
+      fs.writeFileSync(f, "original\n");
+      git("add", ".");
+      git(
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@example.invalid",
+        "commit",
+        "-qm",
+        "init",
+      );
+      const id = randomBytes(6).toString("hex");
+      const call = (op, params = {}) =>
+        backend.request({ root, target, op, id, ...params });
+      const work = await call("worktree");
+      const b = path.join(work.root, "example.txt");
+      fs.writeFileSync(b, "revision\n");
+      assert.match(await call("review", work), /\+revision/);
+      const preview = await call("integrate", { base: work.base });
+      fs.writeFileSync(b, "newer\n");
+      const changed = await call("integrate", {
+        base: work.base,
+        hash: preview.hash,
+      });
+      assert.notEqual(preview.hash, changed.hash);
+      assert.equal(fs.readFileSync(f, "utf8"), "original\n");
+      await call("integrate", { base: work.base, hash: changed.hash });
+      assert.equal(fs.readFileSync(f, "utf8"), "newer\n");
+      await assert.rejects(
+        call("integrate", { base: work.base, hash: changed.hash }),
+      );
+    },
+  );
