@@ -17,14 +17,6 @@
       <div class="sidebar-heading">
         <strong>聊天</strong><small id="count"></small><b></b>
         <button
-          id="inbox"
-          title="任务收件箱"
-          aria-label="任务收件箱"
-          data-icon="inbox"
-        >
-          <small id="attention"></small>
-        </button>
-        <button
           id="createGroup"
           title="新建协作聊天"
           aria-label="新建协作聊天"
@@ -39,13 +31,18 @@
           <kbd hidden>Ctrl K</kbd>
         </button>
       </div>
-      <div id="contacts"></div>
+
       <div id="records"></div>
-      <div id="projects"></div>
+      <div id="openTabs"></div>
+
       <div class="sidebar-footer">
         <details id="project-menu">
-          <summary>项目</summary>
+          <summary>
+            <i data-lucide="folder"></i><u id="projectName">项目</u
+            ><i data-lucide="chevrons-up-down"></i>
+          </summary>
           <div class="project-actions">
+            <div id="projects"></div>
             <button id="classic" data-icon="terminal">AI 命令行</button>
             <button id="openLocal" data-icon="folder-open">
               打开本地文件夹
@@ -55,6 +52,14 @@
             <button id="ssh" data-icon="monitor">SSH 远程连接</button>
           </div>
         </details>
+        <button
+          id="inbox"
+          title="任务收件箱"
+          aria-label="任务收件箱"
+          data-icon="inbox"
+        >
+          <small id="attention"></small>
+        </button>
         <button
           id="settings"
           title="设置"
@@ -66,16 +71,20 @@
     <main>
       <header>
         <button id="expand" data-icon="panel-left"></button
-        ><span id="location"></span><small>/</small><span id="title">欢迎</span
-        ><b></b
+        ><span id="title">欢迎</span><span id="location"></span>
+        <div id="chatTools" class="row"></div>
+        <b></b
         ><button
           hidden
           id="forward"
           title="SSH 端口转发"
           data-icon="network"
         ></button
-        ><button id="shell" title="打开终端" data-icon="square-terminal">
-          终端</button
+        ><button
+          id="shell"
+          title="打开终端"
+          data-icon="square-terminal"
+        ></button
         ><button id="side" title="切换工具栏" data-icon="panel-right"></button>
       </header>
       <div id="panes">
@@ -122,7 +131,7 @@
                 <option value="parallel">并行协作</option>
                 <option value="relay">顺序接力</option></select
               ><span id="scope"></span><b></b
-              ><button id="dispatch" class="primary" data-icon="send">
+              ><button id="dispatch" class="primary" data-icon="arrow-up">
                 派发任务
               </button>
             </div>

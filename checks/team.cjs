@@ -142,6 +142,26 @@ app.on("browser-window-created", (_, w) => {
           fs.realpathSync(repo),
         );
         fs.unlinkSync(path.join(repo, "result.txt"));
+        assert.equal(
+          await js(
+            "document.querySelectorAll('#records [data-agent=opencode]').length",
+          ),
+          1,
+        );
+        await js("document.querySelector('#chatTools button').click()");
+        assert(
+          await js(
+            "document.querySelector('#chatMenu').matches(':popover-open') && document.querySelector('#chatMenu').innerText.includes('换引擎')",
+          ),
+        );
+        await js("document.querySelector('#chatMenu').hidePopover()");
+        await js("document.querySelector('#project-menu summary').click()");
+        assert(
+          await js(
+            "document.querySelector('#projects button').getBoundingClientRect().height>0",
+          ),
+        );
+        await js("document.querySelector('#project-menu summary').click()");
         if (process.env.ORBIT_SHOTS)
           fs.writeFileSync(
             path.join(process.env.ORBIT_SHOTS, "chat.png"),
@@ -184,7 +204,7 @@ app.on("browser-window-created", (_, w) => {
         c.reload();
         return;
       }
-      await wait('!!document.querySelector("#records button")');
+      await wait('!!document.querySelector("#records button.active")');
 
       await wait('document.body.innerText.includes("集成测试汇总")');
       assert.equal(await js('document.querySelectorAll(".lane").length'), 1);

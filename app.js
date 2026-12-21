@@ -180,6 +180,9 @@ $("#project-menu")
   .addEventListener("click", () => {
     $("#project-menu").open = false;
   });
+document.addEventListener("pointerdown", (e) => {
+  if (!e.target.closest("#project-menu")) $("#project-menu").open = false;
+});
 function prepareProject(clone) {
   const fields = clone
     ? [["remote", "仓库地址（HTTPS 或 SSH，使用已有凭据）"]]
@@ -272,6 +275,7 @@ async function connect(config) {
 }
 function sidebar() {
   const list = $("#projects");
+  $("#openTabs").replaceChildren();
   list.replaceChildren();
   for (let p of projects) {
     let b = btn(list, p.target ? "monitor" : "folder", name(p), () =>
@@ -295,10 +299,15 @@ function sidebar() {
       sidebar();
     };
     for (let t of tasks.filter((t) => t.p === p)) {
-      let row = btn(list, t.icon, (t.dirty ? "● " : "") + t.label, () => {
-        show(p, t);
-        panel();
-      });
+      let row = btn(
+        p === current ? $("#openTabs") : list,
+        t.icon,
+        (t.dirty ? "● " : "") + t.label,
+        () => {
+          show(p, t);
+          panel();
+        },
+      );
       row.className = "task" + (active === t ? " active" : "");
       row.title = t.path || t.label;
     }
@@ -333,10 +342,15 @@ function show(p, t) {
   active = t;
   mention = false;
   for (let s of $("#panes").children) s.hidden = s !== (t?.node || $("#team"));
+  $("#chatTools").replaceChildren();
   if (!t) teamView(p);
   else records(p);
-  $("#location").textContent = (p.target || "本地") + " · " + p.root;
-  $("#location").title = $("#location").textContent;
+  $("#projectName").textContent = name(p);
+  $("#location").textContent = p.target
+    ? "SSH · " + p.target + " / " + name(p)
+    : name(p);
+  $("#location").title = $("#projectName").title =
+    (p.target || "本地") + " · " + p.root;
   if (t) $("#title").textContent = t.label.slice(0, 25);
   $("#connection").textContent = p.target ? "SSH · " + p.target : "本地工作区";
   $("#branch").replaceChildren(icon("git-branch"), p.branch || "无分支");
@@ -830,41 +844,25 @@ function records(p) {
     groups.filter((g) => !g.closed && !g.bots.some(busy)).length || "";
   const list = projectGroups(p);
   $("#count").textContent = runs.size ? runs.size + " 运行中" : "";
-  const contacts = $("#contacts");
-  contacts.replaceChildren();
-  for (const agent of new Set([...p.agents, preferred(p)])) {
-    if (!engines[agent]) continue;
-    const recent = list.find(
-      (g) => g.mode === "solo" && g.bots[0].agent === agent && !g.closed,
-    );
-    const contact = el("button", contacts);
-    contact.dataset.agent = agent;
-    badge(contact, { color: Object.keys(engines).indexOf(agent) });
-    el("u", contact, engines[agent]);
-    if (
-      !active &&
-      !selectedGroup &&
-      mode.value === "solo" &&
-      agent === preferred(p)
-    )
-      contact.className = "active";
-    if (recent && busy(recent.bots[0]))
-      small(contact, "运行中").className = "running";
-    contact.onclick = () => {
-      localStorage["preferred:" + key(p)] = agent;
-      if (recent) openChat(p, recent, recent.bots[0]);
-      else newConversation("solo");
-    };
-  }
-  if (list.length) small(box, "最近聊天").className = "recentLabel";
+  const listed = new Set();
   for (const g of list) {
     for (const b of g.bots) {
       const r = el("button", box);
       r.title = g.title;
+      if (g.mode === "solo" && !g.closed && !listed.has(b.agent)) {
+        r.dataset.agent = b.agent;
+        listed.add(b.agent);
+      }
       badge(r, b);
       const label = el("div", r);
       el("u", label, b.name);
-      small(label, g.title);
+      const preview = b.log.findLast((m) => m.kind === "user");
+      small(
+        label,
+        (g.mode === "solo" ? preview?.body || g.title : g.title)
+          .trim()
+          .slice(0, 100),
+      );
       if (selectedGroup === g && !active && (focusBot || g.bots[0].id) === b.id)
         r.className = "active";
       r.onclick = () => openChat(p, g, b);
@@ -872,6 +870,25 @@ function records(p) {
         small(r, busy(b) ? "运行中" : g.approval ? "分工" : b.state).className =
           busy(b) ? "running" : "failed";
     }
+  }
+  for (const agent of new Set([...p.agents, preferred(p)])) {
+    const composing =
+      !active &&
+      !selectedGroup &&
+      mode.value === "solo" &&
+      agent === preferred(p);
+    if (!engines[agent] || (listed.has(agent) && !composing)) continue;
+    const contact = el("button", box);
+    contact.dataset.agent = agent;
+    badge(contact, { color: Object.keys(engines).indexOf(agent) });
+    const label = el("div", contact);
+    el("u", label, engines[agent]);
+    small(label, "新对话");
+    if (composing) contact.className = "active";
+    contact.onclick = () => {
+      localStorage["preferred:" + key(p)] = agent;
+      newConversation("solo");
+    };
   }
 }
 function preferred(p) {
@@ -924,6 +941,7 @@ function teamView(p) {
     brief.value = drafts.get(draftKey) || "";
   }
   board.replaceChildren();
+  $("#chatTools").replaceChildren();
   scope.replaceChildren();
   records(p);
   mode.hidden = !!selectedGroup || mode.value === "solo";
@@ -937,6 +955,9 @@ function teamView(p) {
   if (selectedGroup) renderGroup(selectedGroup);
   else if (mode.value === "solo") renderSolo(p);
   else renderSetup(p);
+  const send = $("#dispatch");
+  send.setAttribute("aria-label", send.textContent.trim());
+  send.title = send.textContent.trim() + " (Enter)";
   paint();
 }
 function newConversation(next) {
@@ -974,8 +995,7 @@ function mountModel(parent, p, engine, value, onChange) {
 function renderSolo(p) {
   const area = el("div", board);
   area.className = "soloArea";
-  badge(area, { color: Object.keys(engines).indexOf(preferred(p)) });
-  el("h2", area, engines[preferred(p)]);
+  el("h2", area, "想在 " + name(p) + " 里做什么？");
   const path = el("div", area, (p.target || "本地") + " · " + p.root);
   path.className = "projectPath";
   if (p.repository && !p.head) {
@@ -1484,11 +1504,28 @@ function renderLog(b) {
   const bottom = log.scrollHeight - log.clientHeight - log.scrollTop < 55;
   log.replaceChildren();
   if (!b.log.length) small(log, b.role);
+  let tools;
   for (const m of b.log) {
+    if (m.kind === "tool") {
+      if (!tools) {
+        tools = el("details", log);
+        tools.className = "toolLog";
+        tools.open = !!m.expanded;
+        tools.ontoggle = (e) => {
+          m.expanded = e.target.open;
+        };
+        el("summary", tools);
+      }
+      el("pre", tools, m.body);
+      tools.firstChild.textContent =
+        "工具调用 · " + (tools.childElementCount - 1);
+      continue;
+    }
+    tools = null;
     const block = el("div", log);
     block.className = "msg " + m.kind;
     if (m.kind === "error") block.classList.add("failed");
-    if (m.kind === "tool") block.append("› ");
+
     if (m.kind === "reply") {
       block.classList.add("markdown");
       block.innerHTML = markdown.render(m.body);
@@ -1684,6 +1721,10 @@ function renderGroup(g) {
       (b.duration ? Math.round(b.duration / 1000) + " 秒 " : "") +
       (b.tokens ? b.tokens + " 输出 tokens" : "");
     if (compact) {
+      const bar = $("#chatTools");
+      if (b.model) small(bar, b.model).title = b.model;
+      if (busy(b) || b.state === "失败") bar.append(state);
+      h.remove();
       for (const action of [...header.children]) {
         if (action.textContent) action.title = action.textContent;
         h.append(action);
@@ -1741,8 +1782,26 @@ function renderGroup(g) {
         h.append(action);
       }
       actions.remove();
-      for (const button of h.querySelectorAll("button"))
+      const bar = $("#chatTools");
+      const more = btn(bar, "ellipsis", "", () => menu.togglePopover());
+      more.title = "聊天操作";
+      more.setAttribute("aria-label", more.title);
+      const menu = el("div", bar);
+      menu.id = "chatMenu";
+      menu.popover = "auto";
+      for (const button of h.querySelectorAll("button")) {
         button.setAttribute("aria-label", button.title);
+        if (button.title === "停止" || button.title === "重试") {
+          bar.prepend(button);
+          continue;
+        }
+        if (!button.textContent)
+          button.querySelector("u").textContent = button.title;
+        button.addEventListener("click", () => menu.hidePopover(), {
+          capture: true,
+        });
+        menu.append(button);
+      }
     }
     requestAnimationFrame(() => (log.scrollTop = log.scrollHeight));
   }
