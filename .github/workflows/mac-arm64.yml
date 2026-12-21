@@ -41,7 +41,7 @@ jobs:
           app="$RUNNER_TEMP/check/Orbit/Orbit.app"
           codesign --verify --deep --strict --verbose=2 "$app"
           codesign -dv --verbose=4 "$app"
-          lipo -verify_arch arm64 "$app/Contents/MacOS/Orbit"
+          lipo "$app/Contents/MacOS/Orbit" -verify_arch arm64
           "$app/Contents/MacOS/Orbit" --orbit-smoke-test
           shasum -a 256 Orbit-darwin-arm64.zip > SHA256SUMS.txt
       - uses: actions/upload-artifact@v4

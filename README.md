@@ -7,7 +7,7 @@ Electron 43 独立桌面应用。窗口加载本地资源，通过受限的预�
 - macOS 按芯片选 darwin-arm64（Apple Silicon）或 darwin-x64（Intel），解压后将 Orbit.app 放入应用程序。应用只有临时签名，未获 Apple 开发者签名和公证，系统可能阻止启动。
 - Windows 10/11 x64 解压整个目录，运行 Orbit.exe，保留相邻 DLL 和 resources 目录。应用未使用发布者证书签名，可能触发 SmartScreen 提示。
 - Linux x64 解压后运行 Orbit/Orbit。需要图形环境、Electron 系统依赖及支持 Chromium 沙箱的系统配置。
-- 发行包是便携版。当前构建已在 Linux 的虚拟显示器中启动验证。macOS 和 Windows 版未经对应系统实机验证。
+- 发行包是便携版。当前构建已在 Linux 的虚拟显示器中启动验证。Apple Silicon 版本在 macOS CI 中验证，Windows 版尚未实机验证。
 
 点击项目旁的加号或使用 Cmd/Ctrl+O 选择本地文件夹。首次启动默认打开用户应用数据目录下的 Projects。右侧提供文件树、文本搜索、Git 状态、暂存、提交和历史。Cmd/Ctrl+S 保存，Cmd/Ctrl+K 创建会话。关闭应用前保存文件，退出会结束终端。Git 功能需安装 Git。
 
@@ -27,7 +27,18 @@ Electron 43 独立桌面应用。窗口加载本地资源，通过受限的预�
 
 建议 Node.js 24。源码运行使用 npm ci、npm start。Linux 上 node-pty 需要 Python、make、C++ 编译器。npm test 使用临时配置和仓库，不改写个人 SSH 配置。测试依赖 Git、OpenSSH。TEST_LOOPBACK=1 仅适用于已配置 dev 别名并共享临时目录的本机 SSH 测试服务。
 
-本次跨平台打包使用 Linux x64、Python 3、curl、zip、unzip 及 rcodesign 0.29。先运行 npm run build，再执行 npm run package -- darwin-arm64。其他目标有 darwin-x64、win32-x64 和 linux-x64。打包脚本下载并校验官方运行时，使用 node-pty 对应架构预构建模块，Linux 使用本机构建的模块。可通过 RCODESIGN 指定签名工具，通过 ELECTRON_ZIPS 指定下载缓存。输出在 release 目录。
+macOS 版本必须在 Mac 上使用 Apple 原生 codesign 和 ditto 打包。请安装 Xcode Command Line Tools、Node.js 24 与 Python 3。在 Apple Silicon 上运行以下命令可从源码本地构建并打开应用，不会更改系统安全设置。
+
+```sh
+npm ci
+npm run build
+python3 package.py darwin-arm64
+out=$(mktemp -d)
+ditto -x -k release/Orbit-darwin-arm64.zip "$out"
+codesign --verify --deep --strict --verbose=2 "$out/Orbit/Orbit.app" && open "$out/Orbit/Orbit.app"
+```
+
+Intel Mac 目标使用 darwin-x64。Linux x64 可构建 linux-x64、win32-x64，需 curl、zip、unzip 和 Python 3。输出在 release 目录。
 
 ## 1.1 多 Bot 工作台
 

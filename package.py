@@ -1,4 +1,4 @@
-"""Build portable releases on Linux using official Electron archives."""
+"""Build portable releases using official Electron archives."""
 import sys,subprocess,shutil,os,hashlib,plistlib,tempfile,json
 from pathlib import Path
 meta=json.load(open('package.json'))
