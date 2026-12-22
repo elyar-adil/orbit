@@ -1784,3 +1784,86 @@ body.starting #openTabs {
   height: 24px;
   width: 24px;
 }
+
+/* Shared sidebar grid: 16px inset, 28px tile, 8px gap, 28px action. */
+aside > header,
+.sidebar-heading {
+  padding-inline: 6px 0;
+}
+.mac aside > header img,
+.mac aside > header strong {
+  display: none;
+}
+aside > header {
+  height: 52px;
+}
+aside #collapse,
+#records .contact button:last-child,
+#records .removeThread {
+  flex: none;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  justify-content: center;
+  gap: 0;
+}
+.sidebar-heading {
+  height: 38px;
+  flex: none;
+}
+#newMenu summary {
+  padding: 5px 6px;
+}
+#records .contact {
+  height: 40px;
+  margin-top: 2px;
+}
+#records .contact .avatar,
+.groupTile {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  flex: none;
+}
+.groupTile {
+  display: grid;
+  place-items: center;
+  background: var(--hover, #27292c);
+  color: var(--subtle, #bbc2cb);
+}
+#records .contact .groupTile svg:last-child {
+  width: 16px;
+  color: inherit;
+}
+#records .contact button:first-child > svg:last-child {
+  margin-left: auto;
+}
+#records .threadLine {
+  margin-left: 34px;
+  gap: 0;
+  border-radius: 7px;
+  min-height: 32px;
+}
+#records .threadLine:is(:hover, :focus-within, :has(.active)) {
+  background: var(--hover, #27292c);
+}
+#records .threadLine button.thread {
+  flex: 1;
+  min-width: 0;
+  width: auto;
+  margin: 0;
+  padding: 6px 0 6px 8px;
+  background: transparent;
+}
+#records .threadLine .removeThread {
+  opacity: 0.48;
+  color: var(--muted);
+}
+#records .removeThread svg {
+  width: 14px;
+  height: 14px;
+}
+#records .threadLine .removeThread:is(:hover, :focus-visible) {
+  opacity: 1;
+  color: var(--danger, #f28c80);
+}

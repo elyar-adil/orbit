@@ -399,7 +399,9 @@ $("#createBot").onclick = async () => {
         !name ||
         /[@\n]/.test(name) ||
         list.some((b) => b.name === name) ||
-        Object.values(engines).includes(name)
+        [...Object.values(engines), ...Object.values(legacyNames)].some(
+          (n) => n.toLowerCase() === name.toLowerCase(),
+        )
       )
         throw Error("请输入未使用的 Bot 名称");
       const profile = {
@@ -870,6 +872,12 @@ function choice(parent, items, value, fn) {
   return s;
 }
 // Stable positions in the 3 × 3 portrait sheet, independent of chat order.
+const legacyNames = {
+  codex: "Theo",
+  claude: "Iris",
+  opencode: "Raven",
+  gemini: "Nova",
+};
 const portraits = { codex: 0, claude: 1, gemini: 2, opencode: 3 };
 const teamPortraits = [5, 4, 6, 7, 8, 0];
 function badge(parent, b, direct = false) {
@@ -901,6 +909,10 @@ async function loadGroups() {
   for (const g of data.sort((a, b) => b.time - a.time)) {
     for (const b of g.bots)
       if (["运行中", "排队中"].includes(b.state)) b.state = "已中断";
+    if (g.mode === "solo" && !g.profile) {
+      const b = g.bots[0];
+      if (b.name === engines[b.agent]) b.name = legacyNames[b.agent];
+    }
     groups.push(g);
   }
 }
@@ -967,7 +979,7 @@ function drawTabs(p) {
       ? (t.dirty ? "● " : "") + t.label
       : t.group?.title ||
         (t.mode === "solo"
-          ? (t.profile?.name || engines[t.agent]) + " · " + draftTitle(t)
+          ? (t.profile?.name || legacyNames[t.agent]) + " · " + draftTitle(t)
           : t.teamName || "新 Bot 群");
     const tab = btn(
       wrap,
@@ -1011,6 +1023,56 @@ function drawTabs(p) {
 function profiles(p) {
   return JSON.parse(localStorage["profiles:" + key(p)] || "[]");
 }
+function eraseThread(p, title, g, t) {
+  if (g?.bots.some(busy)) return notice("请先停止运行中的 Bot");
+  modal("删除会话？", [], async () => {
+    if (g) {
+      if (g.bots.some(busy)) throw Error("请先停止运行中的 Bot");
+      await new Promise((resolve, reject) => {
+        const tx = db.transaction("tasks", "readwrite");
+        tx.oncomplete = resolve;
+        tx.onabort = () => reject(new Error("删除失败，请重试"));
+        tx.objectStore("tasks").delete(g.id);
+      });
+      const i = groups.indexOf(g);
+      if (i >= 0) groups.splice(i, 1);
+      if (g.bots.some((b) => b.id === localStorage["chat:" + key(p)]))
+        localStorage.removeItem("chat:" + key(p));
+    }
+    const tabs = tabsFor(p);
+    const target = g ? tabs.find((x) => x.group === g) : t;
+    const i = tabs.indexOf(target);
+    if (i >= 0) tabs.splice(i, 1);
+    if (target && lastTabs.get(key(p)) === target) lastTabs.delete(key(p));
+    const matches = (id) =>
+      id && (id === target?.id || (g && id.startsWith(g.id + ":")));
+    for (const id of drafts.keys()) if (matches(id)) drafts.delete(id);
+    if (matches(brief.dataset.context)) {
+      brief.value = "";
+      brief.dataset.context = "";
+    }
+    if (current !== p) return;
+    if ((target && target === chatTab) || (g && selectedGroup === g)) {
+      chatTab = null;
+      selectedGroup = null;
+      focusBot = null;
+      if (!active) return emptyChat();
+    }
+    records(p);
+    sidebar();
+  });
+  el(
+    "div",
+    $("#fields"),
+    "「" +
+      title.slice(0, 60) +
+      "」的本地消息和草稿将被删除。项目文件和 Git 工作树会保留。",
+  ).className = "hint";
+  $("#modal .primary").textContent = "删除";
+}
+function savedRooms(p) {
+  return JSON.parse(localStorage["rooms:" + key(p)] || "[]");
+}
 function records(p) {
   const box = $("#records");
   box.replaceChildren();
@@ -1025,12 +1087,13 @@ function records(p) {
   }
   for (const profile of profiles(p))
     add(profile.id, profile.name, profile.agent, profile);
+  for (const room of savedRooms(p)) add(room.id, room.name).room = room;
   for (const g of projectGroups(p)) {
     const b = g.bots[0];
     if (g.mode === "solo")
       add(
         g.profile?.id || b.agent,
-        g.profile?.name || engines[b.agent],
+        g.profile?.name || b.name || legacyNames[b.agent],
         b.agent,
         g.profile,
       ).chats.push(g);
@@ -1057,7 +1120,11 @@ function records(p) {
         },
         !c.profile,
       );
-    } else r.append(icon("users"));
+    } else {
+      const tile = el("div", r);
+      tile.className = "groupTile";
+      tile.append(icon("users"));
+    }
     el("u", r, c.name);
     const start = () => {
       folded.delete(id);
@@ -1065,6 +1132,7 @@ function records(p) {
         localStorage["preferred:" + key(p)] = c.agent;
         newConversation("solo", { profile: c.profile });
       } else {
+        if (c.room) return createRoom(c.name, c.room.members, c.id);
         const g = c.chats[0];
         if (!g) return activateTab(p, draftsHere[0]);
         if (g.mode === "room") return createRoom(c.name, g.bots, c.id);
@@ -1096,12 +1164,19 @@ function records(p) {
       paint();
     };
     const plus = btn(head, "plus", "", start);
-    plus.hidden = !c.agent && !c.chats.length;
+    plus.hidden = !c.agent && !c.room && !c.chats.length;
     plus.title = c.name + " · 新会话";
     plus.setAttribute("aria-label", plus.title);
     if (folded.has(id)) continue;
-    function thread(title, selected, open) {
-      const button = el("button", box);
+    function thread(title, selected, open, g, t) {
+      const line = row(box, "threadLine");
+      const button = el("button", line);
+      const remove = btn(line, "trash-2", "", () =>
+        eraseThread(p, title, g, t),
+      );
+      remove.className = "removeThread";
+      remove.title = "删除会话";
+      remove.setAttribute("aria-label", "删除会话 " + title.slice(0, 40));
       button.className = "thread" + (selected && !active ? " active" : "");
       button.title = title;
       el("u", button, title);
@@ -1109,10 +1184,13 @@ function records(p) {
       return button;
     }
     for (const t of draftsHere)
-      thread(draftTitle(t), t === chatTab, () => activateTab(p, t));
+      thread(draftTitle(t), t === chatTab, () => activateTab(p, t), null, t);
     for (const g of c.chats) {
-      const button = thread(g.title, g === selectedGroup, () =>
-        openChat(p, g, g.bots[0]),
+      const button = thread(
+        g.title,
+        g === selectedGroup,
+        () => openChat(p, g, g.bots[0]),
+        g,
       );
       if (g.bots.some(busy)) small(button, "运行中").className = "running";
       else if (g.approval) small(button, "待确认");
@@ -1233,7 +1311,7 @@ function teamView(p) {
       ? "全体成员"
       : selectedGroup?.bots.find((b) => b.id === focusBot)?.name ||
         (mode.value === "solo"
-          ? chatTab.profile?.name || engines[preferred(p)]
+          ? chatTab.profile?.name || legacyNames[preferred(p)]
           : "新建 Bot 群");
   $("#dispatch").disabled = false;
   if (selectedGroup) renderGroup(selectedGroup);
@@ -1294,14 +1372,24 @@ $("#createGroup").onclick = async () => {
   if (!current) return;
   const available = profiles(current);
   const selected = [];
-  const names = new Set(projectGroups(current).map((g) => g.teamName));
+  const names = new Set([
+    ...savedRooms(current).map((r) => r.name),
+    ...projectGroups(current).map((g) => g.teamName),
+  ]);
   let n = 1;
   while (names.has("工作群 " + n)) n++;
   modal("新建 Bot 群", [["name", "群名称", "工作群 " + n]], ({ name }) => {
     if (!name.trim() || names.has(name.trim()))
       throw Error("请填写未使用的群名称");
     if (!selected.length) throw Error("请选择至少一位 Bot");
-    if (workflow.value === "room") return createRoom(name.trim(), selected);
+    if (workflow.value === "room") {
+      const room = { id: uid(), name: name.trim(), members: selected };
+      localStorage["rooms:" + key(current)] = JSON.stringify([
+        ...savedRooms(current),
+        room,
+      ]);
+      return createRoom(room.name, selected, room.id);
+    }
     if (selected.length > 6) throw Error("协作模式最多支持 6 个 Bot");
     roster = selected.map((b) => ({
       ...b,
@@ -1454,7 +1542,7 @@ function soloProfile() {
   const engine = $("#soloEngine").value;
   return {
     avatar: chatTab.profile?.avatar,
-    name: chatTab.profile?.name || engines[engine],
+    name: chatTab.profile?.name || legacyNames[engine],
     agent: engine,
     model: $("#soloModel").value.trim(),
     color: Object.keys(engines).indexOf(engine),
@@ -1554,7 +1642,7 @@ function renderSolo(p) {
   draw();
   brief.placeholder =
     "给 " +
-    (chatTab.profile?.name || engines[activeEngine]) +
+    (chatTab.profile?.name || legacyNames[activeEngine]) +
     " 发消息，@ 引用文件";
   $("#dispatch").lastChild.textContent = "发送";
 }
@@ -2169,7 +2257,7 @@ function swap(g, b) {
     b.session = null;
     b.agent = engine;
     if (g.mode === "solo") {
-      b.name = g.profile?.name || engines[engine];
+      b.name = g.profile?.name || legacyNames[engine];
       b.color = Object.keys(engines).indexOf(engine);
     }
     b.model = model;
@@ -2238,15 +2326,9 @@ function renderGroup(g) {
         g.bots.some(
           (b) => b.state !== "已完成" && (g.mode !== "room" || b.log.length),
         );
-    btn(header, "trash-2", "", () => {
-      if (!confirm("删除本机任务记录？Git 分支和工作树会保留。")) return;
-      db.transaction("tasks", "readwrite").objectStore("tasks").delete(g.id);
-      groups.splice(groups.indexOf(g), 1);
-      const tabs = tabsFor(current);
-      const i = tabs.findIndex((t) => t.group === g);
-      if (i >= 0) tabs.splice(i, 1);
-      emptyChat();
-    }).title = "删除记录";
+    if (g.mode !== "room")
+      btn(header, "trash-2", "", () => eraseThread(current, g.title, g)).title =
+        "删除会话";
   }
   if (g.mode === "room") return renderRoom(g);
   if (g.approval) {

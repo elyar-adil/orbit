@@ -34,10 +34,10 @@ jobs:
           for file in "${assets[@]}"; do [[ "$file" == Uwa* ]]; done
           sha256sum "${assets[@]}" > SHA256SUMS.txt
           wc -c "${assets[@]}"
-          if gh release view v2.0.4-preview.5 >/dev/null 2>&1; then
-            gh release upload v2.0.4-preview.5 *.exe *.deb
-            gh release upload v2.0.4-preview.5 SHA256SUMS.txt --clobber
+          if gh release view v2.0.5-preview.6 >/dev/null 2>&1; then
+            gh release upload v2.0.5-preview.6 *.exe *.deb
+            gh release upload v2.0.5-preview.6 SHA256SUMS.txt --clobber
             exit 0
           fi
           source=$(gh run view "$BUILD_RUN" --json headSha --jq .headSha)
-          gh release create v2.0.4-preview.5 --prerelease --target "$source" --title 'Uwa 2.0.4 · Tauri Preview' --notes '新项目默认空白，创建 Bot 自动填入名称和可选头像。群聊可从下拉框添加已有成员，支持 @ 指定成员、共享聊天记录和 Markdown 回复。支持 macOS Apple Silicon、Windows x64、Linux x64。macOS 为临时签名，未经 Apple 公证。暂不导入 Electron 版聊天记录。' "${assets[@]}" SHA256SUMS.txt
+          gh release create v2.0.5-preview.6 --prerelease --target "$source" --title 'Uwa 2.0.5 · Tauri Preview' --notes '重新对齐侧栏和 macOS 窗口控制区。会话行支持删除。新项目默认空白，创建 Bot 自动填入名称和可选头像。群聊可从下拉框添加已有成员，支持 @ 指定成员、共享聊天记录和 Markdown 回复。支持 macOS Apple Silicon、Windows x64、Linux x64。macOS 为临时签名，未经 Apple 公证。暂不导入 Electron 版聊天记录。' "${assets[@]}" SHA256SUMS.txt
