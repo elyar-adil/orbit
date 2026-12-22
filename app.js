@@ -1,3 +1,4 @@
+import {preferences, shortcut, sends, editorTheme, terminalTheme} from "./preferences.js";
 import "./desktop-bridge.js";
 import MarkdownIt from "markdown-it";
 import { modelControl } from "./model-catalog.js";
@@ -8,6 +9,7 @@ import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import "@xterm/xterm/css/xterm.css";
 import ace from "ace-builds/src-noconflict/ace";
+import "ace-builds/src-noconflict/theme-tomorrow";
 import "ace-builds/src-noconflict/theme-tomorrow_night";
 import "ace-builds/src-noconflict/mode-javascript";
 import "ace-builds/src-noconflict/mode-typescript";
@@ -374,17 +376,7 @@ $("#new").onclick = () => {
 $("#collapse").onclick = $("#expand").onclick = () =>
   document.body.classList.toggle("leftOff");
 $("#side").onclick = () => document.body.classList.toggle("rightOff");
-$("#settings").onclick = () =>
-  modal(
-    "工作台设置",
-    [["size", "编辑器和终端字号（11–24）", localStorage.size || 14]],
-    ({ size }) => {
-      if (!Number.isInteger(+size) || size < 11 || size > 24)
-        throw Error("请输入 11–24 的整数");
-      localStorage.size = size;
-      tasks.forEach((t) => t.resize?.(+size));
-    },
-  );
+preferences(()=>tasks);
 function task(label, symbol) {
   let node = el("section", $("#panes")),
     bar = el("div", node);
@@ -431,10 +423,11 @@ async function launch(cli, prompt, forward, verify) {
   let term = new Terminal({
       fontSize: +localStorage.size || 14,
       cursorBlink: true,
-      theme: { background: "#111216" },
+      theme: terminalTheme(),
       scrollback: 8000,
     }),
     fit = new FitAddon();
+  t.theme = () => { term.options.theme = terminalTheme(); };
   term.loadAddon(fit);
   term.open(t.surface);
   fit.fit();
@@ -499,7 +492,7 @@ $("#composer").onsubmit = (e) => {
   launch(agent.value, draft.value.trim());
 };
 draft.onkeydown = (e) => {
-  if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
+  if (sends(e)) {
     e.preventDefault();
     $("#composer").requestSubmit();
   }
@@ -555,7 +548,8 @@ async function openFile(path, line) {
       html: "html",
       sh: "sh",
     }[path.split(".").pop()];
-    ed.setTheme("ace/theme/tomorrow_night");
+    t.theme = () => ed.setTheme(editorTheme());
+    t.theme();
     ed.session.setUseWorker(false);
     if (mode) ed.session.setMode("ace/mode/" + mode);
     ed.setOptions({
@@ -721,7 +715,7 @@ async function panel(tab = view) {
 }
 for (let k of ["files", "find", "git"]) $("#" + k).onclick = () => panel(k);
 window.onkeydown = (e) => {
-  if (!(e.metaKey || e.ctrlKey) || $("dialog").open) return;
+  if (!(e.metaKey || e.ctrlKey) || $("dialog[open]")) return;
   if (e.key === "s" && active?.save) {
     e.preventDefault();
     active.save();
@@ -959,7 +953,7 @@ function teamView(p) {
   else renderSetup(p);
   const send = $("#dispatch");
   send.setAttribute("aria-label", send.textContent.trim());
-  send.title = send.textContent.trim() + " (Enter)";
+  send.title = send.textContent.trim() + " (" + shortcut() + ")";
   paint();
 }
 function newConversation(next) {
@@ -1922,7 +1916,7 @@ brief.onkeydown = (e) => {
       return;
     }
   }
-  if (e.key === "Enter" && !e.shiftKey) {
+  if (sends(e)) {
     e.preventDefault();
     if (!$("#dispatch").disabled) dispatch();
   }

@@ -5,8 +5,8 @@ body {
   margin: 0;
   height: 100dvh;
   display: flex;
-  color: #d9d9e2;
-  background: #111216;
+  color: var(--ink, #d9d9e2);
+  background: var(--base, #111216);
   font:
     14px system-ui,
     sans-serif;
@@ -16,7 +16,7 @@ body {
 }
 aside,
 article {
-  background: #16171c;
+  background: var(--base, #16171c);
   width: 238px;
   display: flex;
   flex-direction: column;
@@ -76,7 +76,7 @@ button {
   cursor: pointer;
   padding: 8px;
   border-radius: 7px;
-  color: #b6b7c4;
+  color: var(--subtle, #b6b7c4);
   white-space: nowrap;
   font-size: 13px;
   min-width: 0;
@@ -84,8 +84,8 @@ button {
 button:hover,
 button:focus-visible,
 .active {
-  color: white;
-  background: #282930;
+  color: var(--ink, white);
+  background: var(--hover, #282930);
 }
 svg {
   width: 16px;
@@ -98,11 +98,11 @@ aside > button {
   margin-bottom: 3px;
 }
 #new {
-  background: #302a43;
-  color: #d4c4ff;
+  background: var(--hover, #302a43);
+  color: var(--link, #d4c4ff);
 }
 #new:hover {
-  background: #41365c;
+  background: var(--edge, #41365c);
 }
 kbd,
 small,
@@ -155,7 +155,7 @@ main header {
   font-size: 13px;
 }
 #location {
-  color: #a7a8b3;
+  color: var(--subtle, #a7a8b3);
 }
 #panes,
 section {
@@ -180,7 +180,8 @@ section {
   text-align: center;
   margin-bottom: 14px;
 }
-#sky canvas, .welcome canvas {
+#sky canvas,
+.welcome canvas {
   width: min(490px, 100%);
   cursor: pointer;
 }
@@ -188,7 +189,7 @@ h1 {
   font-size: 26px;
   letter-spacing: 1px;
   margin: 6px 0 12px;
-  color: #f2f1fa;
+  color: var(--ink, #f2f1fa);
   font-weight: 550;
 }
 #context,
@@ -200,15 +201,15 @@ h1 {
   width: 14px;
 }
 #composer {
-  background: #1c1d24;
-  border: 1px solid #40404d;
+  background: var(--panel, #1c1d24);
+  border: 1px solid var(--edge, #40404d);
   border-radius: 17px;
   padding: 14px;
   width: min(100%, 720px);
   box-shadow: 0 12px 34px #0002;
 }
 #composer:focus-within {
-  border-color: #826bb6;
+  border-color: var(--edge, #826bb6);
 }
 textarea {
   width: 100%;
@@ -217,12 +218,12 @@ textarea {
   line-height: 1.65;
 }
 ::placeholder {
-  color: #838492;
+  color: var(--secondary, #838492);
 }
 #send,
 .primary {
   background: var(--violet);
-  color: #15121b;
+  color: var(--on-accent, #15121b);
 }
 #send svg {
   stroke-width: 2.5;
@@ -231,7 +232,7 @@ textarea {
 }
 em {
   height: 15px;
-  border-left: 1px solid #393a41;
+  border-left: 1px solid var(--edge, #393a41);
   margin-right: 6px;
 }
 select {
@@ -239,17 +240,17 @@ select {
   cursor: pointer;
 }
 option {
-  background: #24252b;
+  background: var(--hover, #24252b);
 }
 #quick button {
   font-size: 12px;
-  border: 1px solid #303139;
+  border: 1px solid var(--edge, #303139);
   border-radius: 20px;
   padding: 7px 13px;
-  color: #adaebc;
+  color: var(--subtle, #adaebc);
 }
 #quick svg {
-  color: #b6a0e9;
+  color: var(--subtle, #b6a0e9);
   width: 14px;
 }
 footer {
@@ -262,7 +263,7 @@ footer {
   content: "";
   width: 6px;
   height: 6px;
-  background: #6bd8ad;
+  background: var(--success, #6bd8ad);
   border-radius: 50%;
 }
 article header {
@@ -293,23 +294,23 @@ article header .active {
 }
 #tree svg {
   width: 15px;
-  color: #9a9fad;
+  color: var(--secondary, #9a9fad);
 }
 #tree .code svg {
-  color: #eac576;
+  color: var(--warning, #eac576);
 }
 #tree .folder svg {
-  color: #a798d9;
+  color: var(--subtle, #a798d9);
 }
 #tree .web svg {
-  color: #7fb1ee;
+  color: var(--secondary, #7fb1ee);
 }
 dialog,
 input {
-  border: 1px solid #393942;
+  border: 1px solid var(--edge, #393942);
   border-radius: 9px;
   padding: 10px;
-  background: #16171c;
+  background: var(--base, #16171c);
 }
 dialog {
   width: 420px;
@@ -328,7 +329,7 @@ h3 {
 }
 p,
 #toast {
-  color: #ffc7bc;
+  color: var(--danger, #ffc7bc);
   font-size: 13px;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
@@ -339,7 +340,7 @@ p,
   left: 50%;
   transform: translateX(-50%);
   padding: 12px;
-  background: #39282b;
+  background: var(--edge, #39282b);
   border-radius: 8px;
   z-index: 10;
   max-width: 80%;
@@ -358,7 +359,7 @@ pre {
 }
 .bar {
   padding: 4px 12px;
-  background: #191a20;
+  background: var(--panel, #191a20);
 }
 .bar button {
   font-size: 12px;
@@ -443,13 +444,13 @@ h2 {
   overflow: auto;
 }
 #compose {
-  border: 1px solid #474253;
-  background: #1d1c25;
+  border: 1px solid var(--edge, #474253);
+  background: var(--panel, #1d1c25);
   padding: 12px;
   border-radius: 14px;
 }
 #compose:focus-within {
-  border-color: #9477dc;
+  border-color: var(--edge, #9477dc);
 }
 #compose textarea {
   min-height: 60px;
@@ -460,17 +461,17 @@ h2 {
 .role select,
 .modebtn {
   border-radius: 6px;
-  background: #2b2b36;
+  background: var(--hover, #2b2b36);
   padding: 6px;
   font-size: 12px;
 }
 #scope {
   font-size: 12px;
-  color: #aaa5b8;
+  color: var(--subtle, #aaa5b8);
 }
 #scope input:not([type="checkbox"]) {
   width: auto;
-  accent-color: #b59af6;
+  accent-color: var(--subtle, #b59af6);
   margin: 0;
 }
 #records {
@@ -490,15 +491,15 @@ h2 {
   font-size: 11px;
 }
 #records button.active {
-  background: #302b42;
-  color: #dfd1ff;
+  background: var(--hover, #302b42);
+  color: var(--link, #dfd1ff);
 }
 #records .running,
 .running {
-  color: #73d8b1;
+  color: var(--success, #73d8b1);
 }
 .failed {
-  color: #ff9584;
+  color: var(--danger, #ff9584);
 }
 .deck {
   display: grid;
@@ -507,9 +508,9 @@ h2 {
 }
 .role,
 .lane {
-  border: 1px solid #30313b;
+  border: 1px solid var(--edge, #30313b);
   border-radius: 13px;
-  background: #191a21;
+  background: var(--panel, #191a21);
   min-width: 0;
   overflow: hidden;
 }
@@ -529,7 +530,7 @@ h2 {
 .role textarea {
   font-size: 13px;
   line-height: 1.6;
-  background: #121318;
+  background: var(--base, #121318);
   border-radius: 7px;
   padding: 9px;
   resize: vertical;
@@ -562,18 +563,18 @@ h2 {
 }
 .hint {
   font-size: 12px;
-  color: #9797a6;
+  color: var(--secondary, #9797a6);
   line-height: 1.7;
 }
 #board .caption {
   font-size: 13px;
-  color: #b1adbf;
+  color: var(--subtle, #b1adbf);
 }
 #board .caption button {
-  background: #282932;
+  background: var(--hover, #282932);
 }
 #board .caption button:hover {
-  background: #363645;
+  background: var(--hover, #363645);
 }
 #board .caption u {
   max-width: 55%;
@@ -611,19 +612,19 @@ h2 {
   margin-bottom: 14px;
 }
 .log .user {
-  background: #302a40;
-  color: #e2d6ff;
+  background: var(--hover, #302a40);
+  color: var(--link, #e2d6ff);
   padding: 10px;
   border-radius: 9px;
 }
 .log .tool {
-  color: #999fab;
+  color: var(--secondary, #999fab);
   font: 11px/1.6 monospace;
   padding: 3px 0;
 }
 .log pre {
   padding: 10px;
-  background: #101116;
+  background: var(--base, #101116);
   border-radius: 7px;
   overflow: auto;
   white-space: pre;
@@ -648,12 +649,12 @@ h2 {
   cursor: default;
 }
 #team .primary {
-  color: #211933;
-  background: #b49aff;
+  color: var(--on-accent, #211933);
+  background: var(--link, #b49aff);
   font-weight: 600;
 }
 #team .primary:hover {
-  background: #ccb9ff;
+  background: var(--link, #ccb9ff);
 }
 #compose select {
   max-width: 35%;
@@ -685,14 +686,14 @@ h2 {
 #review pre {
   max-height: 64vh;
   overflow: auto;
-  background: #101115;
+  background: var(--base, #101115);
   padding: 14px;
 }
 #review .plus {
-  color: #86e2af;
+  color: var(--success, #86e2af);
 }
 #review .minus {
-  color: #fc9a99;
+  color: var(--danger, #fc9a99);
 }
 #board,
 #records {
@@ -726,17 +727,17 @@ dialog.patch {
   flex: none;
 }
 dialog.patch pre {
-  background: #101115;
+  background: var(--base, #101115);
   padding: 16px;
   max-height: 54vh;
   overflow: auto;
 }
 #review pre div:hover {
-  background: #343341;
+  background: var(--hover, #343341);
   cursor: pointer;
 }
 .queue {
-  background: #322d43;
+  background: var(--hover, #322d43);
   padding: 6px 10px;
   font-size: 12px;
 }
@@ -774,14 +775,14 @@ dialog.patch pre {
   text-align: left;
   padding: 20px 16px;
   border-radius: 14px;
-  border: 1px solid #333440;
-  background: #1b1c23;
-  color: #eeedf5;
+  border: 1px solid var(--edge, #333440);
+  background: var(--panel, #1b1c23);
+  color: var(--ink, #eeedf5);
   font-size: 15px;
 }
 #choices button:hover {
-  border-color: #a68bed;
-  background: #23202e;
+  border-color: var(--edge, #a68bed);
+  background: var(--hover, #23202e);
 }
 #choices button svg {
   grid-row: span 2;
@@ -791,7 +792,7 @@ dialog.patch pre {
   justify-self: center;
 }
 #choices button:nth-child(even) svg {
-  color: #74d7bd;
+  color: var(--success, #74d7bd);
 }
 #recent {
   text-align: left;
@@ -834,8 +835,8 @@ aside > button {
   flex-shrink: 0;
 }
 .topline button.active {
-  background: #322c48;
-  color: #dacaff;
+  background: var(--hover, #322c48);
+  color: var(--link, #dacaff);
 }
 .soloArea {
   width: min(590px, 100%);
@@ -850,21 +851,21 @@ aside > button {
 }
 .projectPath {
   font: 13px/1.6 monospace;
-  color: #b1afbf;
+  color: var(--subtle, #b1afbf);
   overflow-wrap: anywhere;
 }
 .localTools {
   flex-wrap: wrap;
 }
 .localTools button {
-  background: #21222a;
+  background: var(--panel, #21222a);
 }
 .localTools button svg {
-  color: #bba8f8;
+  color: var(--subtle, #bba8f8);
 }
 .setupGuide {
-  background: #191a20;
-  border: 1px solid #30313a;
+  background: var(--panel, #191a20);
+  border: 1px solid var(--edge, #30313a);
   border-radius: 13px;
   padding: 15px 18px;
 }
@@ -878,12 +879,12 @@ aside > button {
   flex: 1;
   min-width: 0;
   padding: 9px;
-  border: 1px solid #383945;
+  border: 1px solid var(--edge, #383945);
   border-radius: 7px;
-  background: #15161a;
+  background: var(--base, #15161a);
 }
 .setupGuide pre {
-  background: #111216;
+  background: var(--base, #111216);
   border-radius: 8px;
   padding: 10px;
   user-select: text;
@@ -902,8 +903,8 @@ aside > button {
   max-height: 220px;
   overflow: auto;
   z-index: 4;
-  background: #20212a;
-  border: 1px solid #41414b;
+  background: var(--panel, #20212a);
+  border: 1px solid var(--edge, #41414b);
   border-radius: 10px;
   padding: 6px;
   min-width: 230px;
@@ -914,7 +915,7 @@ aside > button {
   width: 100%;
 }
 #suggestions button:first-child {
-  background: #37324c;
+  background: var(--edge, #37324c);
 }
 button:focus-visible,
 input:focus-visible,
@@ -940,7 +941,7 @@ select:focus-visible {
   color: inherit;
 }
 .sidebar-heading #new:hover {
-  background: #25242e;
+  background: var(--hover, #25242e);
 }
 #records {
   flex: 1;
@@ -974,7 +975,7 @@ select:focus-visible {
 }
 #project-menu summary:hover,
 .model-picker summary:hover {
-  background: #2a2934;
+  background: var(--hover, #2a2934);
 }
 .project-actions,
 .model-popup {
@@ -982,9 +983,9 @@ select:focus-visible {
   bottom: calc(100% + 6px);
   left: 0;
   z-index: 8;
-  border: 1px solid #393842;
+  border: 1px solid var(--edge, #393842);
   border-radius: 9px;
-  background: #1b1c23;
+  background: var(--panel, #1b1c23);
   padding: 6px;
   box-shadow: 0 10px 24px #0006;
 }
@@ -1094,8 +1095,8 @@ select:focus-visible {
 .log .markdown blockquote {
   margin: 0.6em 0;
   padding-left: 12px;
-  border-left: 2px solid #646078;
-  color: #b6b3c8;
+  border-left: 2px solid var(--edge, #646078);
+  color: var(--subtle, #b6b3c8);
 }
 .log .markdown ul,
 .log .markdown ol {
@@ -1113,10 +1114,10 @@ select:focus-visible {
   text-align: left;
 }
 .log .markdown a {
-  color: #bcadf4;
+  color: var(--subtle, #bcadf4);
 }
 .log .markdown :not(pre) > code {
-  background: #272631;
+  background: var(--hover, #272631);
   padding: 2px 4px;
   border-radius: 3px;
 }
@@ -1133,7 +1134,7 @@ select:focus-visible {
 }
 #records button u {
   font-size: 13px;
-  color: #dddde6;
+  color: var(--ink, #dddde6);
   margin-bottom: 4px;
 }
 #records button {
@@ -1201,13 +1202,13 @@ select:focus-visible {
   content: none;
 }
 body {
-  background: #161718;
+  background: var(--base, #161718);
   --line: #2a2b2d;
   --muted: #93969b;
   --violet: #b1c4dc;
 }
 aside {
-  background: #121314;
+  background: var(--base, #121314);
   width: 246px;
   padding-inline: 10px;
   overflow: visible;
@@ -1256,8 +1257,8 @@ main:has(#team:not([hidden])) footer {
   top: anchor(bottom);
   left: anchor(left);
   margin: 0;
-  background: #242527;
-  border: 1px solid #393a3d;
+  background: var(--hover, #242527);
+  border: 1px solid var(--edge, #393a3d);
   box-shadow: 0 10px 36px #0005;
   border-radius: 10px;
   padding: 5px;
@@ -1272,8 +1273,8 @@ main:has(#team:not([hidden])) footer {
   border-radius: 9px;
 }
 #records button.active {
-  background: #27292c;
-  color: white;
+  background: var(--hover, #27292c);
+  color: var(--ink, white);
 }
 #records .avatar {
   border-radius: 8px;
@@ -1283,11 +1284,11 @@ main:has(#team:not([hidden])) footer {
 #records button u {
   font-size: 13px;
   font-weight: 500;
-  color: #d8dadd;
+  color: var(--ink, #d8dadd);
 }
 #records button div small {
   font-size: 12px;
-  color: #898c92;
+  color: var(--secondary, #898c92);
 }
 #project-menu {
   flex: 1;
@@ -1318,17 +1319,17 @@ main:has(#team:not([hidden])) footer {
   padding-bottom: 26px;
 }
 #team:has(.focused, .soloArea) #compose {
-  background: #202123;
-  border: 1px solid #36383b;
+  background: var(--panel, #202123);
+  border: 1px solid var(--edge, #36383b);
   padding: 12px 14px;
   border-radius: 18px;
 }
 #team:has(.focused, .soloArea) #compose:focus-within {
-  border-color: #505358;
+  border-color: var(--edge, #505358);
 }
 #team:has(.focused, .soloArea) #dispatch {
-  background: #e0e3e7;
-  color: #171819;
+  background: var(--ink, #e0e3e7);
+  color: var(--on-accent, #171819);
   font-size: 0;
   gap: 0;
   border-radius: 50%;
@@ -1344,26 +1345,26 @@ main:has(#team:not([hidden])) footer {
 #compose select,
 #scope input:not([type="checkbox"]) {
   background: transparent;
-  color: #afb1b6;
+  color: var(--subtle, #afb1b6);
 }
 #compose select option {
   background: #222;
 }
 #board .focused .log {
   font-size: 15px;
-  color: #dcdee1;
+  color: var(--ink, #dcdee1);
   line-height: 1.8;
   padding: 20px 8px;
 }
 .log .user {
-  background: #292b2e;
-  color: #e2e4e7;
+  background: var(--hover, #292b2e);
+  color: var(--ink, #e2e4e7);
   border-radius: 17px;
   margin-bottom: 28px;
 }
 .log .markdown :not(pre) > code {
-  background: #303236;
-  color: #dedfe4;
+  background: var(--hover, #303236);
+  color: var(--ink, #dedfe4);
 }
 .log .markdown strong {
   font: inherit;
@@ -1394,13 +1395,13 @@ main:has(#team:not([hidden])) footer {
   font-size: 12px;
 }
 #chatMenu button:hover {
-  background: #343638;
+  background: var(--hover, #343638);
 }
 #chatMenu {
   position-try-fallbacks: flip-inline;
 }
 #project-menu summary:hover {
-  background: #242527;
+  background: var(--hover, #242527);
 }
 
 .avatar.raven {
@@ -1461,5 +1462,141 @@ header [popover],
   display: none;
 }
 @media (prefers-reduced-motion: reduce) {
-  #sky canvas, .welcome canvas { cursor: default; }
+  #sky canvas,
+  .welcome canvas {
+    cursor: default;
+  }
+}
+body {
+  color-scheme: dark;
+  --menu: #242528;
+  --highlight: #34363a;
+}
+body.light {
+  color-scheme: light;
+  --base: #fff;
+  --panel: #f6f7f9;
+  --hover: #e9edf2;
+  --edge: #ccd2da;
+  --line: #e0e4ea;
+  --secondary: #616b79;
+  --muted: #626d7a;
+  --subtle: #444e5b;
+  --ink: #20252b;
+  --violet: #355988;
+  --link: #2e609b;
+  --success: #157049;
+  --warning: #945901;
+  --danger: #ac3131;
+  --on-accent: #fff;
+  --menu: #fff;
+  --highlight: #eaf0f8;
+}
+body.light aside {
+  background: #f4f5f7;
+}
+body.light #team .primary,
+body.light #team:has(.focused, .soloArea) #dispatch {
+  background: #26384f;
+  color: white;
+}
+body.light .welcome > canvas,
+body.light #sky > canvas {
+  filter: invert(1);
+}
+body.still #sky canvas,
+body.still .welcome canvas {
+  cursor: default;
+}
+#board .focused .log,
+#board .lane .log,
+#compose textarea {
+  font-size: var(--chat-size, 15px);
+}
+dialog.preferences {
+  width: min(420px, 90vw);
+  padding: 8px 22px 14px;
+  background: var(--menu);
+  border-radius: 16px;
+}
+.preferences header {
+  padding: 0;
+}
+.preferences header strong {
+  font-size: 16px;
+}
+.preferences header button {
+  font-size: 22px;
+}
+.preferences label {
+  justify-content: space-between;
+  padding: 12px 0;
+  font-size: 13px;
+}
+.preferences label + label {
+  border-top: 1px solid var(--line);
+}
+.preferences select {
+  width: 140px;
+  background-color: var(--highlight);
+  border-radius: 8px;
+}
+select,
+.model-picker summary {
+  appearance: none;
+  list-style: none;
+  padding: 7px 26px 7px 9px !important;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12'%3E%3Cpath d='M2 4l4 4 4-4' fill='none' stroke='%23888e98' stroke-width='1.5'/%3E%3C/svg%3E") !important;
+  background-repeat: no-repeat !important;
+  background-position: right 8px center !important;
+  border-radius: 7px;
+}
+.model-picker summary::-webkit-details-marker {
+  display: none;
+}
+#compose select:hover,
+select:hover,
+.model-picker summary:hover {
+  background-color: var(--highlight);
+}
+dialog.choices,
+.model-popup,
+.project-actions {
+  background: var(--menu);
+  border: 1px solid var(--edge, #393b40);
+  border-radius: 12px;
+  padding: 5px;
+  box-shadow:
+    0 10px 32px #0002,
+    0 2px 6px #0001;
+}
+dialog.choices {
+  width: max-content;
+  margin: 0;
+  max-height: min(320px, 48vh);
+  overscroll-behavior: contain;
+}
+.choices::backdrop {
+  background: transparent;
+}
+.choices button,
+.model-options button {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  padding: 8px 10px;
+  color: inherit;
+  text-align: left;
+}
+.choices button:is(:hover, :focus-visible),
+.model-options button:is(:hover, :focus-visible),
+.model-options button.active {
+  background: var(--highlight);
+  color: inherit;
+}
+.choices button[aria-pressed="true"]::after,
+.model-options button.active::after {
+  content: "✓";
+  color: var(--violet);
 }

@@ -3,6 +3,8 @@ const canvas = document.querySelector("#sky canvas, .welcome canvas");
 const ctx = canvas.getContext("2d");
 ctx.scale(canvas.width / 360, canvas.height / 112);
 const reduced = matchMedia("(prefers-reduced-motion: reduce)");
+const still = () => reduced.matches || document.body.classList.contains("still");
+document.addEventListener("motionchange", schedule);
 const flock = [
   [35, 75, 0.34],
   [67, 48, 0.44],
@@ -31,7 +33,7 @@ const body = new Path2D(
 const belly = new Path2D("M-30 6Q-16 0 3 1Q14 2 21 0Q14 7 -10 4Z");
 function swallow(b, t) {
   const beat = Math.sin(t * (4.6 - b.size) + b.phase);
-  const lift = reduced.matches ? 1 : 0.86 + 0.22 * beat;
+  const lift = still() ? 1 : 0.86 + 0.22 * beat;
   ctx.save();
   ctx.translate(b.x + b.dx, b.y + b.dy);
   ctx.rotate(-0.46 + Math.atan2(b.vy, 400) * 0.5);
@@ -64,7 +66,7 @@ function draw(now) {
   frame = 0;
   const dt = Math.min((now - last) / 1000 || 0, 0.04);
   last = now;
-  if (!reduced.matches) time += dt;
+  if (!still()) time += dt;
   ctx.clearRect(0, 0, 360, 112);
   for (const b of flock) {
     const phase = time * 1.1 + b.phase;
@@ -86,14 +88,14 @@ function draw(now) {
       const min = margin - b[axis],
         max = (axis === "x" ? 360 : 112) - margin - b[axis];
       b[v] += ((target - b[d]) * 34 - b[v] * 8) * dt;
-      b[d] = reduced.matches
+      b[d] = still()
         ? 0
         : Math.max(min, Math.min(max, b[d] + b[v] * dt));
-      if (reduced.matches) b[v] = 0;
+      if (still()) b[v] = 0;
     }
     swallow(b, time);
   }
-  if (!reduced.matches) schedule();
+  if (!still()) schedule();
 }
 function schedule() {
   if (visible && !document.hidden && !frame) {
@@ -121,7 +123,7 @@ canvas.onpointerleave = canvas.onpointercancel = () => {
   pointer = null;
 };
 canvas.onpointerdown = (e) => {
-  if (reduced.matches) return;
+  if (still()) return;
   const p = point(e);
   for (const b of flock) {
     const angle = Math.atan2(b.y - p.y, b.x - p.x);

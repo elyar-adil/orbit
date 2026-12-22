@@ -48,6 +48,8 @@ jobs:
       - if: runner.os == 'macOS'
         run: |
           app=src-tauri/target/release/bundle/macos/Uwa.app
+          icon=$(/usr/libexec/PlistBuddy -c "Print :CFBundleIconFile" "$app/Contents/Info.plist")
+          cmp src-tauri/icons/icon.icns "$app/Contents/Resources/${icon%.icns}.icns"
           codesign --force --deep --sign - "$app"
           codesign --verify --deep --strict "$app"
           ditto -c -k --keepParent "$app" Uwa-tauri-mac-arm64.zip
