@@ -282,3 +282,33 @@ test("CLI activity combines starts and results and keeps provider details",async
   assert.equal(input,"Hi");
  }
 });
+
+import MarkdownIt from "markdown-it";
+import { markViews } from "./rich-format.js";
+import { createHash } from "node:crypto";
+
+test("only explicit, complete, top-level Uwa views are interactive", () => {
+  const md = new MarkdownIt();
+  function count(text) {
+    const tokens = md.parse(text, {});
+    markViews(tokens, text);
+    return tokens.filter((t) => t.attrGet("data-embed")).length;
+  }
+  const view = "```uwa-ui\n<button>Go</button>\n```";
+  assert.equal(count(view + "\n\n" + view), 2);
+  assert.equal(count(view + "\n\n" + view.slice(0, -1)), 1);
+  assert.equal(count(view.replace("uwa-ui", "html")), 0);
+  assert.equal(count(view.replace("uwa-ui", "js")), 0);
+  assert.equal(count(view.replace(/^/gm, "> ")), 0);
+  assert.equal(count(view.replace(/\n```$/, "\n    ```")), 0);
+  assert.equal(count(view.replace("Go", "x".repeat(200001))), 0);
+});
+
+test("desktop and browser CSP match the embedded runtime", () => {
+  const hash = createHash("sha256")
+    .update(fs.readFileSync("frame-runtime.txt"))
+    .digest("base64");
+  for (const file of ["index.html", "src-tauri/tauri.conf.json"]) {
+    assert.ok(fs.readFileSync(file, "utf8").includes("'sha256-" + hash + "'"));
+  }
+});

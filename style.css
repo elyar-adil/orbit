@@ -36,7 +36,7 @@ label,
 #context,
 #quick,
 #tools,
-span {
+span:not(:where(.markdown span)) {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -1997,4 +1997,149 @@ aside #collapse,
   max-width: 100%;
   max-height: 60vh;
   cursor: zoom-out;
+}
+.log .markdown {
+  line-height: 1.75;
+  min-width: 0;
+}
+.log .markdown h1 {
+  font-size: 1.38em;
+}
+.log .markdown h2 {
+  font-size: 1.19em;
+}
+.log .markdown :is(h1, h2, h3) {
+  line-height: 1.4;
+  letter-spacing: -0.02em;
+  margin: 1.25em 0 0.55em;
+}
+.log .markdown > :first-child {
+  margin-top: 0;
+}
+.log .markdown p {
+  margin: 0 0 0.95em;
+}
+.log .markdown li + li {
+  margin-top: 0.28em;
+}
+.log .markdown .tableWrap,
+.log .katex-display {
+  overflow: auto;
+  margin: 1.1em 0;
+}
+.log .markdown table {
+  display: table;
+  width: 100%;
+  font-size: 0.92em;
+  font-variant-numeric: tabular-nums;
+}
+.log .markdown :is(th, td) {
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  padding: 9px 14px;
+  white-space: nowrap;
+}
+.log .markdown :is(th, td):first-child {
+  padding-left: 0;
+}
+.log .markdown :is(th, td):last-child {
+  padding-right: 0;
+}
+.log .markdown tr:last-child td {
+  border: 0;
+}
+.log .markdown a {
+  color: var(--link, #95baff);
+  text-underline-offset: 3px;
+}
+.log .markdown pre,
+.richView {
+  border: 1px solid var(--line);
+  border-radius: 13px;
+  margin: 16px 0;
+  overflow: hidden;
+  padding: 0;
+  background: var(--panel, #1c1e21);
+}
+.log .markdown pre code {
+  display: block;
+  overflow: auto;
+  padding: 14px 16px;
+  white-space: pre;
+  font:
+    13px/1.6 ui-monospace,
+    monospace;
+}
+.richBar,
+.replyActions {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+}
+.richBar {
+  padding: 5px 9px;
+  border-bottom: 1px solid var(--line);
+  font: 12px system-ui;
+}
+.richBar small {
+  margin-right: auto;
+  padding-left: 5px;
+  color: var(--muted);
+}
+.richBar button,
+.replyActions button {
+  padding: 6px;
+  color: var(--muted);
+}
+.richView {
+  background: var(--base, #161718);
+}
+.richView iframe {
+  border: 0;
+  width: 100%;
+  display: block;
+}
+.richView iframe[hidden] {
+  display: none;
+}
+.richView.enlarged {
+  position: fixed;
+  inset: 56px 3vw 3vh;
+  z-index: 100;
+  box-shadow: 0 0 0 100vmax #0006;
+  overflow: auto;
+}
+.richView.enlarged .richBar {
+  position: sticky;
+  top: 0;
+  background: inherit;
+}
+.richView.enlarged iframe {
+  height: calc(100% - 44px) !important;
+}
+.hljs-keyword,
+.hljs-tag,
+.hljs-literal {
+  color: var(--link, #bda5ff);
+}
+.hljs-string,
+.hljs-attr {
+  color: var(--success, #8ed9b7);
+}
+.hljs-number,
+.hljs-title {
+  color: var(--warning, #edba82);
+}
+.hljs-comment {
+  color: var(--muted);
+}
+.log .user {
+  border-radius: 20px;
+  max-width: 82%;
+  line-height: 1.55;
+  margin: 22px 0 30px auto;
+}
+body.light .log .user {
+  background: #e9f2fc;
+  color: #182e4d;
 }

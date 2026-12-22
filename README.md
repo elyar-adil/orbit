@@ -79,3 +79,21 @@ Tauri 使用系统 WebView，安装包内附 Node.js 后端和 PTY 扩展。项�
 点击侧栏头像打开 Bot 设置，右键可删除。修改引擎或偏好会影响后续新建会话。删除会将 Bot 从联系人和普通群聊移除，已发送的私聊保留在收件箱中，只读可查。
 
 工具活动按类别汇总。可展开查看引擎实际提供的命令、路径、退出码、耗时、输出及部分内嵌图片。文本会截断并遮盖部分常见凭据格式，仍可能包含敏感数据。工具记录和会话一起保存在本机，分享前请检查。
+
+### 聊天中的交互视图
+
+私聊和群聊支持 Markdown 表格、代码高亮和数学公式。需要动态演示时，可以直接告诉 Bot「做一个可调参数的交互演示」。Bot 可以在正文中自由组合 HTML、CSS、SVG、Canvas 和 JavaScript，例如以下独立代码块。
+
+```uwa-ui
+<label>半径 <input type="range" min="1" max="50" value="10"></label>
+<output></output>
+<script>
+const radius = document.querySelector("input");
+const update = () => document.querySelector("output").value =
+  "面积 " + (Math.PI * radius.value ** 2).toFixed(2);
+radius.addEventListener("input", update);
+update();
+</script>
+```
+
+只有回复结束且顶层 uwa-ui 围栏闭合时才加载视图，单块上限 20 万字符。普通 HTML 和 JavaScript 代码块只显示源码。视图在独立沙箱中运行，请使用内嵌样式和脚本、addEventListener 和本地数据，来源链接放在正文。可切换源码、复制、放大或导出 HTML。导出和重新打开时从原始代码初始化，不保存临时交互状态。

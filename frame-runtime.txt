@@ -1,0 +1,35 @@
+(() => {
+  if (window.__TAURI_INTERNALS__ || window.uwa || window.ipc) {
+    parent.postMessage({type:"uwa-failure"},"*");
+    return;
+  }
+  const root = document.querySelector('main');
+  const source = decodeURIComponent(document.querySelector('template').content.textContent);
+  const content = document.createElement('template');
+  content.innerHTML = source;
+  const scripts = [];
+  for (const tag of content.content.querySelectorAll('script')) {
+    if (!tag.src && (!tag.type || tag.type === 'text/javascript')) scripts.push(tag.textContent);
+    tag.remove();
+  }
+  for (const el of content.content.querySelectorAll('base,meta,link,iframe,object,embed,form[target],frame')) el.remove();
+  document.addEventListener('click', e => { if (e.target.closest?.('a')) e.preventDefault(); },true);
+  document.addEventListener('submit', e => e.preventDefault(),true);
+  const report = () => parent.postMessage({type:'uwa-size',height:Math.ceil(root.getBoundingClientRect().height)},'*');
+  addEventListener('message', e => {
+    if (e.source !== parent || e.data?.type !== 'uwa-theme') return;
+    document.documentElement.classList.toggle('light',!!e.data.light);
+    report();
+  });
+  addEventListener('error', () => parent.postMessage({type:'uwa-failure'},'*'));
+  new ResizeObserver(report).observe(root);
+  root.append(content.content);
+  for (const code of scripts) {
+    const script = document.createElement('script');
+    script.src = URL.createObjectURL(new Blob([code],{type:'text/javascript'}));
+    script.async = false;
+    script.onload = () => URL.revokeObjectURL(script.src);
+    document.body.append(script);
+  }
+  report();
+})();

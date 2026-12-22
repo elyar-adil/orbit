@@ -121,7 +121,10 @@ function create() {
       nodeIntegration: false,
     },
   });
-  win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+  win.webContents.setWindowOpenHandler(({url})=>{
+    if(url.startsWith("https://") || url.startsWith("http://"))require("electron").shell.openExternal(url);
+    return {action:"deny"};
+  });
   win.webContents.on("will-navigate", (e) => e.preventDefault());
   win.webContents.on("will-prevent-unload", (e) => {
     if (

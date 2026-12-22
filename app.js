@@ -10,7 +10,7 @@ import {
   terminalTheme,
 } from "./preferences.js";
 import "./desktop-bridge.js";
-import MarkdownIt from "markdown-it";
+import { renderReply, richGuide } from "./rich.js";
 import { modelControl } from "./model-catalog.js";
 import "./style.css";
 import "./art.js";
@@ -1732,8 +1732,7 @@ function roomLog(g) {
     const block = el("div", log);
     block.className = "msg " + m.kind;
     if (m.kind === "reply") {
-      block.classList.add("markdown");
-      block.innerHTML = markdown.render(m.body);
+      renderReply(block, m.body, !busy(m.sender));
     } else block.textContent = m.body;
   }
   for (const b of g.bots.filter(busy)) small(log, b.name + " 正在处理…");
@@ -1803,8 +1802,6 @@ function soloProfile() {
     role: "根据用户要求完成当前项目的开发任务，说明改动和实际验证结果。",
   };
 }
-const markdown = new MarkdownIt({ html: false, breaks: true });
-markdown.disable("image");
 
 function mountModel(parent, p, engine, value, onChange) {
   return modelControl(parent, {
@@ -2228,6 +2225,7 @@ function run(g, b, message, taskType = "chat", room) {
   b.retry = { message, taskType };
   const casual = room || g.mode === "solo";
   const prompt = [
+    casual ? richGuide : null,
     "你的名字是" + b.name + "。",
     casual
       ? "自然回应当前消息。问候和闲聊直接回答，不要调用工具或检查项目。只有用户的请求需要时才操作工作区。"
@@ -2422,8 +2420,7 @@ function renderLog(b) {
     if (m.kind === "error") block.classList.add("failed");
 
     if (m.kind === "reply") {
-      block.classList.add("markdown");
-      block.innerHTML = markdown.render(m.body);
+      renderReply(block, m.body, !busy(m.sender || b));
     } else {
       block.append(m.body);
     }

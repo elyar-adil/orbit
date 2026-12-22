@@ -59,6 +59,24 @@ fn workspace(app: tauri::AppHandle) -> Result<String, String> {
     Ok(root.to_string_lossy().into_owned())
 }
 
+#[tauri::command]
+async fn export_view(app: tauri::AppHandle, html: String) -> Result<(), String> {
+    if html.len() > 3_000_000 {return Err("内容过大".into());}
+    if let Some(file) = app.dialog().file().set_file_name("Uwa.html").add_filter("HTML", &["html"]).blocking_save_file() {
+        let path = file.into_path().map_err(|e| e.to_string())?;
+        if path.extension().and_then(|s| s.to_str()) != Some("html") {return Err("请使用 .html 后缀".into());}
+        std::fs::write(path, html).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn open_source(url: String) -> Result<(), String> {
+    let parsed = tauri::Url::parse(&url).map_err(|err| err.to_string())?;
+    if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {return Err("无效的来源链接".into());}
+    open::that(parsed.as_str()).map_err(|err| err.to_string())
+}
+
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
@@ -108,7 +126,7 @@ fn main() {
             app.manage(Backend { input: Mutex::new(input), pending, next: AtomicU64::new(1) });
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![backend, select_path, workspace])
+        .invoke_handler(tauri::generate_handler![backend, select_path, workspace, export_view, open_source])
         .run(tauri::generate_context!())
         .expect("Could not start Uwa");
 }
