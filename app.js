@@ -374,6 +374,9 @@ function show(p, t) {
 const currentDraft = new Map();
 agent.onchange = () => (localStorage.agent = agent.value);
 document.addEventListener("click", (e) => {
+  for (const menu of document.querySelectorAll(".model-picker[open]")) {
+    if (!menu.contains(e.target)) menu.open = false;
+  }
   if (!e.target.closest("#newMenu summary")) $("#newMenu").open = false;
 });
 $("#createBot").onclick = async () => {
@@ -1575,6 +1578,7 @@ function teamView(p) {
     modelBar.append(scope);
     if (selectedGroup) conversationModel(selectedGroup);
   }
+  resizeBrief();
   updateDispatch(selectedGroup);
   paint();
 }
@@ -1943,6 +1947,14 @@ function hideSuggestions() {
   mentionSeq++;
   suggestions.hidden = true;
 }
+// Older desktop WebKit versions do not support field-sizing: content.
+function resizeBrief() {
+  if (CSS.supports("field-sizing", "content") || !brief.clientWidth) return;
+  brief.style.height = "0px";
+  brief.style.height = brief.scrollHeight + "px";
+}
+brief.addEventListener("input", resizeBrief);
+window.addEventListener("resize", resizeBrief);
 brief.oninput = async () => {
   hideSuggestions();
   const m = brief.value
@@ -2233,8 +2245,16 @@ function live(g) {
 }
 function refresh(g) {
   saveGroup(g);
-  if (live(g)) teamView(current);
-  else if (current) {
+  if (live(g)) {
+    const positions = [...board.querySelectorAll(".log")]
+      .filter(log => log.scrollHeight - log.clientHeight - log.scrollTop >= 55)
+      .map(log => [log.id, log.scrollTop]);
+    teamView(current);
+    for (const [id, top] of positions) {
+      const log = document.getElementById(id);
+      if (log) log.scrollTop = top;
+    }
+  } else if (current) {
     records(current);
     paint();
   }
@@ -2464,7 +2484,7 @@ function renderLog(b) {
       block.append(m.body);
     }
   }
-  if (busy(b)) small(log, "正在处理…");
+  if (busy(b) && b.log.at(-1)?.kind !== "reply") small(log, "正在处理…");
   if (bottom) log.scrollTop = log.scrollHeight;
 }
 async function review(g, b) {
@@ -2653,7 +2673,7 @@ function renderGroup(g) {
     if (compact) {
       const bar = $("#chatTools");
 
-      if (busy(b) || b.state === "失败") bar.append(state);
+      if (b.state === "失败") bar.append(state);
       h.remove();
       for (const action of [...header.children]) {
         if (action.textContent) action.title = action.textContent;
@@ -2730,7 +2750,7 @@ function renderGroup(g) {
         menu.append(button);
       }
     }
-    requestAnimationFrame(() => (log.scrollTop = log.scrollHeight));
+    log.scrollTop = log.scrollHeight;
   }
   const receiver = choice(
     scope,

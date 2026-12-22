@@ -40,4 +40,4 @@ jobs:
             exit 0
           fi
           source=$(gh run view "$BUILD_RUN" --json headSha --jq .headSha)
-          gh release create v2.0.9-preview.10 --prerelease --target "$source" --title 'Uwa 2.0.9 · Tauri Preview' --notes '发送按钮在回复时切换为停止，聊天标签与工具栏合并，移除顶部重复的名称和路径，Mac 侧栏新增透明底燕子字标。聊天滚动条靠右，固定窗口外层。支持 macOS Apple Silicon、Windows x64、Linux x64。macOS 为临时签名，未经 Apple 公证。暂不导入 Electron 版聊天记录。' "${assets[@]}" SHA256SUMS.txt
+          gh release create v2.0.9-preview.10 --prerelease --target "$source" --title 'Uwa 2.0.9 · Tauri Preview' --notes '发送按钮在回复时切换为停止，聊天标签与工具栏合并，移除顶部重复的名称和路径，Mac 侧栏新增透明底燕子字标。聊天滚动条靠右，固定窗口外层，精简输入框，保留阅读位置。支持 macOS Apple Silicon、Windows x64、Linux x64。macOS 为临时签名，未经 Apple 公证。暂不导入 Electron 版聊天记录。' "${assets[@]}" SHA256SUMS.txt

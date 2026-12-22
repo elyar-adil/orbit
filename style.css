@@ -1340,13 +1340,14 @@ main:has(#team:not([hidden])) footer {
   padding-bottom: 8px;
 }
 #team:has(.focused, .soloArea) #compose {
-  background: var(--panel, #202123);
-  border: 1px solid var(--edge, #36383b);
+  background: var(--panel, #242528);
+  border: 0;
   padding: 10px 12px;
-  border-radius: 24px;
+  border-radius: 14px;
+  box-shadow: 0 3px 14px #0000000a;
 }
 #team:has(.focused, .soloArea) #compose:focus-within {
-  border-color: var(--edge, #505358);
+  box-shadow: 0 3px 16px #00000012, inset 0 0 0 1px var(--line);
 }
 #team:has(.focused, .soloArea) #dispatch {
   background: var(--ink, #e0e3e7);
@@ -2207,9 +2208,24 @@ body.light .log .user {
 #team:has(.focused, .soloArea) {
   gap: 0;
 }
-#board .focused .log {
-  -webkit-mask-image: linear-gradient(black calc(100% - 12px), transparent);
-  mask-image: linear-gradient(black calc(100% - 12px), transparent);
+#team:has(.focused) #compose {
+  margin-top: -24px;
+}
+#team:has(.focused) #board .focused .log {
+  padding-bottom: 40px;
+  scroll-padding-bottom: 40px;
+}
+#compose textarea {
+  display: block;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.sidebar-heading #count {
+  margin-left: 8px;
+  color: var(--muted);
+}
+#records, #modelBar .model-options, #suggestions {
+  overscroll-behavior: contain;
 }
 #modelBar {
   width: min(780px, 100%);
