@@ -1481,7 +1481,7 @@ function emptyChat() {
   if (next) return activateTab(current, next);
   show(current);
 }
-function teamView(p) {
+function teamView(p, reading = new Map()) {
   hideSuggestions();
   if (projectKey !== key(p)) {
     projectKey = key(p);
@@ -1583,8 +1583,13 @@ function teamView(p) {
   }
   resizeBrief();
   updateDispatch(selectedGroup);
-  bindTimelines(selectedGroup?.id);
   paint();
+  // The model bar and composer change the available height. Position logs
+  // only after both are mounted, before the timeline reads their geometry.
+  for (const log of board.querySelectorAll(".lane > .log")) {
+    log.scrollTop = reading.get(log.id) ?? log.scrollHeight;
+  }
+  bindTimelines(selectedGroup?.id);
 }
 function newConversation(next, extra = {}) {
   chatTab = { id: uid(), ...extra };
@@ -1783,7 +1788,6 @@ function renderRoom(g) {
   log.className = "log";
   log.id = "roomLog";
   roomLog(g);
-  log.scrollTop = log.scrollHeight;
   brief.placeholder =
     "发消息给 " + roomMembers(g)[0].name + "，@ 其他成员或引用文件";
   $("#dispatch").lastChild.textContent = "发送";
@@ -2253,11 +2257,7 @@ function refresh(g) {
     const positions = [...board.querySelectorAll(".log")]
       .filter(log => log.scrollHeight - log.clientHeight - log.scrollTop >= 55)
       .map(log => [log.id, log.scrollTop]);
-    teamView(current);
-    for (const [id, top] of positions) {
-      const log = document.getElementById(id);
-      if (log) log.scrollTop = top;
-    }
+    teamView(current, new Map(positions));
   } else if (current) {
     records(current);
     paint();
@@ -2754,7 +2754,6 @@ function renderGroup(g) {
         menu.append(button);
       }
     }
-    log.scrollTop = log.scrollHeight;
   }
   const receiver = choice(
     scope,

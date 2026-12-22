@@ -125,6 +125,9 @@ with ThreadingHTTPServer(
     t.evaluate("callbacks.at(-1)({done:true})")
     t.wait_for_timeout(100)
     assert t.locator(".morphTick").count() == 12
+    assert t.evaluate(
+        "()=>{const l=document.querySelector('.log');return l.scrollHeight-l.clientHeight-l.scrollTop<2}"
+    )
     t.locator(".morphRail").focus()
     t.keyboard.press("Home")
     assert t.evaluate("document.querySelector('.log').scrollTop===0")
