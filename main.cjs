@@ -36,7 +36,7 @@ handle("createProject", async (data) => {
   return require("./projects.cjs").createProject(selection.filePaths[0], data);
 });
 handle("workspace", () => {
-  const root = path.join(app.getPath("userData"), "Projects");
+  const root = path.join(app.getPath("home"), ".uwa", "workspace");
   fs.mkdirSync(root, { recursive: true });
   return root;
 });

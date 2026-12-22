@@ -54,7 +54,7 @@ async fn select_path(app: tauri::AppHandle, purpose: String) -> Option<String> {
 
 #[tauri::command]
 fn workspace(app: tauri::AppHandle) -> Result<String, String> {
-    let root = app.path().app_data_dir().map_err(|error| error.to_string())?.join("Projects");
+    let root = app.path().home_dir().map_err(|error| error.to_string())?.join(".uwa").join("workspace");
     std::fs::create_dir_all(&root).map_err(|error| error.to_string())?;
     Ok(root.to_string_lossy().into_owned())
 }

@@ -1862,3 +1862,139 @@ aside #collapse,
   opacity: 1;
   color: var(--danger, #f28c80);
 }
+#records .contact button.botAvatar {
+  flex: 0 0 40px;
+  width: 40px;
+  padding: 6px;
+}
+#records .contact button.botName {
+  flex: 1;
+  min-width: 0;
+  padding: 6px 6px 6px 2px;
+}
+#records .contact .botName svg {
+  margin-left: auto;
+  width: 13px;
+  color: var(--muted);
+}
+#botContext {
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  padding: 5px;
+  width: 150px;
+  background: var(--menu);
+  color: inherit;
+  border: 1px solid var(--line);
+  box-shadow: 0 10px 30px #0002;
+  border-radius: 12px;
+  z-index: 100;
+}
+#botContext button {
+  width: 100%;
+}
+#botContext button:last-child,
+.botSettings button:first-child:not(.portraits button) {
+  color: var(--danger, #f68a88);
+}
+.botSettings {
+  overflow: auto;
+  padding: 20px;
+}
+.botSettings form {
+  width: min(100%, 460px);
+  margin: auto;
+}
+.botSettings .portraits {
+  margin: 24px 0;
+}
+.botSettings label {
+  display: block;
+  margin: 14px 0;
+  font-size: 13px;
+}
+.botSettings :is(select, input, textarea) {
+  display: block;
+  background-color: var(--highlight);
+  width: 100%;
+  padding: 10px;
+  border-radius: 8px;
+  margin-top: 8px;
+}
+.botSettings textarea {
+  resize: vertical;
+}
+.toolLog > summary {
+  padding: 5px 0;
+  font-size: 13px;
+  font-weight: 500;
+}
+.toolLog > summary small {
+  margin-left: 10px;
+}
+.toolLog details {
+  padding: 3px 0 3px 14px;
+  border-left: 1px solid var(--line);
+  margin-left: 5px;
+  min-width: 0;
+}
+.toolLog details summary {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 5px;
+  border-radius: 6px;
+}
+.toolLog details summary:hover {
+  background: var(--highlight);
+}
+.toolLog details summary::before {
+  content: "›";
+  font-size: 16px;
+}
+.toolLog details[open] summary::before {
+  transform: rotate(90deg);
+}
+.toolLog summary u {
+  min-width: 0;
+  flex: 1;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--ink, #d8dadd);
+  font:
+    12px ui-monospace,
+    monospace;
+}
+.toolLog summary small {
+  flex: none;
+}
+.log .toolLog pre {
+  background: var(--panel, #202123);
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  padding: 10px 12px;
+  max-height: 280px;
+  overflow: auto;
+  color: var(--ink, #dedfe4);
+  font:
+    12px/1.6 ui-monospace,
+    monospace;
+  margin: 5px 0;
+}
+.log .toolLog .toolInput {
+  color: var(--link, #acc7ee);
+}
+.toolLog img {
+  max-width: 140px;
+  max-height: 140px;
+  border-radius: 10px;
+  cursor: zoom-in;
+}
+.toolLog img.large {
+  max-width: 100%;
+  max-height: 60vh;
+  cursor: zoom-out;
+}

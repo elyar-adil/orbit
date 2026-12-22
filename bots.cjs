@@ -38,7 +38,7 @@ function invocation(q) {
         "--output-format",
         "stream-json",
         "-p",
-        "请处理标准输入中的任务",
+        "直接回应用户消息。",
         ...m,
         ...(session ? ["--resume", session] : []),
       ];
@@ -50,7 +50,6 @@ function invocation(q) {
         "json",
         ...m,
         ...(session ? ["--session", session] : []),
-        "请处理标准输入中的任务",
       ];
       break;
     default:
@@ -78,9 +77,60 @@ function parseEvent(e, emit) {
   const text = (body) => {
     if (body) emit({ text: body });
   };
-  const tool = (body) => {
-    if (body) emit({ tool: String(body).slice(0, 1000) });
-  };
+  function tool(
+    id,
+    name,
+    input = {},
+    output,
+    status,
+    code,
+    duration,
+    files = [],
+  ) {
+    const clip = (raw, max) => {
+      if (raw == null) return;
+      const value = String(raw)
+        .replace(/\x1b\[[0-9;]*m/g, "")
+        .replace(
+          /((?:api[_-]?key|token|password|secret|authorization)\s*[:=]\s*)(?:Bearer\s+)?[^\s,;]+/gi,
+          "$1••••",
+        )
+        .replace(/\b(?:sk-[\w-]{16,}|gh[pousr]_[\w-]{20,})/g, "••••");
+      return value.length > max ? value.slice(0, max) + "\n…（已截断）" : value;
+    };
+    const event = {
+      id,
+      name,
+      command: clip(input?.command || input?.cmd, 4096),
+      path: clip(
+        input?.filePath ||
+          input?.file_path ||
+          input?.path ||
+          input?.pattern ||
+          input?.query,
+        1024,
+      ),
+      output: clip(
+        Array.isArray(output)
+          ? output
+              .map((x) => x.text)
+              .filter(Boolean)
+              .join("\n")
+          : output,
+        12000,
+      ),
+      status,
+      code,
+      duration,
+    };
+    const image = files.find(
+      (f) =>
+        /^data:image\/(png|jpeg|webp|gif);base64,/i.test(f?.url) &&
+        f.url.length < 700000,
+    );
+    if (image) event.image = image.url;
+    emit({ tool: JSON.parse(JSON.stringify(event)) });
+  }
   if (e.type === "error" || e.type === "turn.failed" || e.is_error)
     return emit({
       error:
@@ -92,20 +142,80 @@ function parseEvent(e, emit) {
     });
   if (e.item) {
     const a = e.item;
-    if (a.type === "agent_message" && e.type === "item.completed")
-      text(a.text + "\n");
-    if (e.type === "item.started" || a.type === "file_change")
-      tool(a.command || a.changes?.map((c) => c.path).join(", ") || a.tool);
+    const done = e.type === "item.completed";
+    if (a.type === "agent_message" && done) text(a.text + "\n");
+    if (
+      [
+        "command_execution",
+        "file_change",
+        "mcp_tool_call",
+        "web_search",
+      ].includes(a.type)
+    )
+      tool(
+        a.id,
+        a.tool || a.type,
+        {
+          command: a.command,
+          path: a.changes?.map((c) => c.path).join(", ") || a.query,
+        },
+        a.aggregated_output ?? a.result?.content ?? a.error?.message,
+        a.status === "failed" || a.exit_code
+          ? "failed"
+          : done
+            ? "completed"
+            : "running",
+        a.exit_code,
+      );
   }
-  if (e.type === "assistant" && Array.isArray(e.message?.content))
+  if (Array.isArray(e.message?.content))
     for (const c of e.message.content) {
-      if (c.type === "text") text(c.text + "\n");
-      if (c.type === "tool_use")
-        tool(c.name + " " + (c.input?.command || c.input?.file_path || ""));
+      if (e.type === "assistant" && c.type === "text") text(c.text + "\n");
+      if (c.type === "tool_use") tool(c.id, c.name, c.input, null, "running");
+      if (c.type === "tool_result") {
+        const images = Array.isArray(c.content)
+          ? c.content
+              .filter((x) => x.type === "image" && x.source?.type === "base64")
+              .map((x) => ({
+                url: "data:" + x.source.media_type + ";base64," + x.source.data,
+              }))
+          : [];
+        tool(
+          c.tool_use_id,
+          undefined,
+          {},
+          c.content,
+          c.is_error ? "failed" : "completed",
+          undefined,
+          undefined,
+          images,
+        );
+      }
     }
   if (e.type === "message" && e.role === "assistant") text(e.content);
   if (e.type === "text") text(e.part?.text);
-  if (e.type === "tool_use") tool(e.tool_name || e.part?.tool);
+  if (e.type === "tool_use") {
+    const p = e.part,
+      s = p?.state;
+    tool(
+      p?.callID || p?.id || e.tool_id,
+      e.tool_name || p?.tool,
+      s?.input || e.parameters,
+      s?.output ?? s?.error,
+      s?.status === "error" ? "failed" : s?.status || "running",
+      s?.metadata?.exit,
+      s?.time?.end && s.time.start ? s.time.end - s.time.start : undefined,
+      s?.attachments || [],
+    );
+  }
+  if (e.type === "tool_result")
+    tool(
+      e.tool_id,
+      undefined,
+      {},
+      e.output ?? e.error?.message,
+      e.status === "error" ? "failed" : "completed",
+    );
   if (e.type === "result" && e.result) emit({ summary: e.result });
   if (e.usage?.output_tokens) emit({ tokens: e.usage.output_tokens });
 }

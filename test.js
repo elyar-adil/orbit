@@ -237,3 +237,48 @@ test("Room messages route to exact, distinct members and default to the first", 
   assert.deepEqual(names("@Luna，看看 @Lu Chen @Luna"), ["Luna", "Lu Chen"]);
   assert.deepEqual(names("abc@Lu @Lu/file.js @Luna.md"), ["Milo"]);
 });
+
+test("Contacts migrate once across workspaces without losing namesakes", async () => {
+  const { contacts, addContact } = await import("./contacts.js");
+  const storage = {
+    getItem(k) {return this[k]??null},
+    setItem(k,v) {this[k]=v},
+    'profiles:[null,null,"/a"]': '[{"id":"1","name":"Milo"}]',
+    'profiles:["ssh",22,"/b"]': '[{"id":"2","name":"Milo"}]',
+    'rooms:[null,null,"/a"]': '[{"id":"3","name":"Team"}]',
+  };
+  const list = contacts(storage,"profiles");
+  assert.equal(list.length,2);
+  assert.equal(new Set(list.map(item=>item.name)).size,2);
+  assert.equal(contacts(storage,"rooms")[0].id,"3");
+  addContact(storage,"profiles",{id:"4",name:"Koda"});
+  assert.equal(contacts(storage,"profiles").length,3);
+  assert.equal(storage['profiles:[null,null,"/a"]'],'[{"id":"1","name":"Milo"}]');
+});
+
+test("CLI activity combines starts and results and keeps provider details",async()=>{
+ const {recordTool,activitySummary}=await import("./activity.js");
+ const log=[], calls=new Map();
+ for(const e of [
+ {type:"item.started",item:{type:"command_execution",id:"a",command:"npm test"}},
+ {type:"item.completed",item:{type:"command_execution",id:"a",command:"npm test",exit_code:1,aggregated_output:"failed"}},
+ {type:"tool_use",part:{tool:"read",callID:"b",state:{input:{filePath:"README.md"},status:"completed",output:"hello"}}},
+ {type:"assistant",message:{content:[{type:"tool_use",name:"Bash",id:"c",input:{command:"pwd"}}]}},
+ {type:"user",message:{content:[{type:"tool_result",tool_use_id:"c",content:"/demo"}]}},
+ {type:"tool_use",tool_id:"d",tool_name:"run_shell_command",parameters:{command:"ls"}},
+ {type:"tool_result",tool_id:"d",status:"success",output:"token=secretvalue"},
+ ])bots.parseEvent(e,ev=>recordTool(log,calls,ev.tool));
+ assert.equal(log.length,4);
+ assert.equal(activitySummary(log),"3 条命令 · 1 次读取");
+ assert.equal(log[0].tool.status,"failed");
+ assert.equal(log[0].tool.output,"failed");
+ assert.equal(log[1].tool.path,"README.md");
+ assert.equal(log[2].tool.command,"pwd");
+ assert.equal(log[2].tool.output,"/demo");
+ assert(!log[3].tool.output.includes("secretvalue"));
+ for(const agent of ["opencode","gemini"]){
+  const [,args,input]=bots.invocation({agent,root:"/tmp",prompt:"Hi"});
+  assert(!args.join(" ").includes("标准输入"));
+  assert.equal(input,"Hi");
+ }
+});
