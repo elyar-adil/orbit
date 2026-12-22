@@ -1247,15 +1247,12 @@ main:has(#team:not([hidden])) footer {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-#chatTools > button:last-of-type {
-  anchor-name: --more;
-}
 #chatMenu {
-  position: absolute;
-  position-anchor: --more;
+  position: fixed;
+  z-index: 50;
+  overflow: auto;
+  width: max-content;
   inset: auto;
-  top: anchor(bottom);
-  left: anchor(left);
   margin: 0;
   background: var(--hover, #242527);
   border: 1px solid var(--edge, #393a3d);
@@ -1387,9 +1384,7 @@ main:has(#team:not([hidden])) footer {
 #chatMenu button:hover {
   background: var(--hover, #343638);
 }
-#chatMenu {
-  position-try-fallbacks: flip-inline;
-}
+
 #project-menu summary:hover {
   background: var(--hover, #242527);
 }

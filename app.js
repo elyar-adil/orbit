@@ -1,3 +1,4 @@
+import {showChatMenu} from "./chat-menu.js";
 import { roomRecipients } from "./room.js";
 import {
   preferences,
@@ -2429,12 +2430,12 @@ function renderGroup(g) {
       }
       actions.remove();
       const bar = $("#chatTools");
-      const more = btn(bar, "ellipsis", "", () => menu.togglePopover());
+      const more = btn(bar, "ellipsis", "", () => showChatMenu(more,menu));
       more.title = "聊天操作";
       more.setAttribute("aria-label", more.title);
       const menu = el("div", bar);
       menu.id = "chatMenu";
-      menu.popover = "auto";
+      if(typeof menu.showPopover==="function")menu.popover = "auto";else menu.hidden=true;
       for (const button of h.querySelectorAll("button")) {
         button.setAttribute("aria-label", button.title);
         if (button.title === "停止" || button.title === "重试") {
@@ -2443,9 +2444,6 @@ function renderGroup(g) {
         }
         if (!button.textContent)
           button.querySelector("u").textContent = button.title;
-        button.addEventListener("click", () => menu.hidePopover(), {
-          capture: true,
-        });
         menu.append(button);
       }
     }
