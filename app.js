@@ -1,3 +1,4 @@
+import { chatTimelines } from "./timeline.js";
 import { recordTool, activity } from "./activity.js";
 import { contacts, addContact } from "./contacts.js";
 import { showChatMenu } from "./chat-menu.js";
@@ -849,6 +850,7 @@ const brief = $("#brief"),
   board = $("#board"),
   mode = $("#mode"),
   scope = $("#scope");
+const bindTimelines = chatTimelines(board);
 let db,
   selectedGroup = null,
   focusBot = null,
@@ -1513,6 +1515,7 @@ function teamView(p) {
     brief.value = "";
     brief.dataset.context = "";
     board.replaceChildren();
+    bindTimelines(null);
     scope.replaceChildren();
     $("#chatTools").replaceChildren();
     $("#title").textContent = "聊天";
@@ -1580,6 +1583,7 @@ function teamView(p) {
   }
   resizeBrief();
   updateDispatch(selectedGroup);
+  bindTimelines(selectedGroup?.id);
   paint();
 }
 function newConversation(next, extra = {}) {

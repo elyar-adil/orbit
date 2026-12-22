@@ -1,0 +1,156 @@
+#team .lane > .log {
+  scrollbar-width: none;
+}
+#team .lane > .log::-webkit-scrollbar {
+  display: none;
+}
+.morphRail {
+  position: absolute;
+  width: 42px;
+  touch-action: none;
+  cursor: ns-resize;
+  z-index: 3;
+  outline: none;
+  --track: #414348;
+  --thumb: #92959c;
+  --tick: #71747b;
+  --visible: #adb0b7;
+  --selected: #fff;
+  --near: #91949b;
+  --glass: #222428f5;
+  --rim: #37383e;
+  --text: #babcbe;
+  --current: #f5f5f5;
+  --cell: #34363b;
+  user-select: none;
+}
+.light .morphRail {
+  --track: #e5e5e5;
+  --thumb: #888;
+  --tick: #bcbcbc;
+  --visible: #777;
+  --selected: #171717;
+  --near: #aaa;
+  --glass: #fffffff5;
+  --rim: #eee;
+  --text: #555;
+  --current: #111;
+  --cell: #f4f4f3;
+}
+.morphRail:focus-visible {
+  outline: 1px solid #aaa;
+  border-radius: 8px;
+}
+.morphRail > * {
+  pointer-events: none;
+}
+.morphTrack {
+  position: absolute;
+  inset: 0 8px 0 auto;
+  width: 4px;
+  border-radius: 2px;
+  background: var(--track);
+  overflow: hidden;
+}
+.morphThumb {
+  width: 100%;
+  background: var(--thumb);
+}
+.morphTicks {
+  position: absolute;
+  inset: 0;
+  visibility: hidden;
+}
+.morphRail.expanded .morphTicks {
+  visibility: visible;
+}
+.morphRail.expanded .morphTrack {
+  visibility: hidden;
+}
+.morphTick {
+  position: absolute;
+  right: 8px;
+  transform: translateY(-50%);
+  border-radius: 2px;
+  background: var(--tick);
+  width: calc(4px + 16px * var(--open, 0));
+  height: calc(var(--segment) * (1 - var(--open, 0)) + 2px * var(--open, 0));
+}
+.morphTick.visible {
+  background: var(--visible);
+}
+.morphTick.near:not(.visible) {
+  background: var(--near);
+}
+.morphTick.selected,
+.morphTick.selected.near {
+  background: var(--selected);
+}
+.morphPreview {
+  position: absolute;
+  right: 45px;
+  opacity: 0;
+  overflow: hidden;
+  background: var(--glass);
+  border: 1px solid var(--rim);
+  border-radius: 20px;
+  box-shadow: 0 12px 48px #0002;
+  -webkit-backdrop-filter: blur(18px);
+  backdrop-filter: blur(18px);
+  transform: translateX(10px) scale(0.97);
+  transition:
+    opacity 90ms linear,
+    transform 110ms ease-out;
+  font:
+    15px -apple-system,
+    BlinkMacSystemFont,
+    "Segoe UI",
+    sans-serif;
+}
+.morphPreview.show {
+  opacity: 1;
+  transform: none;
+  transition: none;
+}
+.morphWheel {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  mask-image: linear-gradient(transparent, #000 28%, #000 72%, transparent);
+}
+.morphItem {
+  position: absolute;
+  left: 20px;
+  right: 20px;
+  top: calc(50% - 24px);
+  height: 48px;
+  line-height: 48px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--text);
+}
+.morphItem.current {
+  font-size: 17px;
+  font-weight: 650;
+  color: var(--current);
+  background: var(--cell);
+  padding: 0 10px;
+  border-radius: 8px;
+}
+.morphCount {
+  position: absolute;
+  right: 12px;
+  bottom: 7px;
+  color: #999;
+  font-size: 11px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .morphPreview {
+    transition: none;
+  }
+}
+/* Reserve the outer gutter for hit testing on narrow panels. */
+.morphRail.compact:not(.expanded) {
+  width: 14px;
+}
