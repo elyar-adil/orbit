@@ -5,7 +5,9 @@ const { pathToFileURL } = require("node:url");
 const { launch, request } = require("./backend.cjs");
 const entry = path.join(__dirname, "dist", "index.html");
 const mac = process.platform === "darwin";
-app.setName("Orbit");
+const legacyData = path.join(app.getPath("appData"), "Orbit");
+if (fs.existsSync(legacyData)) app.setPath("userData", legacyData);
+app.setName("Uwa");
 let win;
 const sessions = new Map();
 function trusted(e) {
@@ -99,7 +101,7 @@ function create() {
     height: 880,
     minWidth: 920,
     minHeight: 600,
-    title: "Orbit",
+    title: "Uwa",
     backgroundColor: "#161718",
     titleBarStyle: "hidden",
     autoHideMenuBar: true,
@@ -135,14 +137,14 @@ function create() {
     for (const id of sessions.keys()) stop(id);
     win = null;
   });
-  if (app.commandLine.hasSwitch("orbit-smoke-test")) {
+  if (app.commandLine.hasSwitch("uwa-smoke-test")) {
     const deadline = setTimeout(() => app.exit(2), 25000);
     win.webContents.once("did-finish-load", async () => {
       try {
         await win.webContents.executeJavaScript(`
           new Promise((resolve) => {
             const t = setInterval(() => {
-              if (document.querySelector("#start:not([hidden]), #soloEngine, .role") && window.orbit) {
+              if (document.querySelector("#start:not([hidden]), #soloEngine, .role") && window.uwa) {
                 clearInterval(t);
                 resolve(true);
               }
@@ -158,15 +160,15 @@ function create() {
           if (!safe || controls?.x !== 16 || controls?.y !== 19)
             throw new Error("Window control layout failed");
         }
-        const pty = require("node-pty").spawn("/bin/echo", ["OrbitPTY"], {
+        const pty = require("node-pty").spawn("/bin/echo", ["UwaPTY"], {
           cwd: app.getPath("temp"),
         });
         let output = "";
         pty.onData((s) => (output += s));
         pty.onExit(({ exitCode }) => {
           clearTimeout(deadline);
-          const ok = exitCode === 0 && output.includes("OrbitPTY");
-          console.log("Orbit smoke test", ok ? "passed" : "failed");
+          const ok = exitCode === 0 && output.includes("UwaPTY");
+          console.log("Uwa smoke test", ok ? "passed" : "failed");
           app.exit(ok ? 0 : 1);
         });
       } catch (error) {

@@ -47,16 +47,16 @@ jobs:
           path: build-output.txt
       - if: runner.os == 'macOS'
         run: |
-          app=src-tauri/target/release/bundle/macos/Orbit.app
+          app=src-tauri/target/release/bundle/macos/Uwa.app
           codesign --force --deep --sign - "$app"
           codesign --verify --deep --strict "$app"
-          ditto -c -k --keepParent "$app" Orbit-tauri-mac-arm64.zip
-          wc -c Orbit-tauri-mac-arm64.zip
+          ditto -c -k --keepParent "$app" Uwa-tauri-mac-arm64.zip
+          wc -c Uwa-tauri-mac-arm64.zip
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.label }}
           if-no-files-found: error
           path: |
-            Orbit-tauri-mac-arm64.zip
+            Uwa-tauri-mac-arm64.zip
             src-tauri/target/release/bundle/nsis/*.exe
             src-tauri/target/release/bundle/deb/*.deb

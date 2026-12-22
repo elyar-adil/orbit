@@ -1,4 +1,4 @@
-"""Stage Orbit's existing Node backend and the host Node runtime for Tauri."""
+"""Stage Uwa's existing Node backend and the host Node runtime for Tauri."""
 import os
 import platform
 import shutil

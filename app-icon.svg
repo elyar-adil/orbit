@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 210 210">
+  <defs>
+    <linearGradient id="graphite" x2="0.7" y2="1">
+      <stop stop-color="#282829"/>
+      <stop offset="1" stop-color="#171719"/>
+    </linearGradient>
+    <linearGradient id="pearl" x2="0.35" y2="1">
+      <stop stop-color="#fffcf7"/>
+      <stop offset="1" stop-color="#e6e3df"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#graphite)" d="M76 21H134Q189 21 189 76V134Q189 189 134 189H76Q21 189 21 134V76Q21 21 76 21Z"/>
+  <g transform="translate(105 105) scale(.89 .85) translate(-105 -142)">
+    <path fill="url(#pearl)" d="M50 66C70 92 98 108 119 124Q124 129 130 122C143 108 153 102 171 112C158 116 157 127 151 143C165 159 170 182 163 207C150 187 126 174 111 171C97 177 87 190 72 201L77 186Q79 179 72 180L53 184L90 150Q96 145 89 140C60 121 44 93 50 66Z"/>
+    <path fill="#777679" d="M72 201C87 180 104 155 132 142Q149 135 157 124C152 150 137 160 111 171C97 177 87 190 72 201Z"/>
+  </g>
+</svg>

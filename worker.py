@@ -20,16 +20,17 @@ def main(q):
         if not re.fullmatch('[0-9a-f]{12}',q['id']):raise ValueError('工作树编号无效')
         base=git('rev-parse','HEAD').strip()
         repo=Path(git('rev-parse','--show-toplevel').strip())
-        dest=repo.parent/'.orbit-worktrees'/q['id']
-        branch='orbit/'+q['id']
+        dest=repo.parent/'.uwa-worktrees'/q['id']
+        branch='uwa/'+q['id']
         git('worktree','add','-b',branch,str(dest),base)
         return dict(root=str(dest/root.relative_to(repo)),branch=branch,base=base)
     if op=='integrate':
         import re
         if not re.fullmatch('[a-f0-9]{12}',q['id']) or not re.fullmatch('[0-9a-f]{40,64}',q['base']):raise ValueError('工作树参数无效')
         repo=Path(git('rev-parse','--show-toplevel').strip())
-        src=repo.parent/'.orbit-worktrees'/q['id']
-        if git('-C',str(src),'branch','--show-current').strip()!='orbit/'+q['id']:raise ValueError('工作树分支已改变')
+        prefix='uwa' if (repo.parent/'.uwa-worktrees'/q['id']).exists() else 'orbit'
+        src=repo.parent/('.'+prefix+'-worktrees')/q['id']
+        if git('-C',str(src),'branch','--show-current').strip()!=prefix+'/'+q['id']:raise ValueError('工作树分支已改变')
         patch=subprocess.check_output(['git','-C',str(src),'diff','--binary','--no-ext-diff',q['base']],timeout=25)
         if not patch.strip():raise ValueError('暂无可带回的改动，新文件需先在工作树暂存')
         if len(patch)>2000000:raise ValueError('补丁过大，请在终端处理')

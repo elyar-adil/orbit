@@ -110,5 +110,5 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![backend, select_path, workspace])
         .run(tauri::generate_context!())
-        .expect("Could not start Orbit");
+        .expect("Could not start Uwa");
 }

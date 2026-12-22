@@ -1,4 +1,4 @@
-# Orbit 桌面开发工作台
+# Uwa 桌面开发工作台
 
 Electron 43 独立桌面应用。窗口加载本地资源，通过受限的预加载接口与主进程通信，不启动 HTTP 服务。无需浏览器或另装 Node 即可使用发行包。
 
@@ -14,16 +14,16 @@ Electron 43 独立桌面应用。窗口加载本地资源，通过受限的预�
 
 ## 运行桌面版
 
-- macOS 按芯片选 darwin-arm64（Apple Silicon）或 darwin-x64（Intel），解压后将 Orbit.app 放入应用程序。应用只有临时签名，未获 Apple 开发者签名和公证，系统可能阻止启动。
-- Windows 10/11 x64 解压整个目录，运行 Orbit.exe，保留相邻 DLL 和 resources 目录。应用未使用发布者证书签名，可能触发 SmartScreen 提示。
-- Linux x64 解压后运行 Orbit/Orbit。需要图形环境、Electron 系统依赖及支持 Chromium 沙箱的系统配置。
+- macOS 按芯片选 darwin-arm64（Apple Silicon）或 darwin-x64（Intel），解压后将 Uwa.app 放入应用程序。应用只有临时签名，未获 Apple 开发者签名和公证，系统可能阻止启动。
+- Windows 10/11 x64 解压整个目录，运行 Uwa.exe，保留相邻 DLL 和 resources 目录。应用未使用发布者证书签名，可能触发 SmartScreen 提示。
+- Linux x64 解压后运行 Uwa/Uwa。需要图形环境、Electron 系统依赖及支持 Chromium 沙箱的系统配置。
 - 发行包是便携版。当前构建已在 Linux 的虚拟显示器中启动验证。Apple Silicon 版本在 macOS CI 中验证，Windows 版尚未实机验证。
 
 在欢迎页或左下角的项目菜单打开本地文件夹，也可用 Cmd/Ctrl+O。右侧提供文件树、文本搜索、Git 状态、暂存、提交和历史。Cmd/Ctrl+S 保存，Cmd/Ctrl+K 创建会话。关闭应用前保存文件，退出会结束终端。Git 功能需安装 Git。
 
 ## SSH 主机
 
-1. 安装系统 OpenSSH 客户端。点击「SSH 远程连接」，每次打开会读取当前用户的 ~/.ssh/config。Windows 对应 %USERPROFILE%\.ssh\config。列表包含直接定义以及普通 Include 文件中的具体别名，忽略通配符和否定模式。复杂条件最终由 OpenSSH 解析。可用 ORBIT_SSH_CONFIG 指定其他配置路径。
+1. 安装系统 OpenSSH 客户端。点击「SSH 远程连接」，每次打开会读取当前用户的 ~/.ssh/config。Windows 对应 %USERPROFILE%\.ssh\config。列表包含直接定义以及普通 Include 文件中的具体别名，忽略通配符和否定模式。复杂条件最终由 OpenSSH 解析。可用 UWA_SSH_CONFIG 指定其他配置路径。
 2. 直接选择已有别名，或点击「添加主机」。输入别名、域名或 IP，可选用户名、端口和私钥文件。保存会在原配置首个 Host 或 Match 段之前插入独立 Host 段，保留原有内容，拒绝重复别名。新增操作只写入配置和密钥路径，不复制密钥。符号链接配置需手动编辑原文件。
 3. 选择「首次连接」后，在内置终端与可信来源核对主机指纹，确认后等待 SSH OK。回到连接窗口选中主机，输入远端项目目录并连接。日常连接使用严格指纹校验和非交互认证，需配置密钥或 ssh-agent。只使用密码的登录不支持后台文件操作。
 4. 远端需 Linux、Python 3.9+、Bash、Git 和允许 PTY 的 SSH 服务。应用通过 SSH 执行远程文件和 Git 操作，不安装常驻代理。右上角网络图标可将远端服务转发到本机回环端口，需服务端允许 TCP 转发。
@@ -44,8 +44,8 @@ npm ci
 npm run build
 python3 package.py darwin-arm64
 out=$(mktemp -d)
-ditto -x -k release/Orbit-darwin-arm64.zip "$out"
-codesign --verify --deep --strict --verbose=2 "$out/Orbit/Orbit.app" && open "$out/Orbit/Orbit.app"
+ditto -x -k release/Uwa-darwin-arm64.zip "$out"
+codesign --verify --deep --strict --verbose=2 "$out/Uwa/Uwa.app" && open "$out/Uwa/Uwa.app"
 ```
 
 Intel Mac 目标使用 darwin-x64。Linux x64 可构建 linux-x64、win32-x64，需 curl、zip、unzip 和 Python 3。输出在 release 目录。
@@ -61,7 +61,7 @@ Intel Mac 目标使用 darwin-x64。Linux x64 可构建 linux-x64、win32-x64，
 - 协调者分工由第一位成员拟定计划。逐项编辑分工并确认后并行执行，全部成功后协调者汇总。规划与汇总靠提示限制，不能取代权限隔离。
 - 并行协作将同一目标发送给所有成员，分别显示工具活动和回复。单个运行中的成员可排队一条消息。顺序接力在当前目录依次执行，后续成员收到上位成员的最后一份回答。
 - 可切换引擎继续对话、转交回复、单独停止、重试和全体广播。换引擎会开始新会话并附带目标和有限历史。工具状态和未传递的文件不自动迁移。
-- 勾选独立工作树后，每名成员从当前 HEAD 建立 orbit/编号 分支，路径位于仓库同级的 .orbit-worktrees 目录，不含原项目未提交内容。差异面板支持引用行、预览补丁和确认带回。未跟踪的新文件需要先在对应工作树暂存。冲突时保留工作树供人工解决。接收后自行测试和提交。删除记录不删除分支和工作树。
+- 勾选独立工作树后，每名成员从当前 HEAD 建立 uwa/编号 分支，路径位于仓库同级的 .uwa-worktrees 目录，不含原项目未提交内容。差异面板支持引用行、预览补丁和确认带回。未跟踪的新文件需要先在对应工作树暂存。冲突时保留工作树供人工解决。接收后自行测试和提交。删除记录不删除分支和工作树。
 - 收件箱显示跨项目状态，任务需要人工验收。IndexedDB 持久化对话、工具活动和任务记录，未额外加密。避免输入敏感信息。关闭程序不会保证远程任务继续执行，也无法确认所有远端进程已终止。重试前检查实际工作目录。
 - Linux 上构建后可用 node_modules/.bin/electron checks/team.cjs 运行模拟 CLI 的端到端测试。尚未完成四种真实账号的兼容矩阵。
 

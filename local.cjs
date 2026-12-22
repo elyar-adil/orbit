@@ -45,8 +45,8 @@ async function local(q) {
       if (!/^[a-f0-9]{12}$/.test(q.id)) throw Error("工作树编号无效");
       const base = (await git("rev-parse", "HEAD")).trim();
       const repo = (await git("rev-parse", "--show-toplevel")).trim();
-      const dest = path.join(path.dirname(repo), ".orbit-worktrees", q.id);
-      const branch = "orbit/" + q.id;
+      const dest = path.join(path.dirname(repo), ".uwa-worktrees", q.id);
+      const branch = "uwa/" + q.id;
       await git("worktree", "add", "-b", branch, dest, base);
       return { root: path.join(dest, path.relative(repo, root)), branch, base };
     }
@@ -54,10 +54,16 @@ async function local(q) {
       if (!/^[a-f0-9]{12}$/.test(q.id) || !/^[a-f0-9]{40,64}$/.test(q.base))
         throw Error("工作树参数无效");
       const repo = (await git("rev-parse", "--show-toplevel")).trim();
-      const src = path.join(path.dirname(repo), ".orbit-worktrees", q.id);
+      const parent = path.dirname(repo);
+      const current = path.join(parent, ".uwa-worktrees", q.id);
+      const prefix = await fs.stat(current).then(() => "uwa", (err) => {
+        if (err.code === "ENOENT") return "orbit";
+        throw err;
+      });
+      const src = path.join(parent, "." + prefix + "-worktrees", q.id);
       if (
         (await git("-C", src, "branch", "--show-current")).trim() !==
-        "orbit/" + q.id
+        prefix + "/" + q.id
       )
         throw Error("工作树分支已改变");
       const patch = await git(

@@ -56,11 +56,6 @@ strong {
   font-size: 21px;
   letter-spacing: -0.7px;
 }
-aside header > svg {
-  color: var(--violet);
-  width: 27px;
-  height: 27px;
-}
 b {
   flex: 1;
 }
@@ -185,9 +180,9 @@ section {
   text-align: center;
   margin-bottom: 14px;
 }
-canvas {
+#sky canvas, .welcome canvas {
   width: min(490px, 100%);
-  image-rendering: pixelated;
+  cursor: pointer;
 }
 h1 {
   font-size: 26px;
@@ -1224,10 +1219,6 @@ aside header strong {
   font-size: 16px;
   letter-spacing: 0;
 }
-aside header > svg {
-  width: 20px;
-  color: #e2e3e5;
-}
 main > header {
   border: none;
   padding: 0 22px;
@@ -1468,4 +1459,7 @@ header [popover],
 }
 .tauri.overlay.starting main::before {
   display: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  #sky canvas, .welcome canvas { cursor: default; }
 }

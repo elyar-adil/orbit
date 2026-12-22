@@ -28,9 +28,9 @@ async function test() {
       if (message.id === 2) acknowledged = true;
       else assert.notEqual(message.value, null);
     }
-    send(3, "input", { key: 1, data: { input: "echo ORBIT_PTY_OK\r" } });
+    send(3, "input", { key: 1, data: { input: "echo UWA_PTY_OK\r" } });
     let output = "";
-    while (!stripVTControlCharacters(output).split(/\r?\n/).some(line => line.trim() === "ORBIT_PTY_OK")) {
+    while (!stripVTControlCharacters(output).split(/\r?\n/).some(line => line.trim() === "UWA_PTY_OK")) {
       message = JSON.parse((await messages.next()).value);
       if (message.key === 1) {
         assert.equal(typeof message.value, "string");
@@ -40,7 +40,7 @@ async function test() {
     child.stdin.end();
     const [code] = await once(child, "exit");
     assert.equal(code, 0);
-    console.log("Orbit backend and terminal passed");
+    console.log("Uwa backend and terminal passed");
   } finally {
     clearTimeout(timeout);
     child.kill();

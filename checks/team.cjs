@@ -5,7 +5,7 @@ const fs = require("node:fs"),
   path = require("node:path"),
   assert = require("node:assert/strict");
 if (process.platform !== "linux") throw Error("Linux test only");
-const root = fs.mkdtempSync(path.join(os.tmpdir(), "orbit-e2e-"));
+const root = fs.mkdtempSync(path.join(os.tmpdir(), "uwa-e2e-"));
 const repo = path.join(root, "repo");
 fs.mkdirSync(repo);
 const git = (...args) =>
@@ -75,13 +75,13 @@ app.on("browser-window-created", (_, w) => {
     try {
       if (stage === 0) {
         await wait("document.body.classList.contains('starting')");
-        if (process.env.ORBIT_SHOTS)
+        if (process.env.UWA_SHOTS)
           await js(
             "new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>r(true))))",
           );
-        if (process.env.ORBIT_SHOTS)
+        if (process.env.UWA_SHOTS)
           fs.writeFileSync(
-            path.join(process.env.ORBIT_SHOTS, "welcome.png"),
+            path.join(process.env.UWA_SHOTS, "welcome.png"),
             (await c.capturePage()).toPNG(),
           );
         await js(
@@ -108,13 +108,13 @@ app.on("browser-window-created", (_, w) => {
         await js('document.querySelector("#collapse").click()');
         assert(await js('document.querySelector("#expand").offsetWidth > 0'));
         await js('document.querySelector("#expand").click()');
-        if (process.env.ORBIT_SHOTS)
+        if (process.env.UWA_SHOTS)
           await js(
             "new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>r(true))))",
           );
-        if (process.env.ORBIT_SHOTS)
+        if (process.env.UWA_SHOTS)
           fs.writeFileSync(
-            path.join(process.env.ORBIT_SHOTS, "local.png"),
+            path.join(process.env.UWA_SHOTS, "local.png"),
             (await c.capturePage()).toPNG(),
           );
         await js(
@@ -172,9 +172,9 @@ app.on("browser-window-created", (_, w) => {
           ),
         );
         await js("document.querySelector('#project-menu summary').click()");
-        if (process.env.ORBIT_SHOTS)
+        if (process.env.UWA_SHOTS)
           fs.writeFileSync(
-            path.join(process.env.ORBIT_SHOTS, "chat.png"),
+            path.join(process.env.UWA_SHOTS, "chat.png"),
             (await c.capturePage()).toPNG(),
           );
         await js(
@@ -201,7 +201,7 @@ app.on("browser-window-created", (_, w) => {
         await wait('document.querySelectorAll(".lane textarea").length===2');
         await js('document.querySelector("#board .primary").click()');
         await wait('document.body.innerText.includes("集成测试汇总")');
-        const trees = path.join(root, ".orbit-worktrees");
+        const trees = path.join(root, ".uwa-worktrees");
         assert.equal(
           fs
             .readdirSync(trees)

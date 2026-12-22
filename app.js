@@ -65,7 +65,7 @@ function notice(e) {
 }
 window.onunhandledrejection = (e) => notice(e.reason);
 async function api(p, op, extra = {}) {
-  return window.orbit.request({ ...p, op, ...extra });
+  return window.uwa.request({ ...p, op, ...extra });
 }
 function modal(title, fields, run) {
   let d = $("dialog"),
@@ -99,7 +99,7 @@ function modal(title, fields, run) {
 }
 $("#cancel").onclick = () => $("dialog").close();
 async function sshList(selected = "") {
-  const { hosts, path } = await window.orbit.hosts();
+  const { hosts, path } = await window.uwa.hosts();
   modal(
     "SSH 远程连接",
     [
@@ -157,14 +157,14 @@ function newHost() {
       ["identity", "IdentityFile · 私钥路径（可选）"],
     ],
     async (data) => {
-      const alias = await window.orbit.saveHost(data);
+      const alias = await window.uwa.saveHost(data);
       setTimeout(() => sshList(alias), 0);
     },
   );
   const form = $("#modal");
   form.elements.user.required = form.elements.identity.required = false;
   btn($("#fields"), "key-round", "选择密钥文件", async () => {
-    const file = await window.orbit.keyPath();
+    const file = await window.uwa.keyPath();
     if (file) form.elements.identity.value = file;
   }).type = "button";
   $("#modal .primary").textContent = "保存到 SSH 配置";
@@ -172,7 +172,7 @@ function newHost() {
 }
 $("#ssh").onclick = () => sshList();
 async function pick() {
-  const root = await window.orbit.pick();
+  const root = await window.uwa.pick();
   if (root) await connect({ root });
 }
 $("#openLocal").onclick = pick;
@@ -193,7 +193,7 @@ function prepareProject(clone) {
     const busy = $("#modal .primary");
     busy.textContent = clone ? "正在克隆…" : "正在创建…";
     try {
-      const root = await window.orbit.createProject(data);
+      const root = await window.uwa.createProject(data);
       if (root) await connect({ root });
     } finally {
       busy.textContent = "选择上级目录";
@@ -224,7 +224,7 @@ function welcome() {
   document.body.classList.add("starting");
   $("#sky").append($("canvas"));
   $("#start").hidden = false;
-  $("#location").textContent = "Orbit";
+  $("#location").textContent = "Uwa";
   const list = $("#recent");
   list.replaceChildren();
   if (projects.length) small(list, "最近项目");
@@ -238,7 +238,7 @@ function welcome() {
   sidebar();
 }
 
-window.orbit.onAction((action) => {
+window.uwa.onAction((action) => {
   if (action === "clone" || action === "init")
     prepareProject(action === "clone");
   else if (action === "folder") pick();
@@ -413,7 +413,7 @@ function task(label, symbol) {
   return t;
 }
 async function launch(cli, prompt, forward, verify) {
-  if (!current) await connect({ root: await window.orbit.workspace() });
+  if (!current) await connect({ root: await window.uwa.workspace() });
   if (!current) return;
   if (cli && !current.agents.includes(cli))
     return notice("请在目标机器安装并登录 " + cli + "，然后重新打开项目");
@@ -439,7 +439,7 @@ async function launch(cli, prompt, forward, verify) {
   term.open(t.surface);
   fit.fit();
   t.running = true;
-  const channel = window.orbit.open(
+  const channel = window.uwa.open(
     {
       ...t.p,
       ...verify,
@@ -457,8 +457,8 @@ async function launch(cli, prompt, forward, verify) {
       } else term.write(data);
     },
   );
-  term.onData((input) => window.orbit.send(channel, { input }));
-  term.onResize((size) => window.orbit.send(channel, size));
+  term.onData((input) => window.uwa.send(channel, { input }));
+  term.onResize((size) => window.uwa.send(channel, size));
   let observer = new ResizeObserver(() => {
     if (!t.node.hidden) fit.fit();
   });
@@ -469,7 +469,7 @@ async function launch(cli, prompt, forward, verify) {
   };
   t.dispose = () => {
     observer.disconnect();
-    window.orbit.close(channel);
+    window.uwa.close(channel);
     term.dispose();
   };
   t.focus = () => term.focus();
@@ -742,11 +742,11 @@ window.onbeforeunload = (e) => {
   }
 };
 paint();
-document.body.classList.add(window.orbit.mac ? "mac" : "overlay");
-if (window.orbit.mac) $("kbd").textContent = "⌘ K";
+document.body.classList.add(window.uwa.mac ? "mac" : "overlay");
+if (window.uwa.mac) $("kbd").textContent = "⌘ K";
 async function boot() {
   await loadGroups();
-  const fallback = await window.orbit.workspace();
+  const fallback = await window.uwa.workspace();
   if (
     !projects.length ||
     (projects[0].root === fallback && !projects[0].target)
@@ -816,7 +816,7 @@ function badge(parent, b, direct = false) {
 }
 async function loadGroups() {
   db = await new Promise((ok, fail) => {
-    const req = indexedDB.open("orbit-team", 1);
+    const req = indexedDB.open("orbit-team" /* Keep existing chat storage across the rename. */, 1);
     req.onupgradeneeded = () =>
       req.result.createObjectStore("tasks", { keyPath: "id" });
     req.onsuccess = () => ok(req.result);
@@ -1380,7 +1380,7 @@ function run(g, b, message, taskType = "chat") {
       resolve(!error && !stop);
     };
     token.stop = () => {
-      if (token.channel) window.orbit.close(token.channel);
+      if (token.channel) window.uwa.close(token.channel);
       finish("", true);
     };
     refresh(g);
@@ -1391,7 +1391,7 @@ function run(g, b, message, taskType = "chat") {
         if (!busy(b) || runs.get(b.id) !== token) return;
       }
       const workspace = { ...g.p, ...b.work };
-      token.channel = window.orbit.open(
+      token.channel = window.uwa.open(
         {
           ...workspace,
           bot: true,

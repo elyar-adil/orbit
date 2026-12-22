@@ -3,7 +3,7 @@ const fs = require("node:fs"),
   path = require("node:path"),
   { randomUUID } = require("node:crypto");
 const config = () =>
-  process.env.ORBIT_SSH_CONFIG || path.join(os.homedir(), ".ssh", "config");
+  process.env.UWA_SSH_CONFIG || path.join(os.homedir(), ".ssh", "config");
 function read(file) {
   try {
     return fs.readFileSync(file, "utf8");
@@ -73,7 +73,7 @@ function saveHost({ alias, hostname, user = "", port = "", identity = "" }) {
     nl +
     nl +
     old.slice(head.length);
-  const tmp = file + ".orbit-" + randomUUID();
+  const tmp = file + ".uwa-" + randomUUID();
   try {
     fs.writeFileSync(tmp, next, { mode: 0o600, flag: "wx" });
     if (read(file) !== old) throw Error("配置已变化，请重试");

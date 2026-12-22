@@ -7,18 +7,18 @@ import { execFileSync } from "node:child_process";
 import ssh from "./ssh.cjs";
 import backend from "./backend.cjs";
 function temp(t) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "orbit-"));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "uwa-"));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   return dir;
 }
 test("SSH config preserves comments and defaults, reads includes, rejects duplicates and newlines", (t) => {
   const dir = temp(t),
     config = path.join(dir, "config"),
-    prior = process.env.ORBIT_SSH_CONFIG;
-  process.env.ORBIT_SSH_CONFIG = config;
+    prior = process.env.UWA_SSH_CONFIG;
+  process.env.UWA_SSH_CONFIG = config;
   t.after(() => {
-    if (prior) process.env.ORBIT_SSH_CONFIG = prior;
-    else delete process.env.ORBIT_SSH_CONFIG;
+    if (prior) process.env.UWA_SSH_CONFIG = prior;
+    else delete process.env.UWA_SSH_CONFIG;
   });
   fs.writeFileSync(
     config,
@@ -79,13 +79,13 @@ for (const target of ["", ...(process.env.TEST_LOOPBACK ? ["dev"] : [])])
       let text = "";
       p.onData((data) => {
         text += data;
-        if (text.includes("orbit42")) resolve();
+        if (text.includes("uwa42")) resolve();
       });
       p.onExit(() => reject(Error(text)));
       p.write(
         process.platform === "win32" && !target
-          ? "'orbit'+42\r"
-          : "printf 'orbit%d' 42\r",
+          ? "'uwa'+42\r"
+          : "printf 'uwa%d' 42\r",
       );
     });
   });

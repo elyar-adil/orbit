@@ -2,7 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { listen } from "@tauri-apps/api/event";
 
-if (!window.orbit && window.__TAURI_INTERNALS__) {
+if (!window.uwa && window.__TAURI_INTERNALS__) {
   const backend = (method, data = null) => invoke("backend", { method, data });
   const sessions = new Map();
   let sequence = 0;
@@ -21,7 +21,7 @@ if (!window.orbit && window.__TAURI_INTERNALS__) {
   listen("backend-stopped", () => {
     for (const key of sessions.keys()) fail(key, "桌面后台已断开");
   });
-  window.orbit = {
+  window.uwa = {
     mac: /Mac/.test(navigator.platform),
     hosts: () => backend("hosts"),
     saveHost: (data) => backend("saveHost", data),
@@ -51,7 +51,7 @@ if (!window.orbit && window.__TAURI_INTERNALS__) {
     },
   };
   document.body.classList.add("tauri");
-  if (window.orbit.mac) {
+  if (window.uwa.mac) {
     document.addEventListener("mousedown", (event) => {
       if (event.button !== 0 || event.target.closest("button, select, input, [popover], #location")) return;
       if (!event.target.closest("body > aside > header, main > header, .starting main")) return;

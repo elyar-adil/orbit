@@ -43,8 +43,8 @@ function command({ target, root, port }, interactive = false, args = []) {
   return [
     "ssh",
     [
-      ...(process.env.ORBIT_SSH_CONFIG
-        ? ["-F", process.env.ORBIT_SSH_CONFIG]
+      ...(process.env.UWA_SSH_CONFIG
+        ? ["-F", process.env.UWA_SSH_CONFIG]
         : []),
       "-oBatchMode=yes",
       "-oStrictHostKeyChecking=yes",

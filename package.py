@@ -21,12 +21,12 @@ if not any(line.split()[0]==digest and line.split()[-1].lstrip('*')==runtime.nam
 release=Path('release').absolute()
 release.mkdir(exist_ok=True)
 with tempfile.TemporaryDirectory() as d:
-    base=Path(d)/'Orbit'
+    base=Path(d)/'Uwa'
     subprocess.run(['unzip','-q',runtime,'-d',base],check=True)
     if mac:
         if sys.platform!='darwin':
             raise SystemExit('Build macOS releases on a Mac with Xcode Command Line Tools')
-        bundle=base/'Orbit.app'
+        bundle=base/'Uwa.app'
         (base/'Electron.app').rename(bundle)
         contents=bundle/'Contents'
         resources=contents/'Resources'
@@ -38,13 +38,15 @@ with tempfile.TemporaryDirectory() as d:
                 shutil.rmtree(locale)
         plist=contents/'Info.plist'
         props=plistlib.loads(plist.read_bytes())
-        props.update(CFBundleName='Orbit',CFBundleDisplayName='Orbit',CFBundleIdentifier='studio.orbit.desktop',CFBundleShortVersionString=version,CFBundleVersion=version,CFBundleExecutable='Orbit')
-        (contents/"MacOS/Electron").rename(contents/"MacOS/Orbit")
+        shutil.copy("src-tauri/icons/icon.icns", resources/"uwa.icns")
+        props["CFBundleIconFile"]="uwa.icns"
+        props.update(CFBundleName='Uwa',CFBundleDisplayName='Uwa',CFBundleIdentifier='studio.orbit.desktop',CFBundleShortVersionString=version,CFBundleVersion=version,CFBundleExecutable='Uwa')
+        (contents/"MacOS/Electron").rename(contents/"MacOS/Uwa")
         plist.write_bytes(plistlib.dumps(props))
     else:
         resources=base/'resources'
         ext='.exe' if target.startswith('win') else ''
-        (base/('electron'+ext)).rename(base/('Orbit'+ext))
+        (base/('electron'+ext)).rename(base/('Uwa'+ext))
     (resources/'default_app.asar').unlink(missing_ok=True)
     app=resources/'app'
     app.mkdir()
@@ -65,7 +67,7 @@ with tempfile.TemporaryDirectory() as d:
         if mac:(dest/folder/'spawn-helper').chmod(0o755)
     for file in app.rglob('*'):
         file.chmod(0o755 if file.is_dir() or file.name=='spawn-helper' else 0o644)
-    out=release/f'Orbit-{target}.zip'
+    out=release/f'Uwa-{target}.zip'
     if mac:
         def sign(f):
             subprocess.run(['codesign','--force','--sign','-',str(f)],check=True)
@@ -86,5 +88,5 @@ with tempfile.TemporaryDirectory() as d:
         subprocess.run(['codesign','--verify','--deep','--strict','--verbose=2',bundle],check=True)
         subprocess.run(['ditto','-c','-k','--keepParent',base,Path(d)/'out.zip'],check=True)
     else:
-        subprocess.run(['zip','-qy1r',Path(d)/'out.zip','Orbit'],cwd=d,check=True)
+        subprocess.run(['zip','-qy1r',Path(d)/'out.zip','Uwa'],cwd=d,check=True)
     shutil.move(str(Path(d)/'out.zip'),out)

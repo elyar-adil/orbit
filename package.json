@@ -1,5 +1,5 @@
 {
-  "name": "orbit",
+  "name": "uwa",
   "version": "1.5.3",
   "description": "",
   "scripts": {
@@ -24,7 +24,7 @@
     "vite": "^8.4.4"
   },
   "main": "main.cjs",
-  "productName": "Orbit",
+  "productName": "Uwa",
   "devDependencies": {
     "@tauri-apps/cli": "^2.13.1",
     "electron": "43.0.0"

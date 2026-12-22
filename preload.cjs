@@ -5,7 +5,7 @@ ipc.on("output", (_, key, data) => {
   sessions.get(key)?.(data);
   if (data === null) sessions.delete(key);
 });
-contextBridge.exposeInMainWorld("orbit", {
+contextBridge.exposeInMainWorld("uwa", {
   mac: process.platform === "darwin",
   hosts: () => ipc.invoke("hosts"),
   saveHost: (q) => ipc.invoke("saveHost", q),
