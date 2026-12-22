@@ -1,4 +1,10 @@
-import {preferences, shortcut, sends, editorTheme, terminalTheme} from "./preferences.js";
+import {
+  preferences,
+  shortcut,
+  sends,
+  editorTheme,
+  terminalTheme,
+} from "./preferences.js";
 import "./desktop-bridge.js";
 import MarkdownIt from "markdown-it";
 import { modelControl } from "./model-catalog.js";
@@ -73,9 +79,9 @@ function modal(title, fields, run) {
   let d = $("dialog"),
     box = $("#fields"),
     form = $("#modal");
-  $("h3").textContent = title;
+  form.querySelector("h3").textContent = title;
   box.replaceChildren();
-  $("p").textContent = "";
+  form.querySelector("p").textContent = "";
   for (let [key, label, value] of fields) {
     el("small", box, label);
     const inp = el("input", box);
@@ -91,7 +97,7 @@ function modal(title, fields, run) {
       await run(Object.fromEntries(new FormData(form)));
       d.close();
     } catch (e) {
-      $("p").textContent = e.message;
+      form.querySelector("p").textContent = e.message;
     } finally {
       button.disabled = false;
     }
@@ -139,7 +145,7 @@ async function sshList(selected = "") {
     "首次连接 · 在终端核对主机指纹",
     () => {
       const { target, port } = Object.fromEntries(new FormData($("#modal")));
-      if (!target) return ($("p").textContent = "请先选择主机");
+      if (!target) return ($("#modal p").textContent = "请先选择主机");
       $("dialog").close();
       launch(null, null, null, { target, port });
     },
@@ -301,20 +307,8 @@ function sidebar() {
       localStorage.projects = JSON.stringify(projects);
       sidebar();
     };
-    for (let t of tasks.filter((t) => t.p === p)) {
-      let row = btn(
-        p === current ? $("#openTabs") : list,
-        t.icon,
-        (t.dirty ? "● " : "") + t.label,
-        () => {
-          show(p, t);
-          panel();
-        },
-      );
-      row.className = "task" + (active === t ? " active" : "");
-      row.title = t.path || t.label;
-    }
   }
+  if (current) drawTabs(current);
   paint();
 }
 function show(p, t) {
@@ -369,14 +363,51 @@ function show(p, t) {
 }
 const currentDraft = new Map();
 agent.onchange = () => (localStorage.agent = agent.value);
-$("#new").onclick = () => {
+document.addEventListener("click", (e) => {
+  if (!e.target.closest("#newMenu summary")) $("#newMenu").open = false;
+});
+$("#createBot").onclick = () => {
   if (!current) return pick();
-  newConversation("solo");
+  const list = profiles(current);
+  modal(
+    "新建 Bot",
+    [
+      ["name", "名称"],
+      ["memory", "工作偏好（可选）"],
+    ],
+    ({ name, memory, engine }) => {
+      name = name.trim();
+      if (
+        !name ||
+        list.some((b) => b.name === name) ||
+        Object.values(engines).includes(name)
+      )
+        throw Error("请输入未使用的 Bot 名称");
+      const profile = {
+        id: uid(),
+        agent: engine,
+        name,
+        memory,
+        color: list.length % teamPortraits.length,
+      };
+      list.push(profile);
+      localStorage["profiles:" + key(current)] = JSON.stringify(list);
+      localStorage["preferred:" + key(current)] = engine;
+      newConversation("solo", { profile });
+    },
+  );
+  small($("#fields"), "引擎");
+  choice(
+    $("#fields"),
+    Object.entries(engines),
+    preferred(current),
+    () => {},
+  ).name = "engine";
 };
 $("#collapse").onclick = $("#expand").onclick = () =>
   document.body.classList.toggle("leftOff");
 $("#side").onclick = () => document.body.classList.toggle("rightOff");
-preferences(()=>tasks);
+preferences(() => tasks);
 function task(label, symbol) {
   let node = el("section", $("#panes")),
     bar = el("div", node);
@@ -387,7 +418,7 @@ function task(label, symbol) {
   surface.className = "surface";
   let t = { node, bar, label, icon: symbol, p: current, surface };
   tasks.push(t);
-  btn(bar, "x", "关闭", () => {
+  t.close = () => {
     if (
       (t.dirty || t.running) &&
       !confirm(t.dirty ? "放弃未保存的修改？" : "结束正在运行的进程？")
@@ -396,11 +427,12 @@ function task(label, symbol) {
     t.dispose?.();
     node.remove();
     tasks = tasks.filter((x) => x !== t);
-    show(
-      t.p,
-      tasks.findLast((x) => x.p === t.p),
-    );
-  });
+    if (active !== t) return sidebar();
+    const next = tasks.findLast((x) => x.p === t.p) || tabsFor(t.p).at(-1);
+    if (next) activateTab(t.p, next);
+    else newConversation("solo");
+  };
+  btn(bar, "x", "关闭", t.close);
   show(current, t);
   return t;
 }
@@ -427,7 +459,9 @@ async function launch(cli, prompt, forward, verify) {
       scrollback: 8000,
     }),
     fit = new FitAddon();
-  t.theme = () => { term.options.theme = terminalTheme(); };
+  t.theme = () => {
+    term.options.theme = terminalTheme();
+  };
   term.loadAddon(fit);
   term.open(t.surface);
   fit.fit();
@@ -720,8 +754,13 @@ window.onkeydown = (e) => {
     e.preventDefault();
     active.save();
   }
+  if (e.key === "w") {
+    e.preventDefault();
+    $("#openTabs .current button:last-child")?.click();
+  }
   if (e.key === "k") {
     e.preventDefault();
+    document.body.classList.remove("leftOff");
     $("#new").click();
   }
   if (e.key === "\x60") {
@@ -810,7 +849,10 @@ function badge(parent, b, direct = false) {
 }
 async function loadGroups() {
   db = await new Promise((ok, fail) => {
-    const req = indexedDB.open("orbit-team" /* Keep existing chat storage across the rename. */, 1);
+    const req = indexedDB.open(
+      "orbit-team" /* Keep existing chat storage across the rename. */,
+      1,
+    );
     req.onupgradeneeded = () =>
       req.result.createObjectStore("tasks", { keyPath: "id" });
     req.onsuccess = () => ok(req.result);
@@ -833,58 +875,215 @@ function saveGroup(g) {
   tx.objectStore("tasks").put(g);
   tx.onabort = () => notice("保存失败，请检查本地磁盘空间");
 }
+const chatTabs = new Map();
+const lastTabs = new Map();
+const folded = new Set();
+let chatTab;
+function tabsFor(p) {
+  const id = key(p);
+  if (!chatTabs.has(id)) chatTabs.set(id, []);
+  return chatTabs.get(id);
+}
+function rememberTab(p) {
+  const tabs = tabsFor(p);
+  if (!chatTab || !tabs.includes(chatTab)) {
+    chatTab = tabs.find((t) => selectedGroup && t.group === selectedGroup) || {
+      id: uid(),
+    };
+    if (!tabs.includes(chatTab)) tabs.push(chatTab);
+  }
+  lastTabs.set(key(p), chatTab);
+  Object.assign(chatTab, {
+    group: selectedGroup,
+    focus: focusBot,
+    mode: mode.value,
+    agent: preferred(p),
+    roster,
+    isolated,
+  });
+  drawTabs(p);
+}
+function activateTab(p, t) {
+  if (t.node) return show(p, t);
+  chatTab = t;
+  selectedGroup = t.group;
+  focusBot = t.focus;
+  mode.value = t.mode;
+  roster = t.roster;
+  isolated = t.isolated;
+  if (!selectedGroup && t.mode === "solo")
+    localStorage["preferred:" + key(p)] = t.agent;
+  show(p);
+}
+function draftTitle(t) {
+  const text = brief.dataset.context === t.id ? brief.value : drafts.get(t.id);
+  return text?.trim().slice(0, 45) || "新会话";
+}
+function drawTabs(p) {
+  const strip = $("#openTabs");
+  strip.replaceChildren();
+  const chats = tabsFor(p);
+  const entries = [...chats, ...tasks.filter((t) => t.p === p)];
+  for (const t of entries) {
+    const selected = active ? active === t : chatTab === t;
+    const wrap = el("div", strip);
+    wrap.className = "tabItem" + (selected ? " current" : "");
+    const title = t.node
+      ? (t.dirty ? "● " : "") + t.label
+      : t.group?.title ||
+        (t.mode === "solo"
+          ? (t.profile?.name || engines[t.agent]) + " · " + draftTitle(t)
+          : t.teamName || "新 Bot 群");
+    const tab = btn(
+      wrap,
+      t.icon ||
+        ((t.group?.mode || t.mode) === "solo" && "message-circle") ||
+        "users",
+      title.slice(0, 60),
+      () => activateTab(p, t),
+    );
+    tab.title = t.path || title;
+    tab.setAttribute("aria-current", String(selected));
+    const close = btn(wrap, "x", "", () => {
+      if (t.node) return t.close();
+      if (
+        !t.group &&
+        (brief.dataset.context === t.id ? brief.value : drafts.get(t.id)) &&
+        !confirm("放弃这份未发送的草稿？")
+      )
+        return;
+      chats.splice(chats.indexOf(t), 1);
+      drafts.delete(t.id);
+      if (brief.dataset.context === t.id) brief.value = "";
+      if (lastTabs.get(key(p)) === t) lastTabs.delete(key(p));
+      if (!selected) records(p);
+      if (!selected) {
+        drawTabs(p);
+        paint();
+        return;
+      }
+      const next = entries[entries.indexOf(t) - 1] || entries[1];
+      if (next) activateTab(p, next);
+      else newConversation("solo");
+    });
+    close.title = "关闭标签";
+    close.setAttribute("aria-label", "关闭 " + title.slice(0, 32));
+  }
+  strip
+    .querySelector(".current")
+    ?.scrollIntoView({ block: "nearest", inline: "nearest" });
+}
+function profiles(p) {
+  return JSON.parse(localStorage["profiles:" + key(p)] || "[]");
+}
 function records(p) {
   const box = $("#records");
   box.replaceChildren();
   $("#attention").textContent =
     groups.filter((g) => !g.closed && !g.bots.some(busy)).length || "";
-  const list = projectGroups(p);
   $("#count").textContent = runs.size ? runs.size + " 运行中" : "";
-  const listed = new Set();
-  for (const g of list) {
-    for (const b of g.bots) {
-      const r = el("button", box);
-      r.title = g.title;
-      if (g.mode === "solo" && !g.closed && !listed.has(b.agent)) {
-        r.dataset.agent = b.agent;
-        listed.add(b.agent);
-      }
-      badge(r, b, g.mode === "solo");
-      const label = el("div", r);
-      el("u", label, b.name);
-      const preview = b.log.findLast((m) => m.kind === "user");
-      small(
-        label,
-        (g.mode === "solo" ? preview?.body || g.title : g.title)
-          .trim()
-          .slice(0, 100),
-      );
-      if (selectedGroup === g && !active && (focusBot || g.bots[0].id) === b.id)
-        r.className = "active";
-      r.onclick = () => openChat(p, g, b);
-      if (busy(b) || g.approval || ["失败", "已中断"].includes(b.state))
-        small(r, busy(b) ? "运行中" : g.approval ? "分工" : b.state).className =
-          busy(b) ? "running" : "failed";
-    }
+  const contacts = new Map();
+  function add(id, name, agent, profile) {
+    if (!contacts.has(id))
+      contacts.set(id, { id, name, agent, profile, chats: [] });
+    return contacts.get(id);
   }
-  for (const agent of new Set([...p.agents, preferred(p)])) {
-    const composing =
-      !active &&
-      !selectedGroup &&
-      mode.value === "solo" &&
-      agent === preferred(p);
-    if (!engines[agent] || (listed.has(agent) && !composing)) continue;
-    const contact = el("button", box);
-    contact.dataset.agent = agent;
-    badge(contact, { agent, color: Object.keys(engines).indexOf(agent) }, true);
-    const label = el("div", contact);
-    el("u", label, engines[agent]);
-    small(label, "新对话");
-    if (composing) contact.className = "active";
-    contact.onclick = () => {
-      localStorage["preferred:" + key(p)] = agent;
-      newConversation("solo");
+  for (const profile of profiles(p))
+    add(profile.id, profile.name, profile.agent, profile);
+  for (const g of projectGroups(p)) {
+    const b = g.bots[0];
+    if (g.mode === "solo")
+      add(
+        g.profile?.id || b.agent,
+        g.profile?.name || engines[b.agent],
+        b.agent,
+        g.profile,
+      ).chats.push(g);
+    else
+      add(
+        g.teamId || g.id,
+        g.teamName || g.bots.map((b) => b.name).join(" · "),
+      ).chats.push(g);
+  }
+  for (const t of tabsFor(p))
+    if (!t.group && t.teamId) add(t.teamId, t.teamName || "新 Bot 群");
+  for (const agent of new Set([...p.agents, preferred(p)]))
+    if (engines[agent]) add(agent, engines[agent], agent);
+  for (const c of contacts.values()) {
+    const id = key(p) + ":" + c.id;
+    const head = row(box, "contact");
+    const r = el("button", head);
+    if (c.agent) {
+      if (!c.profile) r.dataset.agent = c.agent;
+      badge(
+        r,
+        {
+          agent: c.agent,
+          color: c.profile?.color ?? Object.keys(engines).indexOf(c.agent),
+        },
+        !c.profile,
+      );
+    } else r.append(icon("users"));
+    el("u", r, c.name);
+    const start = () => {
+      folded.delete(id);
+      if (c.agent) {
+        localStorage["preferred:" + key(p)] = c.agent;
+        newConversation("solo", { profile: c.profile });
+      } else {
+        const g = c.chats[0];
+        if (!g) return activateTab(p, draftsHere[0]);
+        roster = g.bots.map(({ name, agent, model, color, memory, role }) => ({
+          name,
+          agent,
+          model,
+          color,
+          memory,
+          role,
+        }));
+        newConversation(g.mode, { teamId: c.id, teamName: c.name });
+      }
     };
+    const draftsHere = tabsFor(p).filter(
+      (t) =>
+        !t.group &&
+        (t.profile?.id || t.teamId || (t.mode === "solo" ? t.agent : null)) ===
+          c.id,
+    );
+    const hasChats = c.chats.length || draftsHere.length;
+    if (hasChats)
+      r.append(icon(folded.has(id) ? "chevron-right" : "chevron-down"));
+    r.onclick = () => {
+      if (!hasChats) return start();
+      if (folded.has(id)) folded.delete(id);
+      else folded.add(id);
+      records(p);
+      paint();
+    };
+    const plus = btn(head, "plus", "", start);
+    plus.hidden = !c.agent && !c.chats.length;
+    plus.title = c.name + " · 新会话";
+    plus.setAttribute("aria-label", plus.title);
+    if (folded.has(id)) continue;
+    function thread(title, selected, open) {
+      const button = el("button", box);
+      button.className = "thread" + (selected && !active ? " active" : "");
+      button.title = title;
+      el("u", button, title);
+      button.onclick = open;
+      return button;
+    }
+    for (const t of draftsHere)
+      thread(draftTitle(t), t === chatTab, () => activateTab(p, t));
+    for (const g of c.chats) {
+      const button = thread(g.title, g === selectedGroup, () =>
+        openChat(p, g, g.bots[0]),
+      );
+      if (g.bots.some(busy)) small(button, "运行中").className = "running";
+      else if (g.approval) small(button, "待确认");
+      else if (g.bots.some((b) => ["失败", "已中断"].includes(b.state)))
+        small(button, "需处理").className = "failed";
+    }
   }
 }
 function preferred(p) {
@@ -902,8 +1101,14 @@ function moveDraft(destination) {
   return true;
 }
 function openChat(p, g, b) {
+  chatTab = tabsFor(p).find((t) => t.group === g);
   selectedGroup = g;
   focusBot = b.id;
+  folded.delete(
+    key(p) +
+      ":" +
+      (g.profile?.id || (g.mode === "solo" ? b.agent : g.teamId || g.id)),
+  );
   if (g.mode === "solo") localStorage["preferred:" + key(p)] = b.agent;
   show(p);
   brief.focus();
@@ -915,6 +1120,7 @@ function teamView(p) {
   hideSuggestions();
   if (projectKey !== key(p)) {
     projectKey = key(p);
+    chatTab = lastTabs.get(projectKey);
 
     const lastChat = localStorage["chat:" + projectKey];
     selectedGroup =
@@ -924,13 +1130,23 @@ function teamView(p) {
     isolated = !!p.head;
     roster = JSON.parse(localStorage["team:" + projectKey] || "null") || [];
     mode.value = "solo";
+    if (chatTab && tabsFor(p).includes(chatTab)) {
+      selectedGroup = chatTab.group;
+      focusBot = chatTab.focus;
+      mode.value = chatTab.mode;
+      roster = chatTab.roster;
+      isolated = chatTab.isolated;
+    }
   }
+  if (chatTab?.profile && !selectedGroup)
+    localStorage["preferred:" + projectKey] = chatTab.profile.agent;
   if (selectedGroup && !focusBot) focusBot = selectedGroup.bots[0].id;
   localStorage["chat:" + projectKey] =
     focusBot === "all" ? selectedGroup.bots[0].id : focusBot || "";
+  rememberTab(p);
   const draftKey = selectedGroup
     ? selectedGroup.id + ":" + focusBot
-    : projectKey + ":" + (mode.value === "solo" ? preferred(p) : "group");
+    : chatTab.id;
   if (brief.dataset.context !== draftKey) {
     if (brief.dataset.context) drafts.set(brief.dataset.context, brief.value);
     brief.dataset.context = draftKey;
@@ -946,7 +1162,9 @@ function teamView(p) {
     focusBot === "all"
       ? "全体成员"
       : selectedGroup?.bots.find((b) => b.id === focusBot)?.name ||
-        (mode.value === "solo" ? engines[preferred(p)] : "新建协作聊天");
+        (mode.value === "solo"
+          ? chatTab.profile?.name || engines[preferred(p)]
+          : "新建 Bot 群");
   $("#dispatch").disabled = false;
   if (selectedGroup) renderGroup(selectedGroup);
   else if (mode.value === "solo") renderSolo(p);
@@ -956,22 +1174,33 @@ function teamView(p) {
   send.title = send.textContent.trim() + " (" + shortcut() + ")";
   paint();
 }
-function newConversation(next) {
+function newConversation(next, extra = {}) {
+  chatTab = { id: uid(), ...extra };
+  folded.delete(
+    key(current) +
+      ":" +
+      (extra.profile?.id || extra.teamId || preferred(current)),
+  );
+  tabsFor(current).push(chatTab);
   selectedGroup = null;
   focusBot = null;
   mode.value = next;
   show(current);
   brief.focus();
 }
-$("#createGroup").onclick = () => (current ? newConversation("lead") : pick());
+$("#createGroup").onclick = () => {
+  if (!current) return pick();
+  roster = [];
+  newConversation("lead", { teamId: uid() });
+};
 function soloProfile() {
   const engine = $("#soloEngine").value;
   return {
-    name: engines[engine],
+    name: chatTab.profile?.name || engines[engine],
     agent: engine,
     model: $("#soloModel").value.trim(),
     color: Object.keys(engines).indexOf(engine),
-    memory: "",
+    memory: chatTab.profile?.memory || "",
     role: "根据用户要求完成当前项目的开发任务，说明改动和实际验证结果。",
   };
 }
@@ -1002,7 +1231,8 @@ function renderSolo(p) {
     firstCommit.className = "first-commit";
   }
   const engineKey = "preferred:" + projectKey;
-  const activeEngine = preferred(p);
+  const activeEngine = chatTab.profile?.agent || preferred(p);
+  const currentTab = chatTab;
   const engine = choice(
     scope,
     Object.entries(engines).map(([k, label]) => [
@@ -1011,15 +1241,14 @@ function renderSolo(p) {
     ]),
     activeEngine,
     (key) => {
-      if (!moveDraft(projectKey + ":" + key)) {
-        engine.value = activeEngine;
-        return;
-      }
+      chatTab.profile = null;
+      delete chatTab.model;
       localStorage[engineKey] = key;
       teamView(p);
     },
   );
   engine.id = "soloEngine";
+  engine.disabled = !!chatTab.profile;
   engine.setAttribute("aria-label", "引擎");
   const modelSlot = el("div", scope);
   const details = el("details", area);
@@ -1030,18 +1259,20 @@ function renderSolo(p) {
   function draw() {
     const key = engine.value;
     const installed = p.agents.includes(key);
-    const modelKey = "model:" + projectKey + key;
+    const modelKey = "model:" + projectKey + (chatTab.profile?.id || key);
     modelSlot.replaceChildren();
     const control = mountModel(
       modelSlot,
       p,
       key,
-      localStorage[modelKey] || "",
+      currentTab.model ?? localStorage[modelKey] ?? "",
       (value) => {
         localStorage[modelKey] = value;
+        currentTab.model = value;
       },
     );
     control.id = "soloModel";
+    currentTab.model = control.value;
     help.replaceChildren();
     details.open = !installed;
     if (installed) {
@@ -1063,7 +1294,10 @@ function renderSolo(p) {
     paint();
   }
   draw();
-  brief.placeholder = "给 " + engines[activeEngine] + " 发消息，@ 引用文件";
+  brief.placeholder =
+    "给 " +
+    (chatTab.profile?.name || engines[activeEngine]) +
+    " 发消息，@ 引用文件";
   $("#dispatch").lastChild.textContent = "发送";
 }
 let mentionSeq = 0;
@@ -1130,6 +1364,15 @@ function renderSetup(p) {
       : "没有检测到 AI CLI，请先在项目所在机器安装并登录。",
   );
   info.className = "hint";
+  const groupName = el("input", board);
+  groupName.placeholder = "群名称（可选）";
+  groupName.value = chatTab.teamName || "";
+  groupName.oninput = () => {
+    chatTab.teamName = groupName.value.trim();
+    records(p);
+    drawTabs(p);
+    paint();
+  };
   const actions = row(board, "caption");
   el("u", actions, "团队成员 · " + roster.length);
   el("b", actions);
@@ -1149,6 +1392,31 @@ function renderSetup(p) {
     storeTeam();
     teamView(p);
   });
+  const savedBots = profiles(p);
+  if (savedBots.length) {
+    choice(
+      actions,
+      [["", "加入已有 Bot"], ...savedBots.map((b) => [b.id, b.name])],
+      "",
+      (id) => {
+        const profile = savedBots.find((b) => b.id === id);
+        if (!profile) return;
+        if (roster.length >= 6) return notice("每组最多 6 个 Bot");
+        if (roster.some((b) => b.name === profile.name))
+          return notice("这位 Bot 已加入");
+        roster.push({
+          name: profile.name,
+          agent: profile.agent,
+          color: profile.color,
+          memory: profile.memory,
+          model: localStorage["model:" + key(p) + profile.id] || "",
+          role: "根据任务说明独立完成工作。",
+        });
+        storeTeam();
+        teamView(p);
+      },
+    );
+  }
   if (!roster.length) {
     el("div", board, "按任务添加需要的成员，或使用模板后再调整。").className =
       "hint";
@@ -1612,7 +1880,7 @@ function swap(g, b) {
     b.session = null;
     b.agent = engine;
     if (g.mode === "solo") {
-      b.name = engines[engine];
+      b.name = g.profile?.name || engines[engine];
       b.color = Object.keys(engines).indexOf(engine);
     }
     b.model = model;
@@ -1680,6 +1948,9 @@ function renderGroup(g) {
       if (!confirm("删除本机任务记录？Git 分支和工作树会保留。")) return;
       db.transaction("tasks", "readwrite").objectStore("tasks").delete(g.id);
       groups.splice(groups.indexOf(g), 1);
+      const tabs = tabsFor(current);
+      const i = tabs.findIndex((t) => t.group === g);
+      if (i >= 0) tabs.splice(i, 1);
       newConversation("solo");
     }).title = "删除记录";
   }
@@ -1890,6 +2161,9 @@ async function dispatch() {
     id: uid(),
     p: { ...current },
     title: text,
+    profile: chatTab.profile,
+    teamId: chatTab.teamId,
+    teamName: chatTab.teamName,
     mode: mode.value,
     isolate,
     time: now(),
@@ -1964,9 +2238,7 @@ $("#inbox").onclick = () => {
             notice(err);
             show(g.p);
           }
-          selectedGroup = g;
-          focusBot = null;
-          teamView(current);
+          openChat(current, g, g.bots[0]);
         });
         el("b", button);
         small(

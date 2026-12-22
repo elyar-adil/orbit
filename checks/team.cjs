@@ -182,7 +182,7 @@ app.on("browser-window-created", (_, w) => {
         );
         assert.equal(await js("document.querySelector('#brief').value"), "");
         await js(
-          "document.querySelector('#brief').value='Codex draft';document.querySelector('[data-agent=opencode]').click()",
+          "document.querySelector('#brief').value='Codex draft';document.querySelector('#records .thread').click()",
         );
         assert.equal(
           await js("document.querySelector('#brief').value"),
@@ -218,7 +218,7 @@ app.on("browser-window-created", (_, w) => {
 
       await wait('document.body.innerText.includes("集成测试汇总")');
       assert.equal(await js('document.querySelectorAll(".lane").length'), 1);
-      await js("document.querySelectorAll('#records button')[1].click()");
+      await js("document.querySelector('#scope select').selectedIndex=1;document.querySelector('#scope select').dispatchEvent(new Event('change'))");
       assert(
         await js(
           "document.querySelector('.log').id === 'log-'+document.querySelector('#scope select').value",

@@ -1384,16 +1384,6 @@ main:has(#team:not([hidden])) footer {
   font-weight: 500;
 }
 
-#openTabs:not(:empty) {
-  max-height: 22vh;
-  overflow: auto;
-  border-top: 1px solid var(--line);
-  padding: 6px 0;
-}
-#openTabs button {
-  width: 100%;
-  font-size: 12px;
-}
 #chatMenu button:hover {
   background: var(--hover, #343638);
 }
@@ -1599,4 +1589,128 @@ dialog.choices {
 .model-options button.active::after {
   content: "✓";
   color: var(--violet);
+}
+#newMenu {
+  position: relative;
+}
+#newMenu summary {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  cursor: pointer;
+  padding: 6px 8px;
+  border-radius: 7px;
+}
+#newMenu summary::-webkit-details-marker {
+  display: none;
+}
+#newMenu .project-actions {
+  top: calc(100% + 4px);
+  bottom: auto;
+  left: auto;
+  right: 0;
+  width: 155px;
+  z-index: 12;
+}
+#newMenu button {
+  width: 100%;
+}
+#records .contact {
+  gap: 0;
+  margin-top: 5px;
+}
+#records .contact button:first-child {
+  flex: 1;
+  padding: 6px;
+  gap: 8px;
+}
+#records .contact .avatar {
+  width: 27px;
+  height: 27px;
+  flex: none;
+}
+#records .contact button:last-child {
+  width: 27px;
+  padding: 6px;
+  opacity: 0.45;
+}
+#records .contact:hover button:last-child,
+#records .contact button:focus-visible {
+  opacity: 1;
+}
+#records .contact button:first-child svg:last-child {
+  width: 13px;
+  color: var(--muted);
+}
+#records button.thread {
+  margin-left: 32px;
+  width: calc(100% - 32px);
+  padding: 6px 10px;
+  gap: 4px;
+  border-radius: 7px;
+}
+#records .thread u {
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 400;
+}
+#records .thread.active u {
+  color: inherit;
+}
+#openTabs {
+  display: flex;
+  overflow: auto;
+  scrollbar-width: thin;
+  gap: 3px;
+  padding: 4px 10px;
+  border-bottom: 1px solid var(--line);
+  flex: none;
+}
+#openTabs:empty,
+body.starting #openTabs {
+  display: none;
+}
+.tabItem {
+  display: flex;
+  align-items: center;
+  flex: none;
+  max-width: 184px;
+  border-radius: 7px;
+  padding-right: 4px;
+}
+.tabItem:hover,
+.tabItem.current {
+  background: var(--hover, #292b2e);
+}
+.tabItem button {
+  padding: 6px 7px;
+  font-size: 12px;
+  gap: 6px;
+  color: var(--muted);
+}
+.tabItem.current button {
+  color: inherit;
+}
+.tabItem button:last-child {
+  padding: 3px;
+  flex: none;
+}
+.tabItem button:last-child svg {
+  width: 13px;
+  height: 13px;
+}
+.tabItem button:last-child u {
+  display: none;
+}
+.tabItem button:last-child:hover {
+  background: var(--edge, #424448);
+}
+.tabItem u,
+#records .contact u,
+#records .thread u {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
