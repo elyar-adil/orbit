@@ -52,7 +52,7 @@ Intel Mac 目标使用 darwin-x64。Linux x64 可构建 linux-x64、win32-x64，
 
 ## 模型和消息
 
-选择 OpenCode 后，模型菜单从项目所在机器获取 OpenCode 提供的模型，可按提供商或模型名搜索。菜单支持刷新，也可使用 OpenCode 的默认模型。其他引擎可选填模型名。Agent 回复原样保存，在会话中显示为 Markdown。
+选择 OpenCode 后，模型菜单从项目所在机器获取 OpenCode 提供的模型，可按提供商或模型名搜索。菜单支持刷新，也可使用 OpenCode 的默认模型。Codex、Claude Code 和 Gemini CLI 可从下拉菜单搜索常用模型或使用引擎默认值，实际可用性取决于账号和 CLI 版本。自定义模型 ID 也可从搜索框添加。Agent 回复原样保存，在会话中显示为 Markdown。
 
 ## 多 Bot 工作台
 

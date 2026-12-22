@@ -214,3 +214,17 @@ test("Clone accepts remote repositories without embedded secrets", () => {
   ])
     assert.throws(() => projects.validateRemote(url));
 });
+
+test("Model menus keep defaults, isolate engines and preserve previous IDs", async () => {
+  const { modelOptions } = await import("./model-catalog.js");
+  for (const [engine, example] of Object.entries({
+    codex: "gpt-5.4", claude: "sonnet", gemini: "flash", opencode: "host/model"
+  })) {
+    const options = modelOptions(engine, "custom/id", ["host/model"], "");
+    assert.equal(options[0], "");
+    assert.ok(options.includes(example));
+    assert.ok(options.includes("custom/id"));
+    assert.equal(options.includes("host/model"), engine === "opencode");
+    assert.deepEqual(modelOptions(engine, example, ["host/model"], example.toUpperCase()).filter(id => id === example), [example]);
+  }
+});
