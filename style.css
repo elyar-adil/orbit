@@ -1,6 +1,12 @@
 * {
   box-sizing: border-box;
 }
+html,
+body {
+  height: 100%;
+  overflow: hidden;
+  overscroll-behavior: none;
+}
 body {
   margin: 0;
   height: 100dvh;
@@ -425,7 +431,8 @@ dialog {
   font-size: 12px;
 }
 #team {
-  padding: 0 22px 20px;
+  --chat-inset: 22px;
+  padding: 0 var(--chat-inset) 20px;
   gap: 14px;
   overflow: hidden;
 }
@@ -705,7 +712,8 @@ h2 {
 }
 @media (max-width: 1150px) {
   #team {
-    padding: 0 12px 12px;
+    --chat-inset: 12px;
+    padding: 0 var(--chat-inset) 12px;
   }
   .deck {
     grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
@@ -1077,10 +1085,22 @@ select:focus-visible {
   border: 0;
   background: transparent;
 }
-#team:has(.focused, .soloArea) .log {
-  width: min(780px, 100%);
-  margin: 0 auto;
-  padding: 18px 8px;
+#board:has(.focused) {
+  margin-inline: calc(-1 * var(--chat-inset));
+  overflow: hidden;
+}
+#board .lanes:has(.focused) {
+  min-height: 0;
+  padding-bottom: 0;
+}
+#board .lane.focused {
+  border-radius: 0;
+}
+#board .lane.focused .log {
+  width: 100%;
+  min-height: 0;
+  padding-inline: max(calc(var(--chat-inset) + 8px), calc(50% - 382px));
+  overscroll-behavior-y: contain;
 }
 .log .markdown {
   white-space: normal;
