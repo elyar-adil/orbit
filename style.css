@@ -1419,7 +1419,7 @@ header [popover],
   --lights: max(92px, env(titlebar-area-x, 92px));
 }
 .mac aside > header {
-  padding-left: calc(var(--lights) - 10px);
+  padding-left: calc(var(--lights) - 18px);
 }
 .mac.leftOff main > header {
   padding-left: var(--lights);
@@ -1789,9 +1789,23 @@ aside > header,
 .sidebar-heading {
   padding-inline: 6px 0;
 }
-.mac aside > header img,
-.mac aside > header strong {
-  display: none;
+aside .wordmark {
+  flex: 1;
+  gap: 5px;
+  color: #f5f5f5;
+  line-height: 1;
+  pointer-events: none;
+}
+aside .wordmark svg {
+  width: 18px;
+  height: 20px;
+  stroke: none;
+}
+.light aside .wordmark {
+  color: #000;
+}
+.mac aside .wordmark {
+  justify-content: center;
 }
 aside > header {
   height: 52px;
