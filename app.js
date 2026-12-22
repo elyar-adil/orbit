@@ -494,9 +494,12 @@ async function launch(cli, prompt, forward, verify) {
     }),
     fit = new FitAddon();
   t.theme = () => {
-    term.options.theme = terminalTheme();
+    const theme = terminalTheme();
+    t.surface.style.setProperty("--terminal-bg", theme.background);
+    term.options.theme = theme;
   };
   term.loadAddon(fit);
+  t.theme();
   term.open(t.surface);
   fit.fit();
   t.running = true;
@@ -1494,6 +1497,10 @@ function teamView(p) {
   }
   const empty = !selectedGroup && !chatTab;
   $("#compose").hidden = empty;
+  const modelBar = $("#modelBar");
+  modelBar.replaceChildren();
+  mode.after(scope);
+  scope.removeAttribute("title");
   if (empty) {
     localStorage["chat:" + projectKey] = "";
     if (brief.dataset.context) drafts.set(brief.dataset.context, brief.value);
@@ -1561,6 +1568,10 @@ function teamView(p) {
   } else if (selectedGroup) renderGroup(selectedGroup);
   else if (mode.value === "solo") renderSolo(p);
   else renderSetup(p);
+  if (!$("#compose").hidden && (selectedGroup || mode.value === "solo")) {
+    modelBar.append(scope);
+    if (selectedGroup) conversationModel(selectedGroup);
+  }
   const send = $("#dispatch");
   send.setAttribute("aria-label", send.textContent.trim());
   send.title = send.textContent.trim() + " (" + shortcut() + ")";
@@ -1811,6 +1822,33 @@ function mountModel(parent, p, engine, value, onChange) {
     change: onChange,
     load: (project) => api(project, "opencodeModels"),
   });
+}
+
+function conversationModel(g) {
+  const members = g.mode === "room" ? roomMembers(g) : g.bots;
+  const multiple = g.mode === "room" || focusBot === "all";
+  const active = members.find(b => b.id === g.modelTarget) || members[0];
+  if (!active) return;
+  if (multiple && members.length > 1) {
+    const target = choice(scope, members.map(b => [b.id, b.name]), active.id,
+      id => {
+        g.modelTarget = id;
+        draw(members.find(b => b.id === id));
+      });
+    target.setAttribute("aria-label", "选择要调整模型的成员");
+    target.title = "调整该成员的模型，发消息仍使用 @ 指定成员";
+  }
+  const engine = el("small", scope);
+  const slot = el("div", scope);
+  function draw(bot) {
+    engine.textContent = engines[bot.agent];
+    slot.replaceChildren();
+    mountModel(slot, { ...g.p, ...bot.work }, bot.agent, bot.model, value => {
+      bot.model = value;
+      saveGroup(g);
+    });
+  }
+  draw(multiple ? active : members.find(b => b.id === focusBot) || active);
 }
 
 function renderSolo(p) {
@@ -2617,7 +2655,7 @@ function renderGroup(g) {
       (b.tokens ? b.tokens + " 输出 tokens" : "");
     if (compact) {
       const bar = $("#chatTools");
-      if (b.model) small(bar, b.model).title = b.model;
+
       if (busy(b) || b.state === "失败") bar.append(state);
       h.remove();
       for (const action of [...header.children]) {

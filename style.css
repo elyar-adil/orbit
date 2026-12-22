@@ -354,8 +354,12 @@ pre {
   flex: 1;
   min-height: 0;
 }
-.terminal {
-  padding: 10px;
+.surface.terminal {
+  padding: 8px 12px;
+  background: var(--terminal-bg);
+}
+.surface.terminal .xterm-viewport {
+  background-color: var(--terminal-bg) !important;
 }
 .bar {
   padding: 4px 12px;
@@ -1313,13 +1317,13 @@ main:has(#team:not([hidden])) footer {
   padding-bottom: 6px;
 }
 #team {
-  padding-bottom: 26px;
+  padding-bottom: 8px;
 }
 #team:has(.focused, .soloArea) #compose {
   background: var(--panel, #202123);
   border: 1px solid var(--edge, #36383b);
-  padding: 12px 14px;
-  border-radius: 18px;
+  padding: 10px 12px;
+  border-radius: 24px;
 }
 #team:has(.focused, .soloArea) #compose:focus-within {
   border-color: var(--edge, #505358);
@@ -1371,7 +1375,7 @@ main:has(#team:not([hidden])) footer {
 .toolLog {
   font-size: 12px;
   color: var(--muted);
-  margin: 12px 0;
+  margin: 6px 0;
 }
 .toolLog summary {
   cursor: pointer;
@@ -1870,7 +1874,9 @@ aside #collapse,
 #records .contact button.botName {
   flex: 1;
   min-width: 0;
-  padding: 6px 6px 6px 2px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 8px;
 }
 #records .contact .botName svg {
   margin-left: auto;
@@ -1925,7 +1931,7 @@ aside #collapse,
   resize: vertical;
 }
 .toolLog > summary {
-  padding: 5px 0;
+  padding: 2px 0;
   font-size: 13px;
   font-weight: 500;
 }
@@ -1933,7 +1939,7 @@ aside #collapse,
   margin-left: 10px;
 }
 .toolLog details {
-  padding: 3px 0 3px 14px;
+  padding: 0 0 0 6px;
   border-left: 1px solid var(--line);
   margin-left: 5px;
   min-width: 0;
@@ -1941,19 +1947,39 @@ aside #collapse,
 .toolLog details summary {
   display: flex;
   align-items: center;
-  gap: 9px;
-  padding: 5px;
+  gap: 6px;
+  padding: 2px 4px;
   border-radius: 6px;
 }
 .toolLog details summary:hover {
   background: var(--highlight);
 }
-.toolLog details summary::before {
-  content: "›";
-  font-size: 16px;
+summary {
+  list-style: none;
 }
-.toolLog details[open] summary::before {
-  transform: rotate(90deg);
+summary::-webkit-details-marker {
+  display: none;
+}
+.toolLog > summary,
+.agent-connection > summary {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: fit-content;
+}
+:is(.toolLog, .agent-connection) summary::before {
+  content: "";
+  flex: none;
+  width: 5px;
+  height: 5px;
+  border: solid currentColor;
+  border-width: 0 1.5px 1.5px 0;
+  margin: 0 3px 0 1px;
+  transform: rotate(-45deg);
+}
+:is(.toolLog, .agent-connection) details[open] > summary::before,
+:is(.toolLog, .agent-connection)[open] > summary::before {
+  transform: rotate(45deg) translate(-1px, -1px);
 }
 .toolLog summary u {
   min-width: 0;
@@ -2142,4 +2168,52 @@ aside #collapse,
 body.light .log .user {
   background: #e9f2fc;
   color: #182e4d;
+}
+
+#team:has(.focused, .soloArea) {
+  gap: 0;
+}
+#board .focused .log {
+  -webkit-mask-image: linear-gradient(black calc(100% - 12px), transparent);
+  mask-image: linear-gradient(black calc(100% - 12px), transparent);
+}
+#modelBar {
+  width: min(780px, 100%);
+  align-self: center;
+  display: flex;
+  padding: 4px 8px 0;
+  min-height: 34px;
+  align-items: center;
+}
+#modelBar:empty {
+  display: none;
+}
+#modelBar #scope {
+  width: 100%;
+  gap: 4px;
+  max-width: 100%;
+}
+#modelBar #scope > div {
+  min-width: 0;
+}
+#modelBar #scope > select {
+  max-width: min(150px, 38%);
+  font-size: 12px;
+}
+#modelBar small {
+  white-space: nowrap;
+}
+#modelBar .model-picker {
+  max-width: 100%;
+}
+#modelBar .model-popup {
+  position: fixed;
+  bottom: auto;
+  overflow: auto;
+  z-index: 50;
+}
+#modelBar summary:focus-visible,
+.toolLog summary:focus-visible {
+  outline: 2px solid var(--link, #6394cf);
+  outline-offset: 1px;
 }

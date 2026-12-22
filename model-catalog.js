@@ -1,3 +1,31 @@
+import { autoUpdate, computePosition, flip, offset, shift, size } from "@floating-ui/dom";
+
+function positionMenu(label, popup) {
+  const update = async () => {
+    const { x, y } = await computePosition(label, popup, {
+      strategy: "fixed",
+      placement: "top-start",
+      middleware: [
+        offset(6), flip(), shift({ padding: 8 }),
+        size({ padding: 8, apply({ availableHeight }) {
+          popup.style.maxHeight = Math.max(0, availableHeight) + "px";
+        } }),
+      ],
+    });
+    Object.assign(popup.style, { left: x + "px", top: y + "px" });
+  };
+  const stop = autoUpdate(label, popup, update);
+  const observer = new MutationObserver(() => {
+    if (!label.isConnected) dispose();
+  });
+  function dispose() {
+    observer.disconnect();
+    stop();
+  }
+  observer.observe(document.body, { childList: true, subtree: true });
+  return dispose;
+}
+
 const presets = {
   codex: [
     "gpt-5.5",
@@ -146,11 +174,14 @@ export function modelControl(parent, { project, engine, value, change, load }) {
       render();
     }
   }
+  let cleanup;
   picker.ontoggle = () => {
+    cleanup?.();
     if (picker.open) {
       if (dynamic) refresh(false);
       else render();
-      search.focus();
+      if (picker.closest("#modelBar")) cleanup = positionMenu(label, popup);
+      search.focus({ preventScroll: true });
     } else search.value = "";
   };
   picker.onfocusout = (event) => {

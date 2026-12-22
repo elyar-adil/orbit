@@ -13,6 +13,7 @@
   "author": "",
   "type": "module",
   "dependencies": {
+    "@floating-ui/dom": "^1.8.1",
     "@tauri-apps/api": "^2.13.0",
     "@vscode/markdown-it-katex": "^1.1.2",
     "@xterm/addon-fit": "^0.11.0",
