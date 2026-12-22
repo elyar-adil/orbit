@@ -34,10 +34,10 @@ jobs:
           for file in "${assets[@]}"; do [[ "$file" == Uwa* ]]; done
           sha256sum "${assets[@]}" > SHA256SUMS.txt
           wc -c "${assets[@]}"
-          if gh release view v2.0.8-preview.9 >/dev/null 2>&1; then
-            gh release upload v2.0.8-preview.9 *.exe *.deb
-            gh release upload v2.0.8-preview.9 SHA256SUMS.txt --clobber
+          if gh release view v2.0.9-preview.10 >/dev/null 2>&1; then
+            gh release upload v2.0.9-preview.10 *.exe *.deb
+            gh release upload v2.0.9-preview.10 SHA256SUMS.txt --clobber
             exit 0
           fi
           source=$(gh run view "$BUILD_RUN" --json headSha --jq .headSha)
-          gh release create v2.0.8-preview.9 --prerelease --target "$source" --title 'Uwa 2.0.8 · Tauri Preview' --notes '输入框下方可直接切换模型，优化工具折叠、终端背景、联系人对齐和输入区间距。支持 macOS Apple Silicon、Windows x64、Linux x64。macOS 为临时签名，未经 Apple 公证。暂不导入 Electron 版聊天记录。' "${assets[@]}" SHA256SUMS.txt
+          gh release create v2.0.9-preview.10 --prerelease --target "$source" --title 'Uwa 2.0.9 · Tauri Preview' --notes '发送按钮在回复时切换为停止，聊天标签与工具栏合并，移除顶部重复的名称和路径。支持 macOS Apple Silicon、Windows x64、Linux x64。macOS 为临时签名，未经 Apple 公证。暂不导入 Electron 版聊天记录。' "${assets[@]}" SHA256SUMS.txt

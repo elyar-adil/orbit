@@ -347,6 +347,9 @@ function show(p, t) {
   mention = false;
   for (let s of $("#panes").children) s.hidden = s !== (t?.node || $("#team"));
   $("#chatTools").replaceChildren();
+  const tabs = $("#openTabs");
+  if (t) $("#panes").before(tabs);
+  else $("#chatTools").before(tabs);
   if (!t) teamView(p);
   else records(p);
   $("#projectName").textContent = name(p);
@@ -1572,9 +1575,7 @@ function teamView(p) {
     modelBar.append(scope);
     if (selectedGroup) conversationModel(selectedGroup);
   }
-  const send = $("#dispatch");
-  send.setAttribute("aria-label", send.textContent.trim());
-  send.title = send.textContent.trim() + " (" + shortcut() + ")";
+  updateDispatch(selectedGroup);
   paint();
 }
 function newConversation(next, extra = {}) {
@@ -2593,11 +2594,7 @@ function renderGroup(g) {
     el("b", header);
   }
   const any = g.bots.some(busy);
-  if (any && (g.mode === "room" || g.bots.length > 1))
-    btn(header, "square", "全部停止", () =>
-      g.bots.forEach((b) => runs.get(b.id)?.stop()),
-    );
-  else if (!any) {
+  if (!any) {
     if (
       g.mode === "lead" &&
       !g.approval &&
@@ -2687,8 +2684,7 @@ function renderGroup(g) {
       });
     }
     const actions = row(lane, "actions");
-    if (busy(b)) btn(actions, "square", "停止", () => runs.get(b.id)?.stop());
-    else if (!g.approval) {
+    if (!busy(b) && !g.approval) {
       if (["失败", "已中断", "已停止"].includes(b.state))
         btn(actions, "rotate-cw", "重试", () => retry(g, b));
       btn(actions, "repeat-2", "换引擎", () => swap(g, b));
@@ -2725,7 +2721,7 @@ function renderGroup(g) {
       else menu.hidden = true;
       for (const button of h.querySelectorAll("button")) {
         button.setAttribute("aria-label", button.title);
-        if (button.title === "停止" || button.title === "重试") {
+        if (button.title === "重试") {
           bar.prepend(button);
           continue;
         }
@@ -2840,7 +2836,28 @@ async function dispatch() {
   if (next.mode === "lead") return plan(next);
   return execute(next);
 }
-$("#dispatch").onclick = dispatch;
+function updateDispatch(group) {
+  const send = $("#dispatch");
+  const targets = group?.bots.filter(b => busy(b) && (
+    group.mode !== "parallel" || focusBot === "all" || b.id === focusBot
+  )) || [];
+  const stopping = targets.length > 0;
+  const iconName = stopping ? "square" : "arrow-up";
+  if (send.dataset.icon !== iconName) {
+    send.dataset.icon = iconName;
+    send.firstElementChild.replaceWith(icon(iconName));
+  }
+  if (stopping) {
+    send.disabled = false;
+    send.lastChild.textContent = targets.length > 1 ? "全部停止" : "停止";
+  }
+  const label = send.textContent.trim();
+  send.setAttribute("aria-label", label);
+  send.title = stopping ? label : label + " (" + shortcut() + ")";
+  send.onclick = stopping ? () => {
+    if (live(group)) targets.forEach(b => runs.get(b.id)?.stop());
+  } : dispatch;
+}
 brief.onkeydown = (e) => {
   if (e.isComposing) return;
   if (!suggestions.hidden) {

@@ -2217,3 +2217,21 @@ body.light .log .user {
   outline: 2px solid var(--link, #6394cf);
   outline-offset: 1px;
 }
+#dispatch[data-icon="square"] svg {
+  fill: currentColor;
+  transform: scale(0.8);
+}
+main:has(#team:not([hidden])) > header :is(#title, #location) {
+  display: none;
+}
+main > header > #openTabs {
+  flex: 0 1 auto;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  scrollbar-width: none;
+  -webkit-app-region: no-drag;
+}
+main > header > #openTabs::-webkit-scrollbar {
+  display: none;
+}
