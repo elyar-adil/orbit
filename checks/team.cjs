@@ -87,16 +87,15 @@ app.on("browser-window-created", (_, w) => {
         await js(
           "document.querySelector('[data-action=init]').click();document.querySelector('#modal input').value='fresh';document.querySelector('#modal').requestSubmit()",
         );
-        await wait(
-          "document.querySelector('.projectPath')?.textContent.endsWith('/fresh') && !document.querySelector('dialog').open",
-        );
-        await js("document.querySelector('#createGroup').click()");
-        assert.equal(await js("document.querySelector('#scope input')"), null);
-        assert(await js("document.body.innerText.includes('首次提交')"));
+        await wait("document.querySelector('#projectName').title.endsWith('/fresh') && !document.querySelector('dialog').open");
+        assert.equal(await js("document.querySelectorAll('#records .contact').length"),0);
         await js("document.querySelector('#openLocal').click()");
-        await wait(
-          "document.querySelector('.projectPath')?.textContent.endsWith('/repo')",
-        );
+        await wait("document.querySelector('#projectName').title.endsWith('/repo')");
+        const createBot=async engine=>{
+          await js(`document.querySelector('#createBot').click();document.querySelector('#fields select').value='${engine}';document.querySelector('#modal').requestSubmit()`);
+          await wait("!document.querySelector('dialog').open");
+        };
+        await createBot("opencode");
         await wait("!!document.querySelector('#soloEngine')");
         assert(
           await js(`
@@ -154,7 +153,7 @@ app.on("browser-window-created", (_, w) => {
         fs.unlinkSync(path.join(repo, "result.txt"));
         assert.equal(
           await js(
-            "document.querySelectorAll('#records [data-agent=opencode]').length",
+            "document.querySelectorAll('#records .contact').length",
           ),
           1,
         );
@@ -178,8 +177,9 @@ app.on("browser-window-created", (_, w) => {
             (await c.capturePage()).toPNG(),
           );
         await js(
-          "document.querySelector('#brief').value='OpenCode draft'; document.querySelector('[data-agent=codex]').click()",
+          "document.querySelector('#brief').value='OpenCode draft'",
         );
+        await createBot("codex");
         assert.equal(await js("document.querySelector('#brief').value"), "");
         await js(
           "document.querySelector('#brief').value='Codex draft';document.querySelector('#records .thread').click()",
@@ -189,11 +189,12 @@ app.on("browser-window-created", (_, w) => {
           "OpenCode draft",
         );
         assert(await js("!!document.querySelector('.markdown h2')"));
-        await js("document.querySelector('#createGroup').click()");
-        assert.equal(await js('document.querySelectorAll(".role").length'), 0);
-        await js(
-          'Array.from(document.querySelectorAll("#board button")).find(b=>b.textContent.includes("使用三人模板")).click()',
-        );
+        await createBot("codex");
+        await createBot("codex");
+        await js(`document.querySelector('#createGroup').click();
+          const [members,workflow]=document.querySelectorAll('#fields select');
+          for(let i=0;i<3;i++){members.selectedIndex=2;members.dispatchEvent(new Event('change'))}
+          workflow.value='lead';document.querySelector('#modal').requestSubmit()`);
         await wait('document.querySelectorAll(".role").length===3');
         await js(
           "document.querySelector('#brief').value='工作流集成测试';document.querySelector('#dispatch').click()",

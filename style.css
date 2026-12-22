@@ -327,7 +327,7 @@ input {
 h3 {
   margin-top: 0;
 }
-p,
+#modal p,
 #toast {
   color: var(--danger, #ffc7bc);
   font-size: 13px;
@@ -1713,4 +1713,74 @@ body.starting #openTabs {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.portraits {
+  display: grid;
+  grid-template-columns: repeat(9, 1fr);
+  gap: 3px;
+  margin-bottom: 16px;
+}
+.portraits button {
+  padding: 2px;
+  border-radius: 10px;
+  justify-content: center;
+}
+.portraits button[aria-pressed="true"] {
+  box-shadow: 0 0 0 2px var(--violet);
+}
+.portraits .avatar {
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+}
+#fields select {
+  width: 100%;
+  background-color: var(--highlight);
+  margin: 6px 0;
+}
+#board .roomMembers {
+  overflow: auto;
+  flex: none;
+  gap: 4px;
+}
+#board .roomMembers button {
+  flex: none;
+}
+#board .roomMembers .avatar,
+#roomLog .avatar,
+#suggestions .avatar {
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+}
+#roomLog .author {
+  gap: 7px;
+  margin: 12px 0 6px;
+}
+#roomLog .author small {
+  color: var(--muted);
+}
+#roomLog {
+  flex: 1;
+  min-height: 0;
+}
+#board .roomMembers button u {
+  display: block;
+}
+#board .roomMembers button {
+  padding: 4px 8px;
+  gap: 5px;
+}
+#board .lane:has(#roomLog) {
+  min-height: 0;
+}
+#fields .chosenBots {
+  display: flex;
+  flex-wrap: wrap;
+  max-height: 158px;
+  overflow: auto;
+}
+.chosenBots .avatar {
+  height: 24px;
+  width: 24px;
 }

@@ -228,3 +228,12 @@ test("Model menus keep defaults, isolate engines and preserve previous IDs", asy
     assert.deepEqual(modelOptions(engine, example, ["host/model"], example.toUpperCase()).filter(id => id === example), [example]);
   }
 });
+
+test("Room messages route to exact, distinct members and default to the first", async () => {
+  const { roomRecipients } = await import("./room.js");
+  const bots = ["Milo", "Lu", "Luna", "Lu Chen"].map(name => ({name}));
+  const names = text => roomRecipients(bots, text).map(b => b.name);
+  assert.deepEqual(names("hi"), ["Milo"]);
+  assert.deepEqual(names("@Luna，看看 @Lu Chen @Luna"), ["Luna", "Lu Chen"]);
+  assert.deepEqual(names("abc@Lu @Lu/file.js @Luna.md"), ["Milo"]);
+});
