@@ -2113,8 +2113,7 @@ summary::-webkit-details-marker {
   color: var(--link, #95baff);
   text-underline-offset: 3px;
 }
-.log .markdown pre,
-.richView {
+.log .markdown pre {
   border: 1px solid var(--line);
   border-radius: 13px;
   margin: 16px 0;
@@ -2152,8 +2151,56 @@ summary::-webkit-details-marker {
   padding: 6px;
   color: var(--muted);
 }
+
+/* 交互视图：没有外框，生成内容直接融入对话。操作按钮悬停时才淡入。 */
 .richView {
-  background: var(--base, #161718);
+  position: relative;
+  margin: 10px 0;
+}
+.richView .richBar {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  z-index: 2;
+  gap: 0;
+  padding: 2px;
+  border: 0;
+  border-radius: 8px;
+  background: var(--panel, #1c1e21);
+  box-shadow: 0 2px 10px #0002;
+  font: 12px system-ui;
+  opacity: 0;
+  transition: opacity 0.15s ease;
+}
+.richView:hover .richBar,
+.richView:focus-within .richBar,
+.richView.enlarged .richBar,
+.richView.failed .richBar {
+  opacity: 1;
+}
+.richView .richBar small {
+  display: none;
+}
+.richView.failed .richBar small {
+  display: block;
+  padding-left: 4px;
+  color: var(--muted);
+}
+.richView .richBar button {
+  width: 26px;
+  height: 26px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border-radius: 6px;
+}
+.richView .richBar button:hover {
+  background: var(--line);
+  color: var(--ink, #d9d9e2);
+}
+.richView .richBar button svg {
+  width: 14px;
+  height: 14px;
 }
 .richView iframe {
   border: 0;
@@ -2169,14 +2216,12 @@ summary::-webkit-details-marker {
   z-index: 100;
   box-shadow: 0 0 0 100vmax #0006;
   overflow: auto;
-}
-.richView.enlarged .richBar {
-  position: sticky;
-  top: 0;
-  background: inherit;
+  background: var(--base, #161718);
+  border-radius: 12px;
+  padding: 12px;
 }
 .richView.enlarged iframe {
-  height: calc(100% - 44px) !important;
+  height: 100% !important;
 }
 .hljs-keyword,
 .hljs-tag,
