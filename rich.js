@@ -90,6 +90,7 @@ window.addEventListener("message", (e) => {
   );
   if (!f) return;
   if (e.data.type === "uwa-failure") {
+    f.parentElement.classList.add("failed");
     f.parentElement.querySelector("small").textContent =
       "交互脚本出错，已显示源码";
     f.hidden = true;
