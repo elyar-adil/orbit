@@ -556,6 +556,24 @@ let prompt=""; process.stdin.setEncoding("utf8").on("data",s=>prompt+=s).on("end
       ]).reply,
     );
     assert.equal(stopped.state, "cancelled");
+    // The inbox consumes the same durable owner/CLI records, not provider text.
+    const { executionTree } = await import("../task-tree.js");
+    const receipts = call(["delegate", "list"]);
+    const taskRows = call(["task", "list"]);
+    const names = new Map([[a.id, a.name], [b.id, b.name]]);
+    const tree=executionTree(taskRows, receipts, names);
+    for (const recorded of [delivery, failed, stopped]) {
+      const root=tree.find(r=>r.id===recorded.parentTaskId);
+      assert(root);
+      assert.equal(root.task.botId,a.id);
+      const child=root.children.find(c=>c.receipt.id===recorded.id);
+      assert.equal(child.receipt.recipientId,b.id);
+      assert.equal(child.receipt.state,recorded.state);
+      assert.equal(child.task.id,recorded.childTaskId);
+      assert(!tree.some(r=>r.id===child.task.id));
+      assert(executionTree(taskRows,receipts,names,recorded.id).some(r=>r.id===root.id));
+    }
+    assert.equal(executionTree(taskRows, receipts, names, "SLOW_WORKER")[0].id, stopped.parentTaskId);
     assert.equal(call(["task", "get", stopped.childTaskId]).state, "cancelled");
     assert.ok(
       call(["delegate", "events", stopped.id]).some(

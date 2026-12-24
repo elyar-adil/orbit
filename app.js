@@ -26,6 +26,8 @@ import { openPeerRoutesUI } from "./peer-routes-ui.js";
 import "./peer-routes-ui.css";
 import {openMaintenanceUI} from "./maintenance-ui.js";
 import "./maintenance-ui.css";
+import { executionTree, renderExecutionTree } from "./task-tree.js";
+import "./task-tree.css";
 import "./art.js";
 import { createIcons, icons } from "lucide";
 import { Terminal } from "@xterm/xterm";
@@ -4344,14 +4346,43 @@ $("#inbox").onclick = () => {
   btn(head, "x", "", () => d.close());
   const search = el("input", d);
   search.placeholder = "搜索项目、主机、任务或 Bot";
+  const treeBox = el("div", d);
+  treeBox.className = "execution-tree";
   const box = el("div", d);
   const serviceBox = el("div", d);
+  const expandedExecutions = new Set();
+  let treeSignature, requestGeneration = 0;
   async function drawService() {
+    const generation = ++requestGeneration;
     try {
-      const [tasks, messages] = await Promise.all([
-        serviceRequest("task.list"), serviceRequest("message.list")
+      const [tasks, messages, delegations] = await Promise.all([
+        serviceRequest("task.list"), serviceRequest("message.list"), serviceRequest("delegate.list")
       ]);
-      if (!d.open) return;
+      if (!d.open || generation !== requestGeneration) return;
+      const names = new Map(profiles().map(p => [p.id, p.name]));
+      const roots = executionTree(tasks, delegations, names, search.value);
+      const signature = JSON.stringify([roots.map(({ id, task, children }) => [id,
+        task?.state, task?.exitCode, task?.error, children.map(({ receipt, task: child }) => [
+          receipt.id, receipt.updated, receipt.state, receipt.childTaskId, child?.state, child?.root])]), [...names]]);
+      if (signature !== treeSignature) {
+        treeSignature = signature;
+        renderExecutionTree(treeBox, roots, names, expandedExecutions, {
+          stop: async task => {
+            try {
+              if (!await confirmOwner("停止此任务？")) return;
+              await serviceRequest("task.stop", {id: task.id}); await drawService();
+            }
+            catch (error) { notice(error); }
+          },
+          cancel: async receipt => {
+            try {
+              if (!await confirmOwner("取消此委派任务？")) return;
+              await serviceRequest("delegate.cancel", {id: receipt.id}); await drawService();
+            }
+            catch (error) { notice(error); }
+          }
+        });
+      }
       serviceBox.replaceChildren();
       const people = profiles();
       const botName = id => people.find(p => p.id === id)?.name || id;
@@ -4383,20 +4414,13 @@ $("#inbox").onclick = () => {
         if (m.root) small(line, m.root);
         if (!m.root && m.state === "pending") small(line, "此旧消息缺少工作区来源，请让发送 Bot 在当前会话重新发送并使用新的消息 ID。");
       }
-      const filtered = tasks.filter(t => [t.id,t.botId,t.agent,t.root,t.target,t.state,t.origin,t.sessionId].join(" ").toLowerCase().includes(search.value.toLowerCase()));
-      el("label", serviceBox, "Service API · " + filtered.length + " 次执行");
-      for (const t of filtered.slice(0, 100)) {
-        const line = row(serviceBox);
-        const bot = profiles().find(b => b.id === t.botId);
-        small(line, (bot?.name || t.agent) + " · " + t.origin + " · " + t.state + " · " + t.root + " · " + t.id);
-        if (t.state === "running" || t.state === "cancelling")
-          btn(line, "square", "停止", async () => {
-            try { await serviceRequest("task.stop", {id: t.id}); await drawService(); }
-            catch (error) { notice(error); }
-          });
-      }
       paint();
-    } catch (error) { serviceBox.textContent = "Service API: " + error.message; }
+    } catch (error) {
+      if (!d.open || generation !== requestGeneration) return;
+      treeSignature = undefined;
+      treeBox.textContent = "执行记录暂时不可用，请稍后重试。";
+      serviceBox.textContent = "Service API: " + error.message;
+    }
   }
   function draw() {
     box.replaceChildren();

@@ -1,0 +1,19 @@
+.execution-tree { min-width: 0; margin: 16px 0; }
+.execution-tree .execution-disclosure { border: 0; border-bottom: 1px solid var(--line, #d9dee6); padding: 5px 0; }
+.execution-tree .execution-summary { display: flex; align-items: center; gap: 8px; padding: 5px 2px; min-width: 0; cursor: pointer; font-size: 13px; list-style: none; }
+.execution-tree .execution-summary::-webkit-details-marker { display: none; }
+.execution-tree .execution-summary::before { content: '›'; width: 10px; flex: 0 0 10px; color: var(--muted, #7b8592); text-align: center; }
+.execution-tree .execution-disclosure[open] > .execution-summary::before { transform: rotate(90deg); }
+.execution-tree .execution-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
+.execution-tree .execution-children .execution-title { flex: 0 1 auto; max-width: 32%; }
+.execution-tree .execution-preview { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted, #7b8592); font-size: 12px; }
+.execution-tree .execution-count, .execution-tree .execution-state { color: var(--muted, #7b8592); font-size: 12px; flex-shrink: 0; }
+.execution-tree .execution-state[data-state="running"], .execution-tree .execution-state[data-state="completed"] { color: var(--success, #268464); }
+.execution-tree .execution-state[data-state="failed"], .execution-tree .execution-state[data-state="unknown"] { color: var(--warning, #b46b28); }
+.execution-tree .execution-info { padding: 4px 0 8px 18px; display: grid; gap: 5px; min-width: 0; }
+.execution-tree .execution-field { display: grid; grid-template-columns: minmax(70px, 96px) minmax(0, 1fr); gap: 8px; font-size: 12px; }
+.execution-tree .execution-field > span:first-child { color: var(--muted, #7b8592); }
+.execution-tree .execution-field > span:last-child { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 12em; overflow-y: auto; }
+.execution-tree .execution-children { margin-left: 18px; }
+.execution-tree .execution-disclosure:last-child { border-bottom: 0; }
+.inbox .execution-tree .execution-action { width: fit-content; font-size: 12px; color: var(--danger, #ac3131); }
