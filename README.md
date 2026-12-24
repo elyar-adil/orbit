@@ -395,3 +395,7 @@ When the repository's Actions integration receives HTTP 403 for release creation
 ### 明确配对的单向跨节点 Peer（CLI 预览）
 
 跨节点消息必须显式由源、目标所有者各自批准同一签名路由，绑定双方实际 Bot、节点、规范 Git root/HEAD/branch 与收件 Bot 唯一主会话。源所有者必须明确启用目标所有者批准的独立加密公钥；签名信封经 X25519/HKDF/AES-GCM 封装，SSH 仅发送密文和随机标识，回执由独立派生密钥认证。它不继承 SSH 代理的委派权限。源 Bot 用实际任务凭据调用 uwa peer routes、uwa peer send ROUTE_ID --body TEXT --key KEY、uwa peer get ID / uwa peer wait ID，源 daemon 对同一签名消息及 ID 持久对账；目标自身 daemon 接收并在已启用的唯一主会话执行。未经配对、错误节点、旧 Git/已撤销的目标路由不执行。无隐式反向路由或源端取消承诺；详见 [Peer 配对及命令](checks/PEER-ROUTES.md)。
+
+### 远程常驻 Uwa Server（第一阶段）
+
+现有 SSH bootstrap 已由显式 SSH 所有者权限安装远端 runtime 并启动私有 loopback daemon，远端 Bot/主会话/独立任务及队列不依赖桌面进程。新增显式验证 Server Ed25519 指纹后的长连接：同一 SSH stream 签名挑战绑定双方临时 X25519 公钥/nonce、节点与实际 runtime/能力；应用帧双向 AEAD/序号认证，不在验证前发送正文。已配置的节点/别名 pin 失败不降级，读取可重新连接，未知变更必须以原 durable key 对账。新连接使用受限主会话/任务队列 RPC，不新增任意 shell。CLI：uwa server key / trust / pins / status / call / batch，详见 [远程 Server 设计与验收](checks/REMOTE-SERVER.md)。当前未 pin 的旧项目保留兼容路径，必需 Server 默认化、显式指纹 UI、更新回滚仍需后续验收。

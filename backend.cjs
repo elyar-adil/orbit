@@ -79,7 +79,37 @@ function request(q) {
     if(verb==="task-create")args.push("--key="+q.requestKey);
     if(verb==="enqueue")args.push("--body="+q.body,"--key="+q.requestKey);
     if(["withdraw","stop"].includes(verb))args.push("--queue-id="+q.queueId);
-    return require("./remote-daemon.cjs").remoteRpc(q.target,q.port,args,binding.nodeId).then(response=>{
+    async function transport(){
+      let pin;
+      try{
+        const server=require("./service.cjs");
+        // A standalone legacy client with no local service yet must not
+        // create state merely to check for a pin.
+        const fs=require("node:fs"),dir=server.serviceDir(),file=require("node:path").join(dir,"state.sqlite");
+        let empty=false;
+        try{fs.lstatSync(file);}
+        catch(error){
+          if(error.code!=="ENOENT")throw error;
+          try{fs.lstatSync(dir);throw Error("Remote server trust store missing; explicitly verify the intended server");}
+          catch(dirError){if(dirError.code!=="ENOENT")throw dirError;empty=true;}
+        }
+        pin=empty?null:server.service("server.lookup",{target:q.target,port:q.port,nodeId:binding.nodeId});
+      }
+      catch(error){error.known=true;throw error;}
+      // Existing projects without an explicit server pin retain the legacy
+      // path. A configured pin must never fall back on proof/transport failure.
+      if(!pin)return require("./remote-daemon.cjs").remoteRpc(q.target,q.port,args,binding.nodeId);
+      const methods={catalog:"primary.desktopCatalog",view:"primary.desktopView","task-create":"primary.desktopTaskCreate",
+        enqueue:"primary.queueEnqueue",withdraw:"primary.queueWithdraw",stop:"primary.queueStop",resume:"primary.queueResume"};
+      const data={binding:{nodeId:binding.nodeId,root:binding.root,repoRoot:binding.repoRoot,base:binding.base,branch:binding.branch}};
+      if(verb!=="catalog"){data.id=q.primaryId;data.botId=q.botId;}
+      if(verb==="enqueue"||verb==="task-create")data.key=q.requestKey;
+      if(verb==="enqueue")data.body=q.body;
+      if(verb==="withdraw"||verb==="stop")data.queueId=q.queueId;
+      const result=await require("./remote-channel.cjs").request(pin,methods[verb],data);
+      return {nodeId:binding.nodeId,result};
+    }
+    return transport().then(response=>{
       const view=response.result;
       if(response.nodeId!==binding.nodeId)throw Error("Remote primary node identity mismatch");
       if(["catalog","view"].includes(verb)){

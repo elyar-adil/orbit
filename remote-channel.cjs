@@ -1,0 +1,229 @@
+// Persistent, owner-authorized SSH stdio channel into the installed Uwa
+// server runtime. No public listener; resident daemon keeps running when
+// this short-lived transport closes. No application payload before proof.
+const fs=require("node:fs"),path=require("node:path");
+const {spawn}=require("node:child_process"),{randomBytes,randomUUID,generateKeyPairSync}=require("node:crypto");
+const identity=require("./server-identity.cjs");
+const {service}=require("./service.cjs");
+const MAX_LINE=1024*1024,MAX_PENDING=32,MAX_CHANNELS=8,IDLE_MS=60000;
+const HANDSHAKE_MS=20000,REQUEST_MS=15000;
+const pool=new Map(),stats={opens:0,proofs:0,requests:0};
+const known=(message,transport=false)=>Object.assign(Error(message),{known:true,transport});
+const uncertain=message=>Object.assign(Error(message),{uncertain:true,transport:true});
+function lines(stream,receive,fail){
+  let buffer="",closed=false;
+  stream.setEncoding("utf8");
+  stream.on("data",chunk=>{
+    if(closed)return;
+    buffer+=chunk;
+    let i;
+    try{
+      while((i=buffer.indexOf("\n"))>=0){
+        const line=buffer.slice(0,i);buffer=buffer.slice(i+1);
+        if(Buffer.byteLength(line)>MAX_LINE)throw Error("Server channel frame too large");
+        receive(JSON.parse(line));
+        if(closed)return;
+      }
+      if(Buffer.byteLength(buffer)>MAX_LINE)throw Error("Server channel frame too large");
+    }catch(error){closed=true;fail(error);}
+  });
+  stream.on("end",()=>{if(!closed&&buffer.length){closed=true;fail(Error("Truncated server channel frame"));}});
+  stream.on("error",error=>{if(!closed){closed=true;fail(error);}});
+  return ()=>{closed=true;buffer="";};
+}
+function statusCompatible(runtime,status){
+  if(!status||status.runtime!==runtime)throw Error("Installed server and resident daemon runtime versions do not match; reconcile before restart");
+  return status;
+}
+async function liveStatus(runtime){
+  return statusCompatible(runtime,await require("./daemon-client.cjs").request("status"));
+}
+const object=x=>x&&typeof x==="object"&&!Array.isArray(x);
+function select(data,fields){
+  if(!object(data)||Object.keys(data).some(k=>!fields.includes(k)))throw Error("Invalid typed server request fields");
+  return data;
+}
+function scoped(data,expected,fields){
+  select(data,["binding",...fields]);
+  if(!object(data.binding)||Object.keys(data.binding).some(k=>!["nodeId","root","repoRoot","base","branch"].includes(k))||
+      data.binding.nodeId!==expected)throw Error("Server request requires exact pinned workspace binding");
+  return data;
+}
+const PRIMARY_FIELDS={
+  "primary.desktopCatalog":[],
+  "primary.desktopView":["id","botId"],
+  "primary.desktopTaskCreate":["id","botId","key"],
+  "primary.queueEnqueue":["id","botId","key","body"],
+  "primary.queueWithdraw":["id","botId","queueId"],
+  "primary.queueStop":["id","botId","queueId"],
+  "primary.queueResume":["id","botId"],
+};
+async function dispatch(method,data,node,runtime){
+  if(!identity.CAPABILITIES.includes(method))throw Error("Server operation not allowed");
+  service("bot.whoami",{},{expectedNode:node});
+  if(require("./remote-daemon.cjs").runtimeFingerprint()!==runtime)
+    throw Error("Installed server runtime changed during the verified channel; reconnect");
+  const live=await liveStatus(runtime);
+  if(method==="server.status"){select(data,[]);return {nodeId:node,runtime,active:live.active,daemon:"running"};}
+  if(method==="node.info"||method==="workspace.inspect"){
+    select(data,method==="node.info"?[]:["root"]);
+    const value=method==="node.info"?require("./nodes.cjs").nodeInfo():require("./nodes.cjs").workspaceInfo(data.root);
+    if(value.nodeId!==node)throw Error("Remote server node identity changed");
+    return value;
+  }
+  const fields=PRIMARY_FIELDS[method],q=scoped(data,node,fields);
+  if(fields.some(k=>typeof q[k]!=="string"||!q[k]))throw Error("Missing typed server request field");
+  // The authoritative service repeats node/root/repository/branch/HEAD,
+  // Bot and primary/task identity checks and durable key admission.
+  return service(method,q,{expectedNode:node});
+}
+async function serve(clientNonce,clientPublicKey){
+  const expected=process.env.UWA_EXPECTED_NODE,runtime=require("./remote-daemon.cjs").runtimeFingerprint();
+  if(!expected||process.env.UWA_EXPECTED_RUNTIME!==runtime||!/^[a-f0-9]{64}$/.test(clientNonce||""))
+    throw Error("Invalid remote server bootstrap challenge");
+  const owner=service("bot.whoami",{},{expectedNode:expected});
+  await liveStatus(runtime);
+  identity.x25519Public(clientPublicKey);
+  const ephemeral=generateKeyPairSync("x25519"),serverPublicKey=ephemeral.publicKey.export({format:"pem",type:"spki"});
+  const proof=service("server.handshake",{nodeId:owner.nodeId,runtime,clientNonce,clientPublicKey,serverPublicKey},{expectedNode:expected});
+  const crypto=identity.channelCrypto(ephemeral.privateKey,clientPublicKey,proof.hello,"server");
+  process.stdout.write(JSON.stringify(proof)+"\n");
+  let closing=false,stopLines=()=>{},active=0;
+  const seen=new Set();
+  process.stdout.on("error",()=>{closing=true;stopLines();});
+  const send=value=>{
+    if(closing)return;
+    if(Buffer.byteLength(JSON.stringify(value))>identity.MAX_CLEAR)
+      value={id:value.id,error:"Server response exceeds bounded frame",uncertain:true};
+    try{process.stdout.write(JSON.stringify(crypto.encode(value))+"\n");}catch{close();}
+  };
+  const close=()=>{closing=true;stopLines();process.stdin.destroy();process.exitCode=1;};
+  stopLines=lines(process.stdin,frame=>{
+    if(closing)return;
+    let r;
+    try{r=crypto.decode(frame);}catch{close();return;}
+    if(!object(r)||Object.keys(r).some(k=>!["id","method","data"].includes(k))||
+       typeof r.id!=="string"||!/^[a-f0-9-]{36}$/.test(r.id)||typeof r.method!=="string"||!object(r.data)){
+      close();return;
+    }
+    if(seen.has(r.id)||seen.size>=4096||active>=MAX_PENDING){
+      send({id:r.id,error:"Server channel request budget/duplicate ID; reconnect"});return;
+    }
+    seen.add(r.id);active++;
+    // Each request completes independently, including a bounded local
+    // daemon status check. Owner service transactions remain serialized.
+    void dispatch(r.method,r.data,owner.nodeId,runtime).then(value=>send({id:r.id,value}))
+      .catch(error=>send({id:r.id,error:String(error.message||error).slice(0,1000)}))
+      .finally(()=>{active--;});
+  },close);
+  process.stdin.on("end",()=>{closing=true;stopLines();});
+}
+
+function open(pin,key){
+  if(pool.size>=MAX_CHANNELS)throw known("Too many active remote server channels");
+  const remote=require("./remote-daemon.cjs"),runtime=remote.runtimeFingerprint(),clientNonce=randomBytes(32).toString("hex");
+  const ephemeral=generateKeyPairSync("x25519"),clientPublicKey=ephemeral.publicKey.export({format:"pem",type:"spki"});
+  const script=fs.readFileSync(path.join(__dirname,"remote-bootstrap.py"),"utf8");
+  const [bin,args]=require("./backend.cjs").command({target:pin.target,port:pin.port||null,root:"."},true,
+    ["python3","-c",script,"--channel"],true);
+  args[args.indexOf("-tt")]="-T";
+  const child=spawn(bin,args,{stdio:["pipe","pipe","pipe"],windowsHide:true});
+  stats.opens++;
+  const pending=new Map();
+  let ready=false,closed=false,hello=null,crypto,idleTimer,handshake,stopLines=()=>{},resolveReady,rejectReady;
+  const readyPromise=new Promise((resolve,reject)=>{resolveReady=resolve;rejectReady=reject;});
+  // Avoid a process-level unhandled rejection if spawn fails before first await.
+  readyPromise.catch(()=>{});
+  function fail(error){
+    if(closed)return;
+    closed=true;clearTimeout(handshake);clearTimeout(idleTimer);stopLines();
+    if(pool.get(key)===channel)pool.delete(key);
+    if(!ready)rejectReady(error.known?error:known(error.message||"Server proof failed",!!error.transport));
+    for(const [id,entry] of pending){clearTimeout(entry.timer);entry.reject(uncertain("Remote server request unconfirmed; reconcile the same durable ID/key"));}
+    pending.clear();child.stdin.destroy();child.kill();
+  }
+  function idle(){
+    clearTimeout(idleTimer);
+    if(!pending.size){idleTimer=setTimeout(()=>fail(known("Idle server channel closed",true)),IDLE_MS);idleTimer.unref();}
+  }
+  const channel={
+    get closed(){return closed;},get proof(){return hello;},get active(){return pending.size;},
+    close(){fail(known("Remote server channel closed",true));},
+    async request(method,data){
+      await readyPromise;
+      if(closed)throw known("Verified server channel closed before request",true);
+      if(pending.size>=MAX_PENDING)throw known("Too many pending remote server calls");
+      const id=randomUUID(),clear={id,method,data};
+      if(Buffer.byteLength(JSON.stringify(clear))>identity.MAX_CLEAR)throw known("Remote server request too large");
+      let frame;
+      try{frame=JSON.stringify(crypto.encode(clear));}catch(error){fail(known(error.message,true));throw known(error.message,true);}
+      clearTimeout(idleTimer);stats.requests++;
+      return new Promise((resolve,reject)=>{
+        const timer=setTimeout(()=>fail(uncertain("Remote server request timed out; reconcile")),REQUEST_MS);
+        pending.set(id,{resolve,reject,timer});
+        child.stdin.write(frame+"\n",err=>{if(err)fail(uncertain("Remote server connection lost after submission"));});
+      });
+    }
+  };
+  // Drain remote diagnostics without logging application payloads or secrets.
+  child.stderr.resume();
+  child.on("error",()=>fail(known("SSH server channel unavailable",true)));
+  child.on("exit",()=>fail(known("SSH server channel disconnected",true)));
+  child.stdin.on("error",()=>fail(known("SSH server channel disconnected",true)));
+  stopLines=lines(child.stdout,msg=>{
+    if(!ready){
+      if(msg.error){fail(known("Remote server handshake refused: "+String(msg.error).slice(0,600)));return;}
+      try{
+        hello=identity.verifyHello(msg,pin,runtime,clientNonce,clientPublicKey);
+        crypto=identity.channelCrypto(ephemeral.privateKey,hello.serverPublicKey,hello,"client");
+      }catch(error){fail(known(error.message));return;}
+      ready=true;stats.proofs++;clearTimeout(handshake);resolveReady(hello);idle();return;
+    }
+    try{msg=crypto.decode(msg);}catch(error){fail(uncertain(error.message));return;}
+    const entry=pending.get(msg?.id);
+    if(!entry){fail(uncertain("Unknown remote server response ID"));return;}
+    pending.delete(msg.id);clearTimeout(entry.timer);
+    if(msg.error)entry.reject(msg.uncertain?uncertain(String(msg.error)):known(String(msg.error).slice(0,1000)));
+    else if(Object.hasOwn(msg,"value"))entry.resolve(msg.value);
+    else entry.reject(uncertain("Invalid remote server response"));
+    idle();
+  },()=>fail(ready?uncertain("Invalid server channel response"):known("Invalid remote server handshake")));
+  handshake=setTimeout(()=>fail(known("Server handshake timed out before any application request",true)),HANDSHAKE_MS);
+  const greeting={method:"channel",manifest:remote.runtimeManifest(),expectedNode:pin.nodeId,clientNonce,clientPublicKey};
+  child.stdin.write(JSON.stringify(greeting)+"\n",err=>{if(err)fail(known("Server handshake unavailable",true));});
+  pool.set(key,channel);
+  return channel;
+}
+function channelFor(pin){
+  const key=JSON.stringify([pin.target,pin.port||"",pin.nodeId,pin.fingerprint]);
+  const current=pool.get(key);
+  if(current&&!current.closed)return current;
+  // An idle channel may be closed to keep a bounded per-process collection.
+  if(pool.size>=MAX_CHANNELS){
+    const idle=[...pool.values()].find(c=>c.active===0);if(idle)idle.close();
+  }
+  return open(pin,key);
+}
+async function request(pin,method,data={}){
+  if(!pin||!identity.CAPABILITIES.includes(method))throw known("Verified server pin and typed operation required");
+  let ch=channelFor(pin);
+  try{return await ch.request(method,data);}
+  catch(error){
+    // Idempotent reads may reconnect once to the same pinned server.
+    // Mutations never replay automatically, even with a durable key.
+    if(identity.READS.includes(method)&&error.transport){
+      ch.close();ch=channelFor(pin);return ch.request(method,data);
+    }
+    throw error;
+  }
+}
+function closeAll(){for(const ch of [...pool.values()])ch.close();}
+process.on("exit",closeAll);
+if(require.main===module){
+  if(process.argv[2]!=="--serve")process.exit(2);
+  serve(process.argv[3],process.argv[4]).catch(error=>{
+    process.stdout.write(JSON.stringify({error:String(error.message||error).slice(0,1000)})+"\n");
+    process.exitCode=1;
+  });
+}
+module.exports={request,closeAll,stats};

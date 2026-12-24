@@ -12,7 +12,7 @@ import tempfile
 
 FILES = {
     "backend.cjs", "bots.cjs", "cli.cjs", "daemon.cjs",
-    "daemon-client.cjs", "delegations.cjs", "local.cjs", "service.cjs", "memory.cjs", "peers.cjs",
+    "daemon-client.cjs", "delegations.cjs", "local.cjs", "service.cjs", "memory.cjs", "peers.cjs", "server-identity.cjs", "remote-channel.cjs",
     "worker.py", "remote-daemon.cjs", "remote-bootstrap.py", "nodes.cjs",
 }
 
@@ -50,9 +50,15 @@ def check(runtime, manifest):
 def process():
     if sys.platform != "linux":
         raise ValueError("SSH daemon currently requires Linux")
-    q = json.loads(sys.stdin.buffer.read(2 * 1024 * 1024))
+    channel = len(sys.argv) == 2 and sys.argv[1] == "--channel"
+    raw = sys.stdin.buffer.readline(2 * 1024 * 1024) if channel else sys.stdin.buffer.read(2 * 1024 * 1024)
+    if channel and not raw.endswith(b"\n"):
+        raise ValueError("Invalid remote server greeting")
+    q = json.loads(raw)
     method = q["method"]
-    if method not in ("probe", "start", "status", "stop", "rpc"):
+    if channel != (method == "channel"):
+        raise ValueError("Invalid transport operation")
+    if method not in ("probe", "start", "status", "stop", "rpc", "channel"):
         raise ValueError("Unsupported remote daemon operation")
     manifest = q["manifest"]
     if set(manifest) != FILES or any(not isinstance(v, str) or not re.fullmatch("[a-f0-9]{64}", v) for v in manifest.values()):
@@ -104,6 +110,18 @@ def process():
     fingerprint = digest(json.dumps(sorted(manifest.items()), separators=(",", ":")).encode())
     env["UWA_EXPECTED_RUNTIME"] = fingerprint
 
+    if channel:
+        expected = q.get("expectedNode")
+        nonce = q.get("clientNonce")
+        client_key = q.get("clientPublicKey")
+        if not isinstance(expected, str) or not re.fullmatch(r"[\w-]{1,100}", expected) or not isinstance(nonce, str) or not re.fullmatch(r"[a-f0-9]{64}", nonce) or not isinstance(client_key, str) or not 1 <= len(client_key) <= 256 or "\0" in client_key:
+            raise ValueError("Pinned remote server node and challenge required")
+        env["UWA_EXPECTED_NODE"] = expected
+        # The client sends only this public greeting before it validates the
+        # signed proof. Replace this process with the installed channel
+        # server on the same stdin/stdout SSH stream. No public socket.
+        os.execve(node, [node, str(runtime / "remote-channel.cjs"), "--serve", nonce, client_key], env)
+
     def call(verb):
         result = subprocess.run([node, str(runtime / "cli.cjs"), "service", verb], env=env, capture_output=True, text=True, timeout=20)
         response = json.loads(result.stdout)
@@ -118,7 +136,7 @@ def process():
                    ("worker", "start"), ("worker", "get"), ("worker", "cancel"), ("worker", "inspect"),
                    ("node", "info"), ("workspace", "inspect"), ("workspace", "read"), ("workspace", "status"),
                    ("memory", "list"), ("memory", "search"), ("memory", "put"), ("memory", "get"), ("memory", "delete"),
-                   ("peer", "authorize"), ("peer", "revoke"), ("peer", "deliver"), ("peer", "receipt")}
+                   ("peer", "authorize"), ("peer", "revoke"), ("peer", "deliver"), ("peer", "receipt"), ("server", "key")}
         if not isinstance(argv, list) or not all(isinstance(x, str) for x in argv) or tuple(argv[:2]) not in allowed:
             raise ValueError("Unsupported remote owner command")
         if any(x == "--ssh" or x.startswith("--ssh=") or x == "--port" or x.startswith("--port=") or x == "--_stdin" for x in argv[2:]):
@@ -137,7 +155,7 @@ def process():
         identity = owner(["bot", "whoami"])
         if q.get("expectedNode") and identity["nodeId"] != q["expectedNode"]:
             raise ValueError("Pinned SSH node identity mismatch; refusing remote operation")
-        if (argv[0] == "memory" or argv[0] == "peer" or argv[:2] == ["bot","update"]) and not q.get("expectedNode"):
+        if (argv[0] == "memory" or argv[0] == "peer" or argv[0] == "server" or argv[:2] == ["bot","update"]) and not q.get("expectedNode"):
             raise ValueError("Remote memory/profile operations require pinned node identity")
         if argv[:2] in (["session","catalog"],["session","task-create"],["session","view"],["session","enqueue"],["session","withdraw"],["session","stop"],["session","resume"]):
             if not q.get("expectedNode") or not any(x.startswith("--binding-json=") for x in argv[2:]):

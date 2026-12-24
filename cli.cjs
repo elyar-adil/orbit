@@ -9,7 +9,7 @@ const botContext = Object.hasOwn(process.env, "UWA_BOT_TOKEN")
 const expectedNode=process.env.UWA_EXPECTED_NODE;
 const request = (method, data) => service(method, data, {...botContext,...(expectedNode?{expectedNode}:{})});
 const usage =
-  "uwa bot create --name NAME --engine ENGINE [--memory TEXT] [--role ROLE] [--inbox-root DIR|off] [--inbox-model MODEL]\nuwa node list [--probe] | info [--ssh HOST --node ID]\nuwa workspace list | inspect --root DIR | read --root DIR --base SHA --path REL | status --root DIR --base SHA [--ssh HOST --node ID]\nuwa bot bind REMOTE_BOT_ID --ssh HOST --name NAME --root REMOTE_GIT_ROOT --base SHA\nuwa bot list | get ID | discover | whoami | start ID --root DIR --prompt TEXT [--background --key UNIQUE_KEY] [--ssh HOST --port PORT] [--allow-delegation --verify-json JSON_ARGV] | stop TASK_ID\nuwa service start | status | stop [--ssh HOST --port PORT]\nuwa bot update ID [--engine ENGINE] [--memory-policy manual|inject|off] [--inbox-root DIR|off] [--inbox-model MODEL]\nuwa memory list|search --scope personal|project|session|task [--bot ID --root DIR --task ID --query TEXT]\nuwa memory put --scope SCOPE --key KEY --body TEXT [--source LABEL --record ID --version N --bot ID --root DIR --task ID]\nuwa memory get|delete MEMORY_ID [--bot ID --version N]\nuwa worker get | cancel JOB_ID --ssh HOST --node NODE_ID\nuwa session list | primary BOT_ID --root DIR [--ssh HOST --node NODE_ID]\n  bot start ID --primary --root DIR --prompt TEXT uses the main conversation; default starts an isolated task\n  remote primary start also requires --primary-id SESSION_ID --background --key UNIQUE --ssh HOST --node NODE_ID\nuwa session task-create PRIMARY_ID --bot BOT_ID --binding-json JSON --key UNIQUE --ssh HOST --node NODE_ID\n  session catalog | view SESSION_ID | enqueue SESSION_ID | withdraw SESSION_ID | stop SESSION_ID | resume SESSION_ID use the pinned Git workspace binding\nuwa peer offer --route-json JSON | authorize --route-json DESCRIPTOR [--ssh HOST --node NODE_ID] | activate --route-json VERIFIED_APPROVAL --fingerprint INDEPENDENTLY_VERIFIED_SHA256 | routes | revoke ROUTE_ID [--ssh HOST --node NODE_ID]\nuwa peer send ROUTE_ID --body TEXT --key UNIQUE | get ID | wait ID (task-bound, same approved route)\nuwa message send BOT_ID --body TEXT --key UNIQUE_KEY | inbox | list | get ID | wait ID | ack ID | fail ID --reason TEXT | dismiss ID\nuwa delegate create BOT_ID --body TEXT --key KEY --check-json JSON | get ID | wait ID | events ID | waiters | cancel ID | retry ID --key KEY | list";
+  "uwa bot create --name NAME --engine ENGINE [--memory TEXT] [--role ROLE] [--inbox-root DIR|off] [--inbox-model MODEL]\nuwa node list [--probe] | info [--ssh HOST --node ID]\nuwa workspace list | inspect --root DIR | read --root DIR --base SHA --path REL | status --root DIR --base SHA [--ssh HOST --node ID]\nuwa bot bind REMOTE_BOT_ID --ssh HOST --name NAME --root REMOTE_GIT_ROOT --base SHA\nuwa bot list | get ID | discover | whoami | start ID --root DIR --prompt TEXT [--background --key UNIQUE_KEY] [--ssh HOST --port PORT] [--allow-delegation --verify-json JSON_ARGV] | stop TASK_ID\nuwa service start | status | stop [--ssh HOST --port PORT]\nuwa server key [--ssh HOST --node NODE_ID] | trust --ssh HOST --node NODE_ID --fingerprint VERIFIED_SHA256 | pins | unpin --ssh HOST --node NODE_ID\nuwa server status | call --method METHOD --data-json JSON | batch --requests-json READ_REQUESTS --ssh HOST --node NODE_ID\nuwa bot update ID [--engine ENGINE] [--memory-policy manual|inject|off] [--inbox-root DIR|off] [--inbox-model MODEL]\nuwa memory list|search --scope personal|project|session|task [--bot ID --root DIR --task ID --query TEXT]\nuwa memory put --scope SCOPE --key KEY --body TEXT [--source LABEL --record ID --version N --bot ID --root DIR --task ID]\nuwa memory get|delete MEMORY_ID [--bot ID --version N]\nuwa worker get | cancel JOB_ID --ssh HOST --node NODE_ID\nuwa session list | primary BOT_ID --root DIR [--ssh HOST --node NODE_ID]\n  bot start ID --primary --root DIR --prompt TEXT uses the main conversation; default starts an isolated task\n  remote primary start also requires --primary-id SESSION_ID --background --key UNIQUE --ssh HOST --node NODE_ID\nuwa session task-create PRIMARY_ID --bot BOT_ID --binding-json JSON --key UNIQUE --ssh HOST --node NODE_ID\n  session catalog | view SESSION_ID | enqueue SESSION_ID | withdraw SESSION_ID | stop SESSION_ID | resume SESSION_ID use the pinned Git workspace binding\nuwa peer offer --route-json JSON | authorize --route-json DESCRIPTOR [--ssh HOST --node NODE_ID] | activate --route-json VERIFIED_APPROVAL --fingerprint INDEPENDENTLY_VERIFIED_SHA256 | routes | revoke ROUTE_ID [--ssh HOST --node NODE_ID]\nuwa peer send ROUTE_ID --body TEXT --key UNIQUE | get ID | wait ID (task-bound, same approved route)\nuwa message send BOT_ID --body TEXT --key UNIQUE_KEY | inbox | list | get ID | wait ID | ack ID | fail ID --reason TEXT | dismiss ID\nuwa delegate create BOT_ID --body TEXT --key KEY --check-json JSON | get ID | wait ID | events ID | waiters | cancel ID | retry ID --key KEY | list";
 const print = (value) => process.stdout.write(JSON.stringify(value) + "\n");
 async function main() {
   const argv =
@@ -49,6 +49,9 @@ async function main() {
       "packet-json": { type: "string" },
       "route-id": { type: "string" },
       fingerprint: { type: "string" },
+      method: { type: "string" },
+      "data-json": { type: "string" },
+      "requests-json": { type: "string" },
       "queue-id": { type: "string" },
       ssh: { type: "string" },
       port: { type: "string" },
@@ -114,6 +117,13 @@ async function main() {
     "task.list": ["ssh", "port", "node"],
     "task.get": ["ssh", "port", "node"],
     "task.events": ["after", "ssh", "port", "node"],
+    "server.key": ["ssh","port","node"],
+    "server.trust": ["ssh","port","node","fingerprint"],
+    "server.pins": [],
+    "server.unpin": ["ssh","port","node"],
+    "server.status": ["ssh","port","node"],
+    "server.call": ["ssh","port","node","method","data-json"],
+    "server.batch": ["ssh","port","node","requests-json"],
     "service.start": ["ssh", "port"],
     "service.status": ["ssh", "port"],
     "service.stop": ["ssh", "port"],
@@ -203,6 +213,38 @@ async function main() {
   if (Object.hasOwn(values,"node") && !values.node)
     throw Error("--node requires a nonempty node identity");
   if (values.port && !values.ssh) throw Error("--port requires --ssh");
+  if(method.startsWith("server.")){
+    if(Object.hasOwn(botContext,"credential"))throw Error("Bot credential cannot manage remote server channels");
+    if(method==="server.pins")return print(request(method,{}));
+    if(method==="server.key"&&!values.ssh&&!values.node)return print(request(method,{}));
+    if(!values.ssh||!values.node)throw Error("Verified --ssh host and --node identity required");
+    const endpoint={target:values.ssh,port:values.port,nodeId:values.node};
+    if(method==="server.key"||method==="server.trust"){
+      if(method==="server.trust"&&!/^[a-f0-9]{64}$/.test(values.fingerprint||""))
+        throw Error("Independently verified server fingerprint required");
+      const r=await require("./remote-daemon.cjs").remoteRpc(values.ssh,values.port,["server","key"],values.node);
+      if(r.nodeId!==values.node||r.result?.nodeId!==values.node)throw Error("Remote server key node mismatch");
+      if(method==="server.key")return print(r);
+      return print(request("server.pin",{...endpoint,publicKey:r.result.publicKey,fingerprint:values.fingerprint}));
+    }
+    if(method==="server.unpin")return print(request(method,endpoint));
+    const pin=request("server.lookup",endpoint);
+    if(!pin)throw Error("Verify and pin the remote Uwa Server key before using the persistent channel");
+    const channel=require("./remote-channel.cjs"),serverIdentity=require("./server-identity.cjs");
+    try{
+      if(method==="server.status")return print(await channel.request(pin,"server.status",{}));
+      if(method==="server.call"){
+        if(!serverIdentity.CAPABILITIES.includes(values.method))throw Error("Unknown typed remote server operation");
+        return print(await channel.request(pin,values.method,JSON.parse(values["data-json"]||"{}")));
+      }
+      const rows=JSON.parse(values["requests-json"]||"null");
+      if(!Array.isArray(rows)||!rows.length||rows.length>32||rows.some(r=>!r||!serverIdentity.READS.includes(r.method)||!r.data||typeof r.data!=="object"||Array.isArray(r.data)))
+        throw Error("Server batch requires 1–32 typed read-only operations");
+      const started=Date.now();
+      const results=await Promise.all(rows.map(r=>channel.request(pin,r.method,r.data)));
+      return print({nodeId:pin.nodeId,results,elapsedMs:Date.now()-started,connections:channel.stats.opens,authenticated:channel.stats.proofs});
+    }finally{channel.closeAll();}
+  }
   if (method.startsWith("memory.") || method === "bot.update") {
     if (values.ssh) {
       if (Object.hasOwn(botContext,"credential"))

@@ -1,0 +1,126 @@
+// Real disposable SSH fixture; no actual model provider or user host is used.
+const assert=require("node:assert/strict"),fs=require("node:fs"),path=require("node:path"),{execFileSync,spawnSync}=require("node:child_process");
+const {performance}=require("node:perf_hooks"),{DatabaseSync}=require("node:sqlite");
+const backend=require("../backend.cjs"),channel=require("../remote-channel.cjs"),{service}=require("../service.cjs");
+const f=JSON.parse(fs.readFileSync(process.argv[2])),dir=f.dir,config={target:"uwa-ci",root:f.root,binding:f.binding};
+const endpoint={target:"uwa-ci",port:"",nodeId:f.binding.nodeId},expectedKey=JSON.parse(fs.readFileSync(path.join(dir,"receiver-key.json")));
+const caseName=name=>{process.env.UWA_CHANNEL_CASE=name;};
+const events=()=>fs.existsSync(path.join(dir,"channel-events.jsonl"))?fs.readFileSync(path.join(dir,"channel-events.jsonl"),"utf8").trim().split("\n").filter(Boolean).map(JSON.parse):[];
+const count=(scenario,type)=>events().filter(x=>x.scenario===scenario&&x.type===type).length;
+const call=(op,extra={})=>backend.request({...config,op,...extra});
+const cli=(...args)=>JSON.parse(execFileSync(process.execPath,[path.resolve(__dirname,"../cli.cjs"),...args],{encoding:"utf8",timeout:60000}));
+const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+async function wait(fn,limit=25000){
+  const until=Date.now()+limit;
+  while(Date.now()<until){const value=await fn();if(value)return value;await pause(200);}
+  throw Error("Timed out waiting for actual remote state");
+}
+const nothingSent=scenario=>{
+  assert(count(scenario,"greeting")>=1,scenario+" no attempted handshake");
+  assert.equal(count(scenario,"frame"),0,scenario+" sent data before verification");
+  assert.equal(count(scenario,"legacy"),0,scenario+" unsafe legacy downgrade");
+};
+(async()=>{
+  caseName("legacy");
+  const before=performance.now();
+  for(let i=0;i<4;i++)assert((await call("remotePrimaryCatalog")).bots.some(b=>b.primaryId===f.primaryId));
+  const legacyMs=Math.round(performance.now()-before);
+  assert.equal(count("legacy","legacy"),4);
+  caseName("trust");
+  const wrong=spawnSync(process.execPath,[path.resolve(__dirname,"../cli.cjs"),"server","trust","--ssh","uwa-ci","--node",f.binding.nodeId,"--fingerprint","0".repeat(64)],{encoding:"utf8",timeout:30000});
+  assert.equal(wrong.status,1);assert(wrong.stdout.includes("fingerprint required"));
+  assert.equal(service("server.lookup",endpoint),null);
+  const pin=cli("server","trust","--ssh","uwa-ci","--node",f.binding.nodeId,"--fingerprint",expectedKey.fingerprint);
+  assert.equal(pin.publicKey,expectedKey.publicKey);
+  caseName("persistent");
+  const started=performance.now();
+  for(let i=0;i<4;i++)assert((await call("remotePrimaryCatalog")).bots.some(b=>b.primaryId===f.primaryId));
+  const persistentMs=Math.round(performance.now()-started);
+  const multiplex=await Promise.all(Array.from({length:4},()=>call("remotePrimaryView",{primaryId:f.primaryId,botId:f.botId})));
+  assert(multiplex.every(v=>v.id===f.primaryId));
+  assert.equal(count("persistent","greeting"),1);assert.equal(count("persistent","proof"),1);
+  assert.equal(count("persistent","frame"),8);assert.equal(count("persistent","legacy"),0);
+  console.log("LOOPBACK BENCHMARK "+JSON.stringify({operations:4,legacyConnections:4,persistentConnections:1,legacyMs,persistentMs,multiplexedReads:4}));
+  caseName("cli-batch");
+  const batch=cli("server","batch","--requests-json",JSON.stringify([{method:"server.status",data:{}},{method:"primary.desktopCatalog",data:{binding:f.binding}}]),"--ssh","uwa-ci","--node",f.binding.nodeId);
+  assert.equal(batch.connections,1);assert.equal(batch.authenticated,1);
+  assert.equal(batch.results[0].daemon,"running");assert(batch.results[1].bots.some(b=>b.primaryId===f.primaryId));
+  assert.equal(count("cli-batch","greeting"),1);assert.equal(count("cli-batch","frame"),2);
+  caseName("unknown");
+  channel.closeAll();
+  fs.writeFileSync(path.join(dir,"channel-drop-unknown"),"drop");
+  const send={primaryId:f.primaryId,botId:f.botId,body:"SERVER_HOLD",requestKey:"server-durable"};
+  await assert.rejects(call("remotePrimaryEnqueue",send),/REMOTE_UNCONFIRMED/);
+  assert.equal(count("unknown","greeting"),1);assert.equal(count("unknown","frame"),1);assert.equal(count("unknown","drop"),1);
+  caseName("reconcile");
+  const found=await wait(async()=>{
+    const v=await call("remotePrimaryView",{primaryId:f.primaryId,botId:f.botId});
+    return v.queue.find(q=>q.requestKey==="server-durable"&&q.state==="running"&&q.taskId);
+  });
+  const accepted=await call("remotePrimaryEnqueue",send);
+  assert.equal(accepted.id,found.id);assert.equal(accepted.taskId,found.taskId);
+  await wait(()=>fs.existsSync(path.join(f.root,"server-order"))&&fs.readFileSync(path.join(f.root,"server-order"),"utf8")==="start\n");
+  // Disconnect the authenticated transport entirely, not the resident
+  // remote daemon. No query or GUI is necessary for task completion.
+  channel.closeAll();
+  fs.writeFileSync(path.join(f.root,"release-server"),"go");
+  await wait(()=>fs.readFileSync(path.join(f.root,"server-order"),"utf8")==="start\ndone\n");
+  caseName("after-disconnect");
+  const finished=await wait(async()=>{
+    const v=await call("remotePrimaryView",{primaryId:f.primaryId,botId:f.botId});
+    return v.turns.find(t=>t.id===found.taskId&&t.state==="completed"&&t.result==="SERVER_REPLY");
+  });
+  assert.equal(finished.id,found.taskId);
+  assert.equal(fs.readFileSync(path.join(f.root,"server-order"),"utf8"),"start\ndone\n");
+  channel.closeAll();
+  caseName("read-reconnect");fs.writeFileSync(path.join(dir,"channel-drop-read-reconnect"),"drop");
+  const read=await call("remotePrimaryView",{primaryId:f.primaryId,botId:f.botId});
+  assert(read.turns.some(t=>t.id===found.taskId));
+  assert.equal(count("read-reconnect","greeting"),2);assert.equal(count("read-reconnect","drop"),1);
+  assert.equal(count("read-reconnect","frame"),2);
+  channel.closeAll();
+  // A real, independently trusted SSH endpoint exposes the same Git path
+  // and Bot ID. Changing the alias must not downgrade to one-shot RPC.
+  const originalConfig=process.env.UWA_SSH_CONFIG;
+  process.env.UWA_SSH_CONFIG=path.join(dir,"rebound-client");
+  caseName("wrong-node");
+  const forbidden={...send,body:"MUST_NOT_LEAVE",requestKey:"wrong-node"};
+  await assert.rejects(call("remotePrimaryEnqueue",forbidden),/REMOTE_REJECTED/);
+  nothingSent("wrong-node");
+  channel.closeAll();
+  process.env.UWA_SSH_CONFIG=originalConfig;
+  const foreign=cli("session","primary",f.botId,"--root",f.root,"--ssh","uwa-ci-2","--node",f.node2);
+  assert.equal(foreign.result.turns.length,0);assert.equal(foreign.result.messages.length,0);
+  // A fixture wrong node even clones the public node ID; it still lacks
+  // the independently pinned private signing key. Never send a body.
+  const otherDb=new DatabaseSync(path.join(dir,"home2",".uwa","service","state.sqlite"));
+  try{
+    otherDb.prepare("DELETE FROM server_identity").run();
+    otherDb.prepare("UPDATE service_meta SET value=? WHERE key='nodeId'").run(f.binding.nodeId);
+  }finally{otherDb.close();}
+  const otherKey=JSON.parse(execFileSync(process.execPath,[path.resolve(__dirname,"../cli.cjs"),"server","key"],{
+    env:{...process.env,HOME:path.join(dir,"home2"),UWA_STATE_DIR:path.join(dir,"home2",".uwa","service")},encoding:"utf8"}));
+  assert.notEqual(otherKey.fingerprint,pin.fingerprint);
+  process.env.UWA_SSH_CONFIG=path.join(dir,"rebound-client");caseName("wrong-key");
+  await assert.rejects(call("remotePrimaryEnqueue",{...forbidden,requestKey:"wrong-key"}),/signature|key/);
+  nothingSent("wrong-key");
+  process.env.UWA_SSH_CONFIG=originalConfig;channel.closeAll();
+  // The actual installed runtime manifest is mandatory for a new channel.
+  const runtimeFile=path.join(dir,"home",".uwa","remote-runtime","server-identity.cjs"),original=fs.readFileSync(runtimeFile);
+  caseName("live-runtime");
+  await call("remotePrimaryView",{primaryId:f.primaryId,botId:f.botId});
+  try{
+    fs.appendFileSync(runtimeFile,"\n");
+    await assert.rejects(call("remotePrimaryEnqueue",{...forbidden,requestKey:"changed-live-runtime"}),/runtime changed/);
+    channel.closeAll();
+    caseName("wrong-runtime");
+    await assert.rejects(call("remotePrimaryEnqueue",{...forbidden,requestKey:"wrong-runtime"}),/runtime|integrity|version/);
+    nothingSent("wrong-runtime");
+  }finally{fs.writeFileSync(runtimeFile,original);}
+  channel.closeAll();
+  caseName("restored");
+  assert((await call("remotePrimaryView",{primaryId:f.primaryId,botId:f.botId})).turns.some(t=>t.id===found.taskId));
+  assert.equal(fs.readFileSync(path.join(f.root,"server-order"),"utf8"),"start\ndone\n");
+  assert.equal(events().filter(e=>e.type==="plaintext").length,0);
+  console.log("PASS actual persistent server handshake/AEAD, one channel multiplexed reads, no-payload wrong node/key/version refusal, lost mutation exact-key reconciliation, idempotent read reconnect and detached daemon autonomy");
+})().catch(error=>{console.error(error);process.exitCode=1;}).finally(()=>channel.closeAll());

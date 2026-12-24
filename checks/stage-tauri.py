@@ -14,7 +14,7 @@ if dest.exists():
 dest.mkdir()
 node = "node.exe" if sys.platform == "win32" else "node"
 shutil.copy2(shutil.which(node), dest / node)
-for name in ["sidecar.cjs", "ssh.cjs", "local.cjs", "backend.cjs", "projects.cjs", "bots.cjs", "service.cjs", "memory.cjs", "peers.cjs", "delegations.cjs", "daemon.cjs", "daemon-client.cjs", "remote-daemon.cjs", "remote-bootstrap.py", "nodes.cjs", "cli.cjs", "worker.py"]:
+for name in ["sidecar.cjs", "ssh.cjs", "local.cjs", "backend.cjs", "projects.cjs", "bots.cjs", "service.cjs", "memory.cjs", "peers.cjs", "server-identity.cjs", "remote-channel.cjs", "delegations.cjs", "daemon.cjs", "daemon-client.cjs", "remote-daemon.cjs", "remote-bootstrap.py", "nodes.cjs", "cli.cjs", "worker.py"]:
     shutil.copy2(name, dest)
 shutil.copytree("skills", dest / "skills")
 pty = dest / module

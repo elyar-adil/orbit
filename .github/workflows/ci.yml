@@ -27,6 +27,8 @@ jobs:
       - run: python3 checks/publish-preview.test.py
       - run: npm run build
       - run: UWA_PINNED_GUI=1 bash checks/remote-ssh-ci.sh
+      - name: Verify authenticated persistent remote Server on two real SSH listeners
+        run: bash checks/server-ssh-ci.sh
       - run: xvfb-run -a node_modules/.bin/electron --no-sandbox checks/team.cjs
       - run: xvfb-run -a node_modules/.bin/electron --no-sandbox checks/memory-desktop.cjs
       - run: xvfb-run -a node checks/daemon-desktop.cjs

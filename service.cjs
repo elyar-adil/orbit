@@ -7,6 +7,7 @@ const { randomUUID, randomBytes, createHash } = require("node:crypto");
 const { DatabaseSync } = require("node:sqlite");
 const memory = require("./memory.cjs");
 const peers = require("./peers.cjs");
+const serverIdentity = require("./server-identity.cjs");
 const engines = ["codex", "claude", "gemini", "opencode"];
 const active = ["running", "cancelling"];
 const expiry = 30000;
@@ -181,6 +182,7 @@ function database() {
     END;`);
   db.exec(memory.schema);
   db.exec(peers.schema);
+  db.exec(serverIdentity.schema);
   return db;
 }
 function withDb(fn) {
@@ -1239,6 +1241,7 @@ function service(method, data = {}, context = {}) {
     if (method === "task.events") return taskEvents(db, data, actor);
     if (method.startsWith("memory.")) return memory.service(db,method,data,actor,{getProfile,task,nodeId});
     if(method.startsWith("peer."))return peers.service(db,method,data,actor,peerDeps());
+    if(method.startsWith("server."))return serverIdentity.service(db,method,data,actor,{nodeId,runtime:()=>require("./remote-daemon.cjs").runtimeFingerprint()});
     if (method.startsWith("message."))
       return messageService(db, method, data, actor);
     if (method.startsWith("delegate.")) {

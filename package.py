@@ -50,7 +50,7 @@ with tempfile.TemporaryDirectory() as d:
     (resources/'default_app.asar').unlink(missing_ok=True)
     app=resources/'app'
     app.mkdir()
-    for name in ['package.json','main.cjs','preload.cjs','ssh.cjs','local.cjs','backend.cjs','projects.cjs','bots.cjs','service.cjs','memory.cjs','peers.cjs','delegations.cjs','daemon.cjs','daemon-client.cjs','remote-daemon.cjs','remote-bootstrap.py','nodes.cjs','cli.cjs','worker.py']:
+    for name in ['package.json','main.cjs','preload.cjs','ssh.cjs','local.cjs','backend.cjs','projects.cjs','bots.cjs','service.cjs','memory.cjs','peers.cjs','server-identity.cjs','remote-channel.cjs','delegations.cjs','daemon.cjs','daemon-client.cjs','remote-daemon.cjs','remote-bootstrap.py','nodes.cjs','cli.cjs','worker.py']:
         shutil.copy(name,app)
     shutil.copytree('dist',app/'dist')
     shutil.copytree('skills',app/'skills')

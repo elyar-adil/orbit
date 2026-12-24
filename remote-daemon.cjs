@@ -16,6 +16,8 @@ const names = [
   "service.cjs",
   "memory.cjs",
   "peers.cjs",
+  "server-identity.cjs",
+  "remote-channel.cjs",
   "worker.py",
   "remote-daemon.cjs",
   "remote-bootstrap.py",
@@ -269,6 +271,7 @@ function executeRemote(record, _parent, api, limits = {}) {
 module.exports = {
   remoteService,
   remoteRpc,
+  runtimeManifest:()=>bundle().manifest,
   runtimeFingerprint,
   executeRemote,
 };
