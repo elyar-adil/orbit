@@ -1,0 +1,133 @@
+name: Uwa 2.0.19 exact-source macOS 15 recovery
+on:
+  push:
+    branches: ['ci/uwa-219-macos15-recovery']
+permissions:
+  contents: read
+concurrency:
+  group: uwa-219-macos15-recovery
+  cancel-in-progress: false
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 45
+    env:
+      SOURCE_SHA: e0081a7cbd625e3ea83d7c35b4d4b5975e2a2a37
+      SOURCE_TREE: f0484f73727da37c53b59e30606da0c8d4d559e6
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: e0081a7cbd625e3ea83d7c35b4d4b5975e2a2a37
+          persist-credentials: false
+      - name: Verify exact release source and actual ARM runner
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$(git rev-parse HEAD)" == "$SOURCE_SHA" ]]
+          [[ "$(git rev-parse 'HEAD^{tree}')" == "$SOURCE_TREE" ]]
+          [[ "$(uname -m)" == arm64 ]]
+          [[ "$(sw_vers -productVersion)" == 15.* ]]
+          git diff --exit-code HEAD
+          mkdir -p recovery-provenance
+          {
+            printf 'source_sha=%s\nsource_tree=%s\nworkflow_sha=%s\nrun_id=%s\nrun_attempt=%s\n' "$SOURCE_SHA" "$SOURCE_TREE" "$GITHUB_SHA" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT"
+            uname -m
+            sw_vers
+            xcodebuild -version
+          } | tee recovery-provenance/source-host.txt
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+      - run: npm ci
+      - run: python checks/stage-tauri.py && node checks/sidecar-smoke.cjs src-tauri/sidecar
+      - shell: bash
+        run: |
+          set -o pipefail
+          npm run package:tauri -- --bundles app 2>&1 | tee build-output.txt
+      - name: Verify generated narrow Tauri confirmation ACL
+        shell: bash
+        run: |
+          set -euo pipefail
+          python checks/tauri-dialog-acl.py | tee recovery-provenance/generated-acl-check.txt
+          cp src-tauri/gen/schemas/{capabilities,acl-manifests}.json recovery-provenance/
+      - name: Sign and archive exact ARM package; retain architecture and minimum OS evidence
+        shell: bash
+        run: |
+          set -euo pipefail
+          app=src-tauri/target/release/bundle/macos/Uwa.app
+          icon=$(/usr/libexec/PlistBuddy -c "Print :CFBundleIconFile" "$app/Contents/Info.plist")
+          cmp src-tauri/icons/icon.icns "$app/Contents/Resources/${icon%.icns}.icns"
+          codesign --force --deep --sign - "$app"
+          codesign --verify --deep --strict "$app"
+          binary=$(/usr/libexec/PlistBuddy -c "Print :CFBundleExecutable" "$app/Contents/Info.plist")
+          [[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist")" == 2.0.19 ]]
+          cp "$app/Contents/Info.plist" recovery-provenance/Info.plist
+          for item in "$app/Contents/MacOS/$binary" "$app/Contents/Resources/sidecar/node" "$app/Contents/Resources/sidecar/node_modules/node-pty/prebuilds/darwin-arm64/pty.node" "$app/Contents/Resources/sidecar/node_modules/node-pty/prebuilds/darwin-arm64/spawn-helper"; do
+            [[ -f "$item" ]]
+            lipo -verify_arch arm64 "$item"
+            {
+              printf '\n%s\n' "$item"
+              file "$item"
+              lipo -archs "$item"
+              otool -arch arm64 -l "$item"
+            } >> recovery-provenance/macho.txt
+          done
+          git diff --exit-code HEAD
+          ditto -c -k --keepParent "$app" Uwa-tauri-mac-arm64.zip
+          wc -c Uwa-tauri-mac-arm64.zip
+          shasum -a 256 Uwa-tauri-mac-arm64.zip | tee recovery-provenance/package-sha256.txt
+      - name: Verify native macOS service health and titlebar geometry (no rebuild)
+        timeout-minutes: 5
+        shell: bash
+        run: |
+          set -euo pipefail
+          python checks/macos-titlebar-probe.test.py
+          python checks/macos-titlebar-probe.py Uwa-tauri-mac-arm64.zip --source "$SOURCE_SHA" --output mac-titlebar-probe
+      - name: Verify native result binds exact source and signed ZIP
+        shell: bash
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import hashlib, json, os
+          from pathlib import Path
+          report = json.loads(Path("mac-titlebar-probe/result.json").read_text())
+          assert report["source_sha"] == os.environ["SOURCE_SHA"]
+          with open("Uwa-tauri-mac-arm64.zip", "rb") as f:
+              assert report["archive_sha256"] == hashlib.file_digest(f, "sha256").hexdigest()
+          assert report["host_macos"].startswith("15.")
+          assert report["bundle_version"] == "2.0.19"
+          assert report["status"] == "passed"
+          for key in ["native_launch", "same_gui_state_service_read", "packaged_sidecar_ipc_pty", "alignment_expanded", "native_sidebar_toggle"]:
+              assert report[key] == "passed", key
+          assert report["signature_verified"] and report["native_visible_health"]["passed"]
+          assert report["initial_gui_service_import"]["welcome_visible"]
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mac-arm64
+          if-no-files-found: error
+          path: Uwa-tauri-mac-arm64.zip
+      - name: Upload build evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: diagnostics-recovery-provenance
+          if-no-files-found: error
+          path: |
+            recovery-provenance/
+            build-output.txt
+      - name: Upload native titlebar evidence, including explicit unavailable result
+        if: always() && hashFiles('mac-titlebar-probe/result.json') != ''
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: diagnostics-mac-titlebar
+          if-no-files-found: warn
+          path: mac-titlebar-probe/
