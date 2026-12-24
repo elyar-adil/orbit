@@ -289,3 +289,10 @@ both a pinned node ID and exact base; wrong node, stale base and out-of-root
 symlinks are rejected. The same canonical path on different nodes yields
 different workspace keys. Existing direct desktop PTY, file-write and Git
 mutation paths are not yet migrated to these node-scoped guards.
+
+If all platform build/verification jobs succeed but publication fails, the
+`Recover verified desktop preview` workflow can reuse the three immutable
+artifacts from that exact failed release run. Set `release-recovery.json` to the
+run ID and its known tested source SHA. Recovery refuses mixed revisions,
+failed builds, or a conflicting tag and only resumes missing assets in a
+matching unpublished draft. Published assets are not overwritten.
