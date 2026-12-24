@@ -1121,6 +1121,12 @@ function editBot(profile) {
   const memory = field("工作偏好", "textarea", profile.memory);
   const role = field("角色", "input", profile.role || "");
   memory.rows = 4;
+  const delegateLabel = el("label", form, "允许此 Bot 自主委派本地任务（独立 Git 快照，不自动合并）");
+  const delegateEnabled = el("input", delegateLabel);
+  delegateEnabled.type = "checkbox";
+  delegateEnabled.checked = profile.delegateEnabled === true;
+  delegateEnabled.onchange = dirty;
+  const delegateCheck = field("授权在子任务快照中自动执行的验证命令（JSON 参数数组，例如 [\"npm\",\"test\"]）", "input", profile.delegateCheck ? JSON.stringify(profile.delegateCheck) : "");
   const actions = row(form);
   const remove = btn(actions, "trash-2", "删除 Bot", () => deleteBot(profile));
   remove.type = "button";
@@ -1132,12 +1138,19 @@ function editBot(profile) {
     t.save();
   };
   t.save = async () => {
+    let approvedCheck;
+    if(delegateEnabled.checked) {
+      try { approvedCheck=JSON.parse(delegateCheck.value); }
+      catch { return notice("启用委派需要有效的验证命令 JSON 参数数组"); }
+    }
     const next = {
       ...profile,
       name: name.value.trim(),
       agent: engine.value,
       memory: memory.value.trim(),
       role: role.value.trim(),
+      delegateEnabled: delegateEnabled.checked,
+      delegateCheck: approvedCheck,
       avatar,
     };
     const list = profiles();
@@ -2337,7 +2350,10 @@ function run(g, b, message, taskType = "chat", room) {
   b.started = now();
   b.retry = { message, taskType };
   const casual = room || g.mode === "solo";
+  const delegateProfile = profiles().find(p => p.id === g.profile?.id);
+  const allowDelegation = !g.p.target && g.mode === "solo" && delegateProfile?.delegateEnabled === true;
   const prompt = [
+    allowDelegation ? "用户允许本地自主委派。使用 uwa bot discover 查找成员，uwa delegate create BOT_ID --body TASK --key UNIQUE --check-json 使用用户已授权的固定参数 " + JSON.stringify(delegateProfile.delegateCheck) + " 委派，并用 uwa delegate wait ID 等待真实结果，汇报 diff、SHA、验证命令和退出码。子任务仅操作独立 Git 快照，不自动合并或推送。" : null,
     casual ? richGuide : null,
     "你的名字是" + b.name + "。",
     casual
@@ -2410,6 +2426,8 @@ function run(g, b, message, taskType = "chat", room) {
           bot: true,
           botId: b.profileId || g.profile?.id,
           sessionId: g.id + ":" + b.id,
+          allowDelegation,
+          delegationCheck: allowDelegation ? delegateProfile.delegateCheck : undefined,
           agent: b.agent,
           model: b.model,
           session: b.session,

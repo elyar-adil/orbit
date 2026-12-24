@@ -1,6 +1,22 @@
 const { spawn } = require("node:child_process");
 const { createInterface } = require("node:readline");
 const { command } = require("./backend.cjs");
+const path=require("node:path");
+const fs=require("node:fs");
+const os=require("node:os");
+const quote=s=>"'"+s.replaceAll("'","'\\''")+"'";
+function agentCli(env) {
+  if(process.platform==="win32") return;
+  const root=process.env.UWA_STATE_DIR || path.join(os.homedir(),".uwa","service");
+  const folder=path.join(root,"bin");
+  fs.mkdirSync(folder,{recursive:true,mode:0o700});
+  const file=path.join(folder,"uwa");
+  const body="#!/bin/sh\nexec env ELECTRON_RUN_AS_NODE=1 "+quote(process.execPath)+" "+quote(path.join(__dirname,"cli.cjs"))+" \"$@\"\n";
+  const tmp=path.join(folder,"uwa-"+require("node:crypto").randomUUID());
+  fs.writeFileSync(tmp,body,{mode:0o700,flag:"wx"});
+  fs.renameSync(tmp,file);
+  env.PATH=folder+path.delimiter+(env.PATH||"");
+}
 
 function invocation(q) {
   const { agent, model, session, prompt } = q;
@@ -223,8 +239,12 @@ function runBot(q, output) {
   const [bin, args, input] = invocation(q);
   const env = { ...process.env, NO_COLOR: "1" };
   delete env.UWA_BOT_TOKEN;
+  delete env.ELECTRON_RUN_AS_NODE;
   // Unnamed local agents are deliberately unbound; they may not use owner CLI methods.
-  if (!q.target) env.UWA_BOT_TOKEN = q.serviceCredential || "unbound";
+  if (!q.target) {
+    env.UWA_BOT_TOKEN = q.serviceCredential || "unbound";
+    if(q.serviceCredential) agentCli(env);
+  }
   const child = spawn(bin, args, {
     cwd: q.target ? require("os").homedir() : q.root,
     windowsHide: true,

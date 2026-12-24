@@ -137,3 +137,25 @@ uwa message get <MESSAGE_ID>
 ```
 
 同一发送者的同一 key 重试返回原消息，key 冲突（目标或正文不同）明确报错。离线 Bot 的消息保留，只有接收者能确认送达或失败；发送者可查看回执。消息送达不表示任务已启动或验证完成。当前尚未自动从消息拉起执行（ORB-081/082），不要把 inbox 或 ack 当作任务结果。
+
+### Local delegation preview (ORB-081)
+
+Opt in per parent run, and supply an exact, owner-approved verification argv. The service will reject any different command proposed by the Bot. Example (replace IDs and command for your project):
+
+```sh
+uwa bot start <ALICE_ID> --root /absolute/project --prompt "Ask Bob to implement and verify the feature" \
+  --allow-delegation --verify-json '["npm","test"]'
+```
+
+In a local named Bot's shell, Uwa provides a task-bound CLI (POSIX). Alice discovers Bob and delegates with:
+
+```sh
+uwa bot discover
+uwa delegate create <BOB_ID> --body "Implement the feature" --key feature-42 --check-json '["npm","test"]'
+uwa delegate wait <DELEGATION_ID>
+uwa delegate list
+```
+
+The parent executor services its durable queue, starts the selected worker in a detached Git clone of the parent's committed HEAD (never copies uncommitted changes, never automatically merges/pushes), then runs the exact owner-authorized verification argv. Returns baseline and HEAD SHA, patch and SHA256, actual worker/check exit codes and bounded output. Failure and state changes during verification are not reported as verified. One worker at a time, up to four requests per run; no recursive delegation yet. The Bot settings page provides the equivalent opt-in and explicit JSON command for desktop solo conversations.
+
+This is an **experimental local execution path**, not an isolated OS security sandbox. Enabling it authorizes the verifier command (including scripts from the worker-modified snapshot) to execute locally under your user account. Review the patch before integrating. Do not use untrusted repos or malicious Bot processes. The worker's clone is retained for inspection. Windows executable shim, SSH, background service independent of the parent, real-model testing and crash/reconciliation guarantees remain pending. If the parent ends with unfinished delegation, queued jobs are cancelled and running jobs become unconfirmed rather than retried.

@@ -10,21 +10,36 @@ const active = ["running", "cancelling"];
 const expiry = 30000;
 
 function database() {
-  const dir = process.env.UWA_STATE_DIR || path.join(os.homedir(), ".uwa", "service");
+  const dir =
+    process.env.UWA_STATE_DIR || path.join(os.homedir(), ".uwa", "service");
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   if (process.platform !== "win32") {
     const stat = fs.lstatSync(dir);
-    if (!stat.isDirectory() || stat.uid !== process.getuid() || (stat.mode & 0o077))
-      throw Error("Uwa service directory must be private and owned by the current user");
+    if (
+      !stat.isDirectory() ||
+      stat.uid !== process.getuid() ||
+      stat.mode & 0o077
+    )
+      throw Error(
+        "Uwa service directory must be private and owned by the current user",
+      );
   }
   const file = path.join(dir, "state.sqlite");
   // Create with private permissions before SQLite opens it.
-  const fd = fs.openSync(file, fs.constants.O_CREAT | fs.constants.O_WRONLY | (fs.constants.O_NOFOLLOW || 0), 0o600);
+  const fd = fs.openSync(
+    file,
+    fs.constants.O_CREAT |
+      fs.constants.O_WRONLY |
+      (fs.constants.O_NOFOLLOW || 0),
+    0o600,
+  );
   fs.closeSync(fd);
   if (process.platform !== "win32") {
     const stat = fs.lstatSync(file);
-    if (!stat.isFile() || stat.uid !== process.getuid() || (stat.mode & 0o077))
-      throw Error("Uwa service database must be private and owned by the current user");
+    if (!stat.isFile() || stat.uid !== process.getuid() || stat.mode & 0o077)
+      throw Error(
+        "Uwa service database must be private and owned by the current user",
+      );
   }
   const db = new DatabaseSync(file);
   db.exec(`PRAGMA busy_timeout=5000;
@@ -44,7 +59,16 @@ function database() {
       created INTEGER NOT NULL, updated INTEGER NOT NULL, error TEXT,
       UNIQUE(senderId, requestKey)
     );
-    CREATE INDEX IF NOT EXISTS message_inbox ON messages(recipientId,state,created);`);
+    CREATE INDEX IF NOT EXISTS message_inbox ON messages(recipientId,state,created);
+    CREATE TABLE IF NOT EXISTS delegation_parents (taskId TEXT PRIMARY KEY, checkArgv TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS delegations (
+      id TEXT PRIMARY KEY, parentTaskId TEXT NOT NULL, senderId TEXT NOT NULL, recipientId TEXT NOT NULL,
+      requestKey TEXT NOT NULL, body TEXT NOT NULL, checkArgv TEXT NOT NULL,
+      state TEXT NOT NULL, childTaskId TEXT, result TEXT, error TEXT,
+      created INTEGER NOT NULL, updated INTEGER NOT NULL,
+      UNIQUE(parentTaskId,requestKey)
+    );
+    CREATE INDEX IF NOT EXISTS delegate_queue ON delegations(parentTaskId,state,created);`);
   return db;
 }
 function withDb(fn) {
@@ -55,23 +79,53 @@ function withDb(fn) {
     db.exec("COMMIT");
     return result;
   } catch (error) {
-    try { db.exec("ROLLBACK"); } catch {}
+    try {
+      db.exec("ROLLBACK");
+    } catch {}
     throw error;
-  } finally { db.close(); }
+  } finally {
+    db.close();
+  }
 }
 function profile(input) {
   const id = input.id || randomUUID();
   const name = typeof input.name === "string" ? input.name.trim() : "";
-  if (typeof id !== "string" || !/^[\w-]{1,100}$/.test(id) || !name || /[@\r\n]/.test(name)
-    || !engines.includes(input.agent)) throw Error("Invalid Bot id, name or engine");
-  const result = { id, name, agent: input.agent, memory: String(input.memory || "") };
+  if (
+    typeof id !== "string" ||
+    !/^[\w-]{1,100}$/.test(id) ||
+    !name ||
+    /[@\r\n]/.test(name) ||
+    !engines.includes(input.agent)
+  )
+    throw Error("Invalid Bot id, name or engine");
+  const result = {
+    id,
+    name,
+    agent: input.agent,
+    memory: String(input.memory || ""),
+  };
   if (input.role !== undefined) result.role = String(input.role).trim();
-  for (const field of ["color", "avatar"]) if (Number.isInteger(input[field])) result[field] = input[field];
+  if (input.delegateEnabled !== undefined)
+    result.delegateEnabled = input.delegateEnabled === true;
+  if (input.delegateCheck !== undefined)
+    result.delegateCheck = input.delegateCheck;
+  if (result.delegateEnabled && !validCheck(result.delegateCheck))
+    throw Error("Delegation requires an owner-approved verification argv");
+  for (const field of ["color", "avatar"])
+    if (Number.isInteger(input[field])) result[field] = input[field];
   return result;
 }
-const listProfiles = db => db.prepare("SELECT data FROM profiles ORDER BY rowid").all().map(r => JSON.parse(r.data));
+const listProfiles = (db) =>
+  db
+    .prepare("SELECT data FROM profiles ORDER BY rowid")
+    .all()
+    .map((r) => JSON.parse(r.data));
 function insert(db, bot) {
-  db.prepare("INSERT INTO profiles VALUES (?, ?, ?)").run(bot.id, bot.name, JSON.stringify(bot));
+  db.prepare("INSERT INTO profiles VALUES (?, ?, ?)").run(
+    bot.id,
+    bot.name,
+    JSON.stringify(bot),
+  );
 }
 function getProfile(db, id) {
   const r = db.prepare("SELECT data FROM profiles WHERE id=?").get(id);
@@ -84,122 +138,422 @@ function task(db, id) {
   return r;
 }
 function expire(db) {
-  db.prepare("UPDATE tasks SET state='unknown' WHERE state IN ('running','cancelling') AND updated<?").run(Date.now() - expiry);
+  db.prepare(
+    "UPDATE tasks SET state='unknown' WHERE state IN ('running','cancelling') AND updated<?",
+  ).run(Date.now() - expiry);
+  db.prepare(
+    `UPDATE delegations SET state='unknown',updated=?,error='Parent execution interrupted; reconcile before retry'
+    WHERE state IN ('queued','running') AND parentTaskId IN (SELECT id FROM tasks WHERE state='unknown')`,
+  ).run(Date.now());
 }
-const digest = value => createHash("sha256").update(value).digest("hex");
+const digest = (value) => createHash("sha256").update(value).digest("hex");
 function nodeId(db) {
-  db.prepare("INSERT OR IGNORE INTO service_meta VALUES ('nodeId',?)").run(randomUUID());
-  return db.prepare("SELECT value FROM service_meta WHERE key='nodeId'").get().value;
+  db.prepare("INSERT OR IGNORE INTO service_meta VALUES ('nodeId',?)").run(
+    randomUUID(),
+  );
+  return db.prepare("SELECT value FROM service_meta WHERE key='nodeId'").get()
+    .value;
 }
 function identity(db, credential) {
-  if (typeof credential !== "string" || !/^[a-f0-9]{64}$/.test(credential)) throw Error("Invalid Bot credential");
-  const row = db.prepare(`SELECT tasks.id, tasks.botId FROM task_credentials JOIN tasks ON tasks.id=task_credentials.taskId
-    WHERE digest=? AND state IN ('running','cancelling') AND updated>=?`).get(digest(credential),Date.now()-expiry);
+  if (typeof credential !== "string" || !/^[a-f0-9]{64}$/.test(credential))
+    throw Error("Invalid Bot credential");
+  const row = db
+    .prepare(
+      `SELECT tasks.id, tasks.botId FROM task_credentials JOIN tasks ON tasks.id=task_credentials.taskId
+    WHERE digest=? AND state IN ('running','cancelling') AND updated>=?`,
+    )
+    .get(digest(credential), Date.now() - expiry);
   if (!row?.botId) throw Error("Invalid or expired Bot credential");
-  getProfile(db,row.botId);
-  return {botId:row.botId,taskId:row.id,nodeId:nodeId(db)};
+  getProfile(db, row.botId);
+  return { botId: row.botId, taskId: row.id, nodeId: nodeId(db) };
 }
 function discovery(db) {
   const node = nodeId(db);
-  return listProfiles(db).map(bot => {
-    const running = db.prepare("SELECT state,target FROM tasks WHERE botId=? AND state IN ('running','cancelling','unknown') ORDER BY started DESC").all(bot.id);
-    const status = running.some(t=>t.state==="running") ? "running" : running.some(t=>t.state==="cancelling") ? "cancelling" : running.length ? "unknown" : "idle";
-    return {id:bot.id,name:bot.name,role:bot.role || "developer",agent:bot.agent,
-      capabilities:["chat","structured-events","workspace","cancel-request"],
-      nodeId:node,status,targets:[...new Set(running.map(t=>t.target || "local"))]};
+  return listProfiles(db).map((bot) => {
+    const running = db
+      .prepare(
+        "SELECT state,target FROM tasks WHERE botId=? AND state IN ('running','cancelling','unknown') ORDER BY started DESC",
+      )
+      .all(bot.id);
+    const status = running.some((t) => t.state === "running")
+      ? "running"
+      : running.some((t) => t.state === "cancelling")
+        ? "cancelling"
+        : running.length
+          ? "unknown"
+          : "idle";
+    return {
+      id: bot.id,
+      name: bot.name,
+      role: bot.role || "developer",
+      agent: bot.agent,
+      capabilities: [
+        "chat",
+        "structured-events",
+        "workspace",
+        "cancel-request",
+      ],
+      nodeId: node,
+      status,
+      targets: [...new Set(running.map((t) => t.target || "local"))],
+    };
   });
 }
-function message(db,id) {
+function message(db, id) {
   const row = db.prepare("SELECT * FROM messages WHERE id=?").get(id);
   if (!row) throw Error("Message not found");
   return row;
 }
 function messageService(db, method, data, actor) {
   if (method === "message.send") {
-    if (!actor) throw Error("A Bot credential is required to send a Bot message");
-    if (typeof data.key !== "string" || !/^[\w.-]{1,160}$/.test(data.key)) throw Error("A valid idempotency key is required");
-    if (typeof data.body !== "string" || !data.body.trim() || Buffer.byteLength(data.body)>65536) throw Error("Message body must be 1–65536 bytes");
-    if (data.recipientId === actor.botId) throw Error("Cannot send a message to self");
-    const existing = db.prepare("SELECT * FROM messages WHERE senderId=? AND requestKey=?").get(actor.botId,data.key);
+    if (!actor)
+      throw Error("A Bot credential is required to send a Bot message");
+    if (typeof data.key !== "string" || !/^[\w.-]{1,160}$/.test(data.key))
+      throw Error("A valid idempotency key is required");
+    if (
+      typeof data.body !== "string" ||
+      !data.body.trim() ||
+      Buffer.byteLength(data.body) > 65536
+    )
+      throw Error("Message body must be 1–65536 bytes");
+    if (data.recipientId === actor.botId)
+      throw Error("Cannot send a message to self");
+    const existing = db
+      .prepare("SELECT * FROM messages WHERE senderId=? AND requestKey=?")
+      .get(actor.botId, data.key);
     if (existing) {
-      if (existing.recipientId !== data.recipientId || existing.body !== data.body) throw Error("Idempotency key reused with different message");
+      if (
+        existing.recipientId !== data.recipientId ||
+        existing.body !== data.body
+      )
+        throw Error("Idempotency key reused with different message");
       return existing;
     }
-    getProfile(db,data.recipientId);
-    const id=randomUUID(), now=Date.now();
-    db.prepare("INSERT INTO messages VALUES (?,?,?,?,?,?,?,?,?)").run(id,actor.botId,data.recipientId,data.key,data.body,"pending",now,now,null);
-    return message(db,id);
+    getProfile(db, data.recipientId);
+    const id = randomUUID(),
+      now = Date.now();
+    db.prepare("INSERT INTO messages VALUES (?,?,?,?,?,?,?,?,?)").run(
+      id,
+      actor.botId,
+      data.recipientId,
+      data.key,
+      data.body,
+      "pending",
+      now,
+      now,
+      null,
+    );
+    return message(db, id);
   }
   if (method === "message.list") {
-    return actor ? db.prepare("SELECT * FROM messages WHERE senderId=? OR recipientId=? ORDER BY created,id").all(actor.botId,actor.botId)
+    return actor
+      ? db
+          .prepare(
+            "SELECT * FROM messages WHERE senderId=? OR recipientId=? ORDER BY created,id",
+          )
+          .all(actor.botId, actor.botId)
       : db.prepare("SELECT * FROM messages ORDER BY created,id").all();
   }
   if (method === "message.inbox") {
     if (!actor) throw Error("A Bot credential is required to read its inbox");
-    return db.prepare("SELECT * FROM messages WHERE recipientId=? AND state='pending' ORDER BY created,id").all(actor.botId);
+    return db
+      .prepare(
+        "SELECT * FROM messages WHERE recipientId=? AND state='pending' ORDER BY created,id",
+      )
+      .all(actor.botId);
   }
   if (method === "message.get") {
-    const row=message(db,data.id);
-    if (actor && actor.botId!==row.senderId && actor.botId!==row.recipientId) throw Error("Message access denied");
+    const row = message(db, data.id);
+    if (
+      actor &&
+      actor.botId !== row.senderId &&
+      actor.botId !== row.recipientId
+    )
+      throw Error("Message access denied");
     return row;
   }
   if (method === "message.ack" || method === "message.fail") {
-    const row=message(db,data.id);
-    if (!actor || row.recipientId!==actor.botId) throw Error("Only the recipient can acknowledge delivery");
-    const state=method==="message.ack" ? "received" : "failed";
-    const error=state==="failed" ? String(data.reason || "").trim().slice(0,1000) : null;
-    if (state==="failed" && !error) throw Error("Failure reason is required");
-    if (row.state===state) {
-      if (row.error!==error) throw Error("Receipt already recorded with a different reason");
+    const row = message(db, data.id);
+    if (!actor || row.recipientId !== actor.botId)
+      throw Error("Only the recipient can acknowledge delivery");
+    const state = method === "message.ack" ? "received" : "failed";
+    const error =
+      state === "failed"
+        ? String(data.reason || "")
+            .trim()
+            .slice(0, 1000)
+        : null;
+    if (state === "failed" && !error) throw Error("Failure reason is required");
+    if (row.state === state) {
+      if (row.error !== error)
+        throw Error("Receipt already recorded with a different reason");
       return row;
     }
-    if (row.state!=="pending") throw Error("Delivery already finalized");
-    db.prepare("UPDATE messages SET state=?,updated=?,error=? WHERE id=?").run(state,Date.now(),error,row.id);
-    return message(db,row.id);
+    if (row.state !== "pending") throw Error("Delivery already finalized");
+    db.prepare("UPDATE messages SET state=?,updated=?,error=? WHERE id=?").run(
+      state,
+      Date.now(),
+      error,
+      row.id,
+    );
+    return message(db, row.id);
   }
   throw Error("Unknown message method");
 }
+function validCheck(argv) {
+  return (
+    Array.isArray(argv) &&
+    argv.length &&
+    argv.length <= 32 &&
+    argv.every(
+      (a) =>
+        typeof a === "string" &&
+        a.length > 0 &&
+        a.length <= 4096 &&
+        !a.includes("\0"),
+    )
+  );
+}
+function delegation(db, id) {
+  const row = db.prepare("SELECT * FROM delegations WHERE id=?").get(id);
+  if (!row) throw Error("Delegation not found");
+  return {
+    ...row,
+    checkArgv: JSON.parse(row.checkArgv),
+    result: row.result ? JSON.parse(row.result) : null,
+  };
+}
+function delegationService(db, method, data, actor) {
+  if (method === "delegate.create") {
+    const permission =
+      actor &&
+      db
+        .prepare("SELECT checkArgv FROM delegation_parents WHERE taskId=?")
+        .get(actor.taskId);
+    if (!permission)
+      throw Error("Owner has not enabled delegation for this run");
+    if (task(db, actor.taskId).state !== "running")
+      throw Error("Parent is not running");
+    if (data.recipientId === actor.botId)
+      throw Error("Cannot delegate to self");
+    if (
+      typeof data.key !== "string" ||
+      !/^[\w.-]{1,160}$/.test(data.key) ||
+      typeof data.body !== "string" ||
+      !data.body.trim() ||
+      Buffer.byteLength(data.body) > 65536
+    )
+      throw Error("Valid delegation body and idempotency key are required");
+    if (
+      !validCheck(data.checkArgv) ||
+      JSON.stringify(data.checkArgv) !== permission.checkArgv
+    )
+      throw Error(
+        "Verification command must exactly match owner-approved argv",
+      );
+    const existing = db
+      .prepare(
+        "SELECT id FROM delegations WHERE parentTaskId=? AND requestKey=?",
+      )
+      .get(actor.taskId, data.key);
+    if (existing) {
+      const row = delegation(db, existing.id);
+      if (
+        row.recipientId !== data.recipientId ||
+        row.body !== data.body ||
+        JSON.stringify(row.checkArgv) !== JSON.stringify(data.checkArgv)
+      )
+        throw Error("Idempotency key reused with different delegation");
+      return row;
+    }
+    getProfile(db, data.recipientId);
+    const { count } = db
+      .prepare("SELECT COUNT(*) AS count FROM delegations WHERE parentTaskId=?")
+      .get(actor.taskId);
+    if (count >= 4) throw Error("Delegation limit is four per parent run");
+    const id = randomUUID(),
+      now = Date.now();
+    db.prepare(
+      "INSERT INTO delegations VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+    ).run(
+      id,
+      actor.taskId,
+      actor.botId,
+      data.recipientId,
+      data.key,
+      data.body,
+      JSON.stringify(data.checkArgv),
+      "queued",
+      null,
+      null,
+      null,
+      now,
+      now,
+    );
+    return delegation(db, id);
+  }
+  if (method === "delegate.get") {
+    const row = delegation(db, data.id);
+    if (
+      actor &&
+      row.parentTaskId !== actor.taskId &&
+      row.childTaskId !== actor.taskId
+    )
+      throw Error("Delegation access denied");
+    return row;
+  }
+  if (method === "delegate.list") {
+    const rows = actor
+      ? db
+          .prepare(
+            "SELECT id FROM delegations WHERE parentTaskId=? OR childTaskId=? ORDER BY created,id",
+          )
+          .all(actor.taskId, actor.taskId)
+      : db.prepare("SELECT id FROM delegations ORDER BY created,id").all();
+    return rows.map((r) => delegation(db, r.id));
+  }
+  throw Error("Unknown delegation method");
+}
+function claimDelegation(parentId) {
+  return withDb((db) => {
+    expire(db);
+    if (task(db, parentId).state !== "running") return null;
+    if (
+      db
+        .prepare(
+          "SELECT id FROM delegations WHERE parentTaskId=? AND state='running'",
+        )
+        .get(parentId)
+    )
+      return null;
+    const queued = db
+      .prepare(
+        "SELECT id FROM delegations WHERE parentTaskId=? AND state='queued' ORDER BY created,id LIMIT 1",
+      )
+      .get(parentId);
+    if (!queued) return null;
+    db.prepare(
+      "UPDATE delegations SET state='running',updated=? WHERE id=?",
+    ).run(Date.now(), queued.id);
+    return delegation(db, queued.id);
+  });
+}
+function recordDelegation(id, result, error, childTaskId) {
+  return withDb((db) => {
+    const row = delegation(db, id);
+    if (row.state !== "running") return row;
+    if (childTaskId)
+      db.prepare(
+        "UPDATE delegations SET childTaskId=?,updated=? WHERE id=?",
+      ).run(childTaskId, Date.now(), id);
+    if (result || error)
+      db.prepare(
+        "UPDATE delegations SET state=?,result=?,error=?,updated=? WHERE id=?",
+      ).run(
+        error ? "failed" : "completed",
+        result ? JSON.stringify(result) : null,
+        error || null,
+        Date.now(),
+        id,
+      );
+    return delegation(db, id);
+  });
+}
+function abandonDelegations(parentId) {
+  return withDb((db) => {
+    const now = Date.now();
+    const changed = db
+      .prepare(
+        "UPDATE delegations SET state='cancelled',error='Parent ended before dispatch',updated=? WHERE parentTaskId=? AND state='queued'",
+      )
+      .run(now, parentId).changes;
+    const running = db
+      .prepare(
+        "UPDATE delegations SET state='unknown',error='Parent ended during child execution; reconcile',updated=? WHERE parentTaskId=? AND state='running'",
+      )
+      .run(now, parentId).changes;
+    return changed + running;
+  });
+}
 function service(method, data = {}, context = {}) {
-  return withDb(db => {
+  return withDb((db) => {
     expire(db);
     // The owner transport is local OS-user access. Bot requests are scoped to
     // the run credential, never an ID supplied in the command.
-    const actor = Object.hasOwn(context,"credential") ? identity(db,context.credential) : null;
-    if (data.senderId !== undefined && (!actor || data.senderId !== actor.botId)) throw Error("Sender identity mismatch");
-    if (method.startsWith("message.")) return messageService(db,method,data,actor);
+    const actor = Object.hasOwn(context, "credential")
+      ? identity(db, context.credential)
+      : null;
+    if (
+      data.senderId !== undefined &&
+      (!actor || data.senderId !== actor.botId)
+    )
+      throw Error("Sender identity mismatch");
+    if (method.startsWith("message."))
+      return messageService(db, method, data, actor);
+    if (method.startsWith("delegate."))
+      return delegationService(db, method, data, actor);
     if (actor) {
       if (method === "bot.whoami") return actor;
       if (method === "bot.discover") return discovery(db);
-      if (method === "task.list") return db.prepare("SELECT * FROM tasks WHERE botId=? ORDER BY started DESC,id DESC").all(actor.botId);
+      if (method === "task.list")
+        return db
+          .prepare(
+            "SELECT * FROM tasks WHERE botId=? ORDER BY started DESC,id DESC",
+          )
+          .all(actor.botId);
       if (method === "task.get") {
-        const row = task(db,data.id);
+        const row = task(db, data.id);
         if (row.botId !== actor.botId) throw Error("Task access denied");
         return row;
       }
-      if (method === "session.list") return db.prepare(`SELECT sessionId,botId,agent,root,target,MAX(updated) AS updated,COUNT(*) AS tasks
-        FROM tasks WHERE botId=? GROUP BY sessionId,botId,agent,root,target ORDER BY updated DESC`).all(actor.botId);
+      if (method === "session.list")
+        return db
+          .prepare(
+            `SELECT sessionId,botId,agent,root,target,MAX(updated) AS updated,COUNT(*) AS tasks
+        FROM tasks WHERE botId=? GROUP BY sessionId,botId,agent,root,target ORDER BY updated DESC`,
+          )
+          .all(actor.botId);
       throw Error("Bot credential cannot perform owner operation");
     }
-    if (data.senderId !== undefined) throw Error("Owner requests cannot claim a Bot identity");
+    if (data.senderId !== undefined)
+      throw Error("Owner requests cannot claim a Bot identity");
     switch (method) {
-      case "bot.whoami": return {kind:"owner",nodeId:nodeId(db)};
-      case "bot.discover": return discovery(db);
-      case "bot.list": return listProfiles(db);
-      case "bot.get": return getProfile(db, data.id);
+      case "bot.whoami":
+        return { kind: "owner", nodeId: nodeId(db) };
+      case "bot.discover":
+        return discovery(db);
+      case "bot.list":
+        return listProfiles(db);
+      case "bot.get":
+        return getProfile(db, data.id);
       case "bot.create": {
         const bot = profile(data);
-        if (db.prepare("SELECT id FROM deleted_profiles WHERE id=?").get(bot.id)) throw Error("Bot id was deleted");
+        if (
+          db.prepare("SELECT id FROM deleted_profiles WHERE id=?").get(bot.id)
+        )
+          throw Error("Bot id was deleted");
         insert(db, bot);
         return bot;
       }
       case "bot.import": {
-        if (!Array.isArray(data.profiles)) throw Error("Expected profiles array");
+        if (!Array.isArray(data.profiles))
+          throw Error("Expected profiles array");
         for (const raw of data.profiles) {
           const bot = profile(raw);
-          if (db.prepare("SELECT id FROM profiles WHERE id=? UNION SELECT id FROM deleted_profiles WHERE id=?").get(bot.id, bot.id)) continue;
+          if (
+            db
+              .prepare(
+                "SELECT id FROM profiles WHERE id=? UNION SELECT id FROM deleted_profiles WHERE id=?",
+              )
+              .get(bot.id, bot.id)
+          )
+            continue;
           const base = bot.name;
           let index = 2;
-          while (db.prepare("SELECT id FROM profiles WHERE name=?").get(bot.name)) bot.name = base.slice(0, 90) + " " + index++;
+          while (
+            db.prepare("SELECT id FROM profiles WHERE name=?").get(bot.name)
+          )
+            bot.name = base.slice(0, 90) + " " + index++;
           insert(db, bot);
         }
         return listProfiles(db);
@@ -207,90 +561,214 @@ function service(method, data = {}, context = {}) {
       case "bot.update": {
         getProfile(db, data.id);
         const bot = profile(data);
-        db.prepare("UPDATE profiles SET name=?,data=? WHERE id=?").run(bot.name, JSON.stringify(bot), bot.id);
+        db.prepare("UPDATE profiles SET name=?,data=? WHERE id=?").run(
+          bot.name,
+          JSON.stringify(bot),
+          bot.id,
+        );
         return bot;
       }
       case "bot.delete": {
         getProfile(db, data.id);
-        if (db.prepare("SELECT id FROM tasks WHERE botId=? AND state IN ('running','cancelling','unknown')").get(data.id))
+        if (
+          db
+            .prepare(
+              "SELECT id FROM tasks WHERE botId=? AND state IN ('running','cancelling','unknown')",
+            )
+            .get(data.id)
+        )
           throw Error("Bot has an active or unconfirmed task");
         db.prepare("DELETE FROM profiles WHERE id=?").run(data.id);
-        db.prepare("UPDATE messages SET state='failed',updated=?,error='Recipient deleted' WHERE recipientId=? AND state='pending'").run(Date.now(),data.id);
+        db.prepare(
+          "UPDATE messages SET state='failed',updated=?,error='Recipient deleted' WHERE recipientId=? AND state='pending'",
+        ).run(Date.now(), data.id);
         db.prepare("INSERT INTO deleted_profiles VALUES (?)").run(data.id);
         return true;
       }
-      case "task.list": return db.prepare("SELECT * FROM tasks ORDER BY started DESC,id DESC").all();
-      case "task.get": return task(db, data.id);
+      case "task.list":
+        return db
+          .prepare("SELECT * FROM tasks ORDER BY started DESC,id DESC")
+          .all();
+      case "task.get":
+        return task(db, data.id);
       case "session.list":
-        return db.prepare(`SELECT sessionId,botId,agent,root,target, MAX(updated) AS updated, COUNT(*) AS tasks
-          FROM tasks GROUP BY sessionId,botId,agent,root,target ORDER BY updated DESC`).all();
+        return db
+          .prepare(
+            `SELECT sessionId,botId,agent,root,target, MAX(updated) AS updated, COUNT(*) AS tasks
+          FROM tasks GROUP BY sessionId,botId,agent,root,target ORDER BY updated DESC`,
+          )
+          .all();
       case "task.stop": {
         const row = task(db, data.id);
-        if (row.state !== "running" && row.state !== "cancelling") throw Error("Task is not running");
-        db.prepare("UPDATE tasks SET state='cancelling' WHERE id=?").run(data.id);
+        if (row.state !== "running" && row.state !== "cancelling")
+          throw Error("Task is not running");
+        db.prepare("UPDATE tasks SET state='cancelling' WHERE id=?").run(
+          data.id,
+        );
         return task(db, data.id);
       }
-      default: throw Error("Unknown service method");
+      default:
+        throw Error("Unknown service method");
     }
   });
 }
 function begin(q, credential) {
-  if (!engines.includes(q.agent) || typeof q.root !== "string" || !q.root) throw Error("Invalid engine or workspace");
-  return withDb(db => {
+  if (!engines.includes(q.agent) || typeof q.root !== "string" || !q.root)
+    throw Error("Invalid engine or workspace");
+  return withDb((db) => {
     expire(db);
     if (q.botId) getProfile(db, q.botId);
-    const id = randomUUID(), now = Date.now();
-    db.prepare(`INSERT INTO tasks (id,botId,agent,origin,root,target,sessionId,providerSession,state,started,updated)
-      VALUES (?,?,?,?,?,?,?,?,?,?,?)`).run(id,q.botId || null,q.agent,q.origin || "desktop",q.root,q.target || null,
-      q.sessionId || id,q.session || null,"running",now,now);
-    if (credential) db.prepare("INSERT INTO task_credentials VALUES (?,?)").run(digest(credential),id);
-    return task(db,id);
+    const id = randomUUID(),
+      now = Date.now();
+    db.prepare(
+      `INSERT INTO tasks (id,botId,agent,origin,root,target,sessionId,providerSession,state,started,updated)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
+    ).run(
+      id,
+      q.botId || null,
+      q.agent,
+      q.origin || "desktop",
+      q.root,
+      q.target || null,
+      q.sessionId || id,
+      q.session || null,
+      "running",
+      now,
+      now,
+    );
+    if (credential)
+      db.prepare("INSERT INTO task_credentials VALUES (?,?)").run(
+        digest(credential),
+        id,
+      );
+    if (credential && q.allowDelegation === true) {
+      if (!validCheck(q.delegationCheck))
+        throw Error("Delegation requires owner-approved verification argv");
+      db.prepare("INSERT INTO delegation_parents VALUES (?,?)").run(
+        id,
+        JSON.stringify(q.delegationCheck),
+      );
+    }
+    return task(db, id);
   });
 }
 function update(id, fn) {
-  return withDb(db => {
-    const row = task(db,id);
+  return withDb((db) => {
+    const row = task(db, id);
     if (!active.includes(row.state) && row.state !== "unknown") return row;
     const next = fn(row);
-    db.prepare("UPDATE tasks SET state=?,providerSession=?,updated=?,exitCode=?,error=? WHERE id=?")
-      .run(next.state,next.providerSession,Date.now(),next.exitCode,next.error,id);
-    if (!active.includes(next.state) && next.state !== "unknown") db.prepare("DELETE FROM task_credentials WHERE taskId=?").run(id);
-    return task(db,id);
+    db.prepare(
+      "UPDATE tasks SET state=?,providerSession=?,updated=?,exitCode=?,error=? WHERE id=?",
+    ).run(
+      next.state,
+      next.providerSession,
+      Date.now(),
+      next.exitCode,
+      next.error,
+      id,
+    );
+    if (!active.includes(next.state) && next.state !== "unknown")
+      db.prepare("DELETE FROM task_credentials WHERE taskId=?").run(id);
+    return task(db, id);
   });
 }
 function trackedRun(q, emit, runner) {
-  const credential = q.botId && !q.target ? randomBytes(32).toString("hex") : null;
+  const credential =
+    q.botId && !q.target ? randomBytes(32).toString("hex") : null;
   const entry = begin(q, credential);
-  let child, timer, cancelled = false, done = false;
+  let child,
+    timer,
+    cancelled = false,
+    done = false,
+    delegationRun;
   function finish(event) {
     if (done) return;
     if (event.done) {
       done = true;
       clearInterval(timer);
-      const final = update(entry.id, row => ({ ...row, state: cancelled && event.error ? (q.target ? "unknown" : "cancelled") : event.error ? "failed" : "completed",
-        exitCode: Number.isInteger(event.exitCode) ? event.exitCode : null, error: event.error ? "Agent execution failed; see original session output" : null }));
+      if (q.allowDelegation && credential) {
+        const abandoned = abandonDelegations(entry.id);
+        delegationRun?.cancel();
+        if (abandoned && !event.error)
+          event = {
+            ...event,
+            error: "Parent ended with unfinished delegations",
+          };
+      }
+      const final = update(entry.id, (row) => ({
+        ...row,
+        state:
+          cancelled && event.error
+            ? q.target
+              ? "unknown"
+              : "cancelled"
+            : event.error
+              ? "failed"
+              : "completed",
+        exitCode: Number.isInteger(event.exitCode) ? event.exitCode : null,
+        error: event.error
+          ? "Agent execution failed; see original session output"
+          : null,
+      }));
       event = { ...event, state: final.state };
     } else if (event.session) {
-      update(entry.id, row => ({ ...row, providerSession: String(event.session) }));
+      update(entry.id, (row) => ({
+        ...row,
+        providerSession: String(event.session),
+      }));
     }
     emit({ ...event, taskId: entry.id });
   }
   function kill() {
     if (done || cancelled) return;
     cancelled = true;
-    update(entry.id, row => ({ ...row, state: "cancelling" }));
+    update(entry.id, (row) => ({ ...row, state: "cancelling" }));
     child?.kill();
+    delegationRun?.cancel();
   }
   try {
     child = runner({ ...q, serviceCredential: credential }, finish);
-    if (!done) timer = setInterval(() => {
-      const row = update(entry.id, row => ({ ...row, state: row.state === "unknown" ? "running" : row.state }));
-      if (row.state === "cancelling") kill();
-    }, 500);
+    if (!done)
+      timer = setInterval(() => {
+        const row = update(entry.id, (row) => ({
+          ...row,
+          state: row.state === "unknown" ? "running" : row.state,
+        }));
+        if (row.state === "cancelling") kill();
+        if (
+          q.allowDelegation &&
+          credential &&
+          row.state === "running" &&
+          !delegationRun
+        ) {
+          const next = claimDelegation(entry.id);
+          if (next) {
+            delegationRun = require("./delegations.cjs").execute(next, q, {
+              getBot: (id) => service("bot.get", { id }),
+              start: (data, output) => trackedRun(data, output, runner),
+              record: recordDelegation,
+            });
+            delegationRun.done.then(
+              () => {
+                delegationRun = undefined;
+              },
+              (error) => {
+                console.error("Delegation persistence failed:", error.message);
+                delegationRun = undefined;
+              },
+            );
+          }
+        }
+      }, 500);
   } catch (error) {
     // Defer so existing desktop session maps have registered the handle.
     queueMicrotask(() => finish({ done: true, error: error.message }));
   }
-  return { id: entry.id, kill, write: (...args) => child?.write?.(...args), resize: (...args) => child?.resize?.(...args) };
+  return {
+    id: entry.id,
+    kill,
+    write: (...args) => child?.write?.(...args),
+    resize: (...args) => child?.resize?.(...args),
+  };
 }
 module.exports = { service, trackedRun };
