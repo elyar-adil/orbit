@@ -48,6 +48,30 @@ class SiteTest(unittest.TestCase):
         self.assertEqual(select_release(None)['release_tag'], FALLBACK)
         self.assertEqual(select_release({'error': 'rate limited'})['release_tag'], FALLBACK)
 
+    def test_new_draft_or_partial_preview_preserves_previous_public_downloads(self):
+        current = fixture('v2.0.14-preview.15')
+        candidate = fixture('v2.0.15-preview.16')
+        candidate['draft'] = True
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for incomplete in (candidate, {**candidate, 'draft': False, 'assets': candidate['assets'][:-1]}):
+                build(root, [incomplete, current], require_public=True)
+                for lang in ('index.html', 'zh/index.html'):
+                    text = (root / lang).read_text(encoding='utf-8')
+                    self.assertIn('v2.0.14-preview.15', text)
+                    self.assertNotIn('v2.0.15-preview.16', text)
+            candidate['draft'] = False
+            build(root, [current, candidate], require_public=True)
+            for lang in ('index.html', 'zh/index.html'):
+                text = (root / lang).read_text(encoding='utf-8')
+                self.assertIn('v2.0.15-preview.16', text)
+                self.assertNotIn('v2.0.14-preview.15', text)
+
+    def test_live_build_cannot_replace_website_on_release_api_failure(self):
+        for data in (None, {'error': 'rate limited'}, [], [{'draft': True}], [fixture(FALLBACK) | {'assets': []}]):
+            with self.assertRaises(ValueError):
+                select_release(data, require_public=True)
+
     def test_both_languages_links_and_output(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

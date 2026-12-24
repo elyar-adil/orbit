@@ -6,19 +6,72 @@ on:
       - 'site/**'
       - 'app-icon.svg'
       - '.github/workflows/pages.yml'
+  release:
+    types: [published, edited]
+  workflow_run:
+    # Releases published using GITHUB_TOKEN do not emit a new release-triggered
+    # workflow. Check the successful verified publisher's actual publish job.
+    workflows: [Publish verified desktop preview, Recover verified desktop preview]
+    branches: [main]
+    types: [completed]
   schedule:
-    # Refresh publicly published previews from the default branch.
+    # Backup for late asset uploads, missed events or transient API errors.
     - cron: '23 3,15 * * *'
   workflow_dispatch:
 permissions:
   contents: read
   pages: read
 concurrency:
-  group: uwa-pages
+  # A release is a tag, while Pages is restricted to main. Keep event
+  # preflights separate from deployment runs so skipped ones never cancel them.
+  group: uwa-pages-${{ (github.event_name == 'release' || github.event_name == 'workflow_run') && format('refresh-{0}', github.run_id) || 'deploy' }}
   cancel-in-progress: true
 jobs:
+  check-refresh:
+    if: >-
+      github.event_name == 'release' ||
+      (github.event_name == 'workflow_run' &&
+       github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.head_branch == 'main' &&
+       github.event.workflow_run.head_repository.full_name == github.repository)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      ready: ${{ steps.gate.outputs.ready }}
+    steps:
+      # Always use trusted default-branch gate code, never the release tag or
+      # an upstream artifact. Inspect upstream source metadata as JSON only.
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          persist-credentials: false
+      - name: Verify actual public release and publishing attempt
+        id: gate
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 site/release_sync.py >> "$GITHUB_OUTPUT"
+
+  refresh:
+    needs: check-refresh
+    if: needs.check-refresh.outputs.ready == 'true'
+    runs-on: ubuntu-latest
+    # Only this isolated, input-free dispatch needs Actions write permission.
+    # It has no repository contents write access and checks out no code.
+    permissions:
+      actions: write
+    steps:
+      - name: Refresh website from main
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run pages.yml --repo "$GITHUB_REPOSITORY" --ref main
+
   build:
-    if: github.ref == 'refs/heads/main'
+    if: >-
+      github.event_name != 'release' &&
+      github.event_name != 'workflow_run' &&
+      github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -29,11 +82,13 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh api "repos/$GITHUB_REPOSITORY/releases?per_page=30" > "$RUNNER_TEMP/uwa-releases.json" || rm -f "$RUNNER_TEMP/uwa-releases.json"
+          set -euo pipefail
+          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+            | jq 'add // []' > "$RUNNER_TEMP/uwa-releases.json"
       - name: Test and build static pages
         run: |
           python3 -m unittest discover -s site -p 'test_*.py'
-          python3 site/build.py --output _site --release-json "$RUNNER_TEMP/uwa-releases.json"
+          python3 site/build.py --output _site --release-json "$RUNNER_TEMP/uwa-releases.json" --require-public-release
       - name: Check mobile and desktop in Chromium
         run: python3 site/check-responsive.py --site _site --browser "$(command -v google-chrome)"
       - uses: actions/upload-pages-artifact@v3

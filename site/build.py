@@ -29,33 +29,43 @@ def links(tag):
             **{key: f'{REPOSITORY}/releases/download/{tag}/{name}' for key, name in assets.items()}}
 
 
-def select_release(releases):
-    """Ignore drafts, non-preview tags, incomplete packages and untrusted URLs."""
+def complete_preview(release):
+    """Return exact trusted package links only for a complete public preview."""
+    if not isinstance(release, dict) or release.get('draft') is not False or release.get('prerelease') is not True:
+        return None
+    tag = release.get('tag_name')
+    if not isinstance(tag, str) or not TAG.fullmatch(tag):
+        return None
+    desired = links(tag)
+    entries = release.get('assets')
+    if not isinstance(entries, list):
+        return None
+    uploaded = {a.get('browser_download_url') for a in entries if isinstance(a, dict)
+                and a.get('state') == 'uploaded' and isinstance(a.get('browser_download_url'), str)
+                and type(a.get('size')) is int and a['size'] > 0}
+    if not all(desired[k] in uploaded for k in ('mac_url', 'win_url', 'linux_url', 'checksum_url')):
+        return None
+    return desired
+
+
+def select_release(releases, *, require_public=False):
+    """Ignore drafts and partial previews; never downgrade a live build on API failure."""
     candidates = []
-    if not isinstance(releases, list):
-        return links(FALLBACK)
-    for release in releases:
-        if not isinstance(release, dict) or release.get('draft') is not False or release.get('prerelease') is not True:
-            continue
-        tag = release.get('tag_name')
-        if not isinstance(tag, str) or not TAG.fullmatch(tag):
-            continue
-        desired = links(tag)
-        entries = release.get('assets')
-        if not isinstance(entries, list):
-            continue
-        uploaded = {a.get('browser_download_url') for a in entries if isinstance(a, dict)
-                    and a.get('state') == 'uploaded' and isinstance(a.get('browser_download_url'), str)
-                    and isinstance(a.get('size'), int) and a['size'] > 0}
-        if not all(desired[k] in uploaded for k in ('mac_url', 'win_url', 'linux_url', 'checksum_url')):
-            continue
-        match = TAG.fullmatch(tag)
-        candidates.append((tuple(int(x) for x in match[1].split('.')) + (int(match[2]),), desired))
-    return max(candidates, key=lambda x: x[0])[1] if candidates else links(FALLBACK)
+    if isinstance(releases, list):
+        for release in releases:
+            desired = complete_preview(release)
+            if desired:
+                match = TAG.fullmatch(desired['release_tag'])
+                candidates.append((tuple(int(x) for x in match[1].split('.')) + (int(match[2]),), desired))
+    if candidates:
+        return max(candidates, key=lambda x: x[0])[1]
+    if require_public:
+        raise ValueError('No verified complete public preview; preserve the existing deployed website.')
+    return links(FALLBACK)
 
 
-def build(output, release_data=None):
-    selected = select_release(release_data)
+def build(output, release_data=None, *, require_public=False):
+    selected = select_release(release_data, require_public=require_public)
     texts = json.loads((ROOT / 'copy.json').read_text(encoding='utf-8'))
     template = Template((ROOT / 'index.template.html').read_text(encoding='utf-8'))
     output.mkdir(parents=True, exist_ok=True)
@@ -75,11 +85,15 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--release-json', type=Path)
+    parser.add_argument('--require-public-release', action='store_true',
+                        help='Fail rather than replacing the live site with an offline fallback.')
     args = parser.parse_args()
     release_data = None
     if args.release_json:
         try:
             release_data = json.loads(args.release_json.read_text(encoding='utf-8'))
         except (OSError, ValueError):
+            if args.require_public_release:
+                parser.error('Release metadata unavailable; preserve the existing deployed website.')
             print('Release metadata unavailable; using verified fallback preview.')
-    build(args.output, release_data)
+    build(args.output, release_data, require_public=args.require_public_release)
