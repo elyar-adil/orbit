@@ -230,3 +230,7 @@ ORB-096 为总体目标，以下为独立待验收项；P0 不得推迟至 Phase
 - ORB-080 / ORB-087 跨节点 Peer（明确配对的单向 CLI 预览）：源所有者生成绑定实际源 Bot、Git 与唯一主会话的签名路由，目标所有者独立批准实际收件 Bot 主会话和 Git 绑定，源所有者显式启用已核对的目标加密公钥；真实任务凭据持久签名/加密信封与稳定 ID，独立派生密钥认证执行回执，源 daemon 按原消息对账、目标签名校验与 Git admission 后才由原收件箱领取。源节点、本地同 ID 与目标区分，无隐式反向路由或任意任务地址，未知提交不造新消息；源端取消、GUI 配对及真实物理节点/模型待验收。详见 [Peer 方案](checks/PEER-ROUTES.md)。
 
 - ORB-085 / ORB-086 / ORB-087 / ORB-088：**远程常驻 Uwa Server 为必需目标**。现有 SSH 已可安装匹配 runtime、私有 loopback daemon/SQLite、独立远程执行及断线保留；不足是每次 RPC 都启动 SSH 和 CLI、缺乏持续连接和安全版本生命周期。下一步为显式信任远端 Server 指纹、同一连接签名挑战及版本/能力握手后才发送敏感数据，持久多路有界 RPC、读操作重连、未知变更以原 ID/key 对账、禁止验证失败后降级；随后安装/更新/回滚、独立队列/协作、可观测性及 GUI 信任流程。验收采用真实双 loopback SSH 节点、冷启动/复用/断线/版本/身份、后台任务继续、连接次数和实际延迟，暂不宣称胜过其他产品。详见 [Server 设计与验收](checks/REMOTE-SERVER.md)。
+
+- ORB-085 / ORB-086 第二阶段（开发中、独立预览验收）：桌面 SSH 项目提供 Uwa Server 安装/启动与独立指纹验证一次性流程，显式授权、同次 SSH bootstrap 核对实际节点、安装后重新连接核对同一节点；已配对项目自动健康检查、长连接复用、明确身份/离线/版本异常、历史 pin 即使解除也不允许降级。下一阶段需补齐事务化版本升级/回滚，不能覆盖活跃 runtime 或丢弃数据。详见 [Server 设计与验收](checks/REMOTE-SERVER.md)。
+
+- ORB-085 / ORB-086 第三阶段：精确已发布 2.0.17 Linux SSH runtime 明确维护升级（部分验收）。已实现版本文件核对、实际节点绑定、关闭旧客户端的明确维护授权、active/pending/unknown 拒绝、私有 journal、原 runtime 暂存与原子交换、SQLite 保留、新 daemon health 之前拒绝执行、失败安全回滚和中断同次核对。真实双 OpenSSH + Electron 验证旧历史/任务/队列不变与原 key 不重复执行。更老/未知 runtime 和已固定 Server key 的未来版本需独立认证维护协议；默认强制化及原生/物理/真实模型待验收。详见 [Server 设计与验收](checks/REMOTE-SERVER.md)。

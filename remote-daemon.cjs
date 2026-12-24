@@ -60,7 +60,7 @@ function exchange(target, port, payload) {
       bin,
       args,
       {
-        timeout: 35000,
+        timeout: payload.method==="upgrade"?105000:35000,
         maxBuffer: 4 * 1024 * 1024,
         windowsHide: true,
       },
@@ -90,21 +90,28 @@ function exchange(target, port, payload) {
     child.stdin.end(JSON.stringify(payload));
   });
 }
-async function remoteService(method, target, port) {
+async function remoteService(method, target, port, expectedInstallNode = undefined) {
   if (!target) throw Error("SSH target is required");
   if (!["start", "status", "stop"].includes(method))
     throw Error("Unsupported remote service method");
   const { files, manifest } = bundle();
   // Repeat connects send only the manifest, not the executable bundle.
   if (method === "start") {
-    const probe = await exchange(target, port, { method: "probe", manifest });
+    const installGuard=expectedInstallNode===undefined?{}:{expectedInstallNode};
+    const probe = await exchange(target, port, { method: "probe", manifest, ...installGuard });
     return exchange(target, port, {
       method,
       manifest,
+      ...installGuard,
       ...(!probe.installed ? { files } : {}),
     });
   }
   return exchange(target, port, { method, manifest });
+}
+async function remoteMaintenance(target,port,nodeId,upgrade=false){
+  const {files,manifest}=bundle();
+  return exchange(target,port,{method:upgrade?"upgrade":"inspect-version",manifest,expectedNode:nodeId,
+    ...(upgrade?{files,authorized:true}:{})});
 }
 async function remoteRpc(target, port, argv, expectedNode) {
   if (!target) throw Error("SSH target is required");
@@ -269,6 +276,7 @@ function executeRemote(record, _parent, api, limits = {}) {
   };
 }
 module.exports = {
+  remoteMaintenance,
   remoteService,
   remoteRpc,
   runtimeManifest:()=>bundle().manifest,

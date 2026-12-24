@@ -399,3 +399,5 @@ When the repository's Actions integration receives HTTP 403 for release creation
 ### 远程常驻 Uwa Server（第一阶段）
 
 现有 SSH bootstrap 已由显式 SSH 所有者权限安装远端 runtime 并启动私有 loopback daemon，远端 Bot/主会话/独立任务及队列不依赖桌面进程。新增显式验证 Server Ed25519 指纹后的长连接：同一 SSH stream 签名挑战绑定双方临时 X25519 公钥/nonce、节点与实际 runtime/能力；应用帧双向 AEAD/序号认证，不在验证前发送正文。已配置的节点/别名 pin 失败不降级，读取可重新连接，未知变更必须以原 durable key 对账。新连接使用受限主会话/任务队列 RPC，不新增任意 shell。CLI：uwa server key / trust / pins / status / call / batch，详见 [远程 Server 设计与验收](checks/REMOTE-SERVER.md)。当前未 pin 的旧项目保留兼容路径，必需 Server 默认化、显式指纹 UI、更新回滚仍需后续验收。
+
+桌面 Server 向导：在 SSH 工作区明确授权一次安装/启动，经独立可信远端终端核验指纹后固定身份并自动检查、重连；已配对项目即使解除 pin 也不降级。对于精确已发布 2.0.17 Linux SSH runtime，向导提供明确授权的离线维护升级：关闭旧客户端，待任务、排队、未知状态全部对账后，核对文件、健康与身份、保留旧 runtime、原 SQLite/队列/历史；失败且安全时恢复旧 runtime，断线后同次维护可恢复，随后独立验证 Server 指纹。不是热升级，不强制终止任何任务；更老/无法核验或已另行配对的版本仍拒绝此旧版迁移，需保留原客户端。详见上述验收记录。

@@ -14,6 +14,9 @@ const runtime = require("./remote-daemon.cjs").runtimeFingerprint();
 const handles = new Map();
 const workerJobs = new Map();
 let peerRelaying = false;
+// A staged remote runtime may start only for health verification until the
+// private upgrade journal is atomically removed. No work is admitted.
+const maintenance=()=>fs.existsSync(path.join(path.dirname(dir),"remote-upgrade.json"));
 let ownsLock = false,
   stopping = false,
   inboxTimer;
@@ -42,7 +45,7 @@ function authorized(value) {
 // At most one network operation in flight. Every retry uses the same signed
 // packet or a receipt-only query. No transport exception is a delivery ACK.
 async function kickPeer(){
-  if(stopping||peerRelaying)return;
+  if(stopping||peerRelaying||maintenance())return;
   peerRelaying=true;
   let row;
   try{
@@ -59,7 +62,7 @@ async function kickPeer(){
   }finally{peerRelaying=false;}
 }
 function kickInbox() {
-  if (stopping) return;
+  if (stopping||maintenance()) return;
   try {
     // Bound dispatch work per tick, independent recipients can run concurrently.
     for (let i = 0; i < 4; i++) {
@@ -94,6 +97,7 @@ function action(method, data) {
     clearInterval(inboxTimer);
     return { stopped: true };
   }
+  if(maintenance())throw Error("Remote runtime in maintenance; no task admission");
   if (method === "worker.start") {
     if (stopping) throw Error("Daemon is stopping");
     const q = { ...data };

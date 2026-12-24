@@ -590,3 +590,15 @@ body > article > header button svg {width: 15px;height: 15px;stroke-width: 1.75}
 .remote-queue-row small {flex:none;color:var(--muted)}
 .remote-queue-row button {height:26px;padding:2px 6px;font-size:11px}
 .remote-queue-pause {color:var(--muted);font-size:11px}
+
+/* Remote Server enrollment and verified runtime status. */
+#records .remote-server-panel {margin:5px 4px 10px;padding:9px;border:1px solid var(--line);border-radius:9px;background:var(--panel);font-size:11px}
+#records .remote-server-top {display:flex;align-items:center;justify-content:space-between;gap:5px}
+#records .remote-server-state {color:var(--muted);white-space:nowrap}
+#records .remote-server-panel[data-server-state=ready] .remote-server-state {color:#289264}
+#records .remote-server-description {color:var(--muted);line-height:1.4;margin:6px 0;overflow-wrap:anywhere}
+#records .remote-server-actions {display:flex;flex-wrap:wrap;gap:4px}
+#records .remote-server-actions button {width:auto;min-height:25px;font-size:11px;padding:3px 6px;gap:3px}
+#records .remote-server-actions svg {width:12px;height:12px}
+.server-verify-guidance {font-size:12px;line-height:1.5;color:var(--muted);overflow-wrap:anywhere}
+.server-verify-guidance div {margin:5px 0 8px}.server-verify-guidance code {display:block;user-select:text;color:var(--ink);font-size:11px}

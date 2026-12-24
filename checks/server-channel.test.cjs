@@ -9,6 +9,7 @@ test("explicit server pin, same-session key proof and directional authenticated 
   assert(!JSON.stringify(key).includes("PRIVATE KEY"));
   assert.deepEqual(service("server.key"),key);
   assert.equal(service("server.lookup",endpoint),null);
+  assert.deepEqual(service("server.policy",endpoint),{pin:null,required:false});
   assert.throws(()=>service("server.pin",{...endpoint,publicKey:key.publicKey,fingerprint:"0".repeat(64)}),/fingerprint required/);
   const pin=service("server.pin",{...endpoint,publicKey:key.publicKey,fingerprint:key.fingerprint});
   assert.deepEqual(service("server.lookup",endpoint),pin);
@@ -53,4 +54,6 @@ test("explicit server pin, same-session key proof and directional authenticated 
   assert.throws(()=>c.decode(reply),/replayed/);
   assert(service("server.unpin",endpoint).removed);
   assert.equal(service("server.lookup",endpoint),null);
+  assert.deepEqual(service("server.policy",endpoint),{pin:null,required:true});
+  assert.throws(()=>service("server.policy",endpoint,{credential:cred}),/credential/);
 });

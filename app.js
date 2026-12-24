@@ -306,6 +306,7 @@ async function connect(config) {
   if(seq!==connecting)return;
   show(p);
   panel();
+  if(p.target)void checkRemoteServer(p);
   return p;
 }
 function sidebar() {
@@ -1687,9 +1688,111 @@ function sidebarPendingCount(g) {
 // catalog and the legacy SSH provider task path. Never persist their private
 // transcript in local desktop IndexedDB or infer identity from a Bot name.
 const remotePrimaryCatalogs=new Map();
-const remoteCatalogKey=p=>JSON.stringify([p.binding?.nodeId,p.binding?.root,p.binding?.repoRoot,p.binding?.base,p.binding?.branch]);
+const remoteCatalogKey=p=>JSON.stringify([p.target,String(p.port||""),p.binding?.nodeId,p.binding?.root,p.binding?.repoRoot,p.binding?.base,p.binding?.branch]);
 const remotePrimaryReady=p=>!!(p.target&&p.binding?.nodeId&&p.binding?.repoRoot&&p.root===p.binding.root&&/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(p.binding.base||""));
-function remoteSnapshot(p){return {target:p.target,port:p.port,root:p.root,binding:{...p.binding}};}
+function remoteSnapshot(p){return {target:p.target,port:p.port,root:p.root,binding:{...p.binding},serverRequired:!!p.serverRequired};}
+const remoteServers=new Map();
+const serverEndpointKey=p=>JSON.stringify([p.target,String(p.port||""),p.binding?.nodeId||null]);
+const serverSnapshot=p=>({target:p.target,port:p.port,root:p.root,binding:p.binding?{...p.binding}:null,serverRequired:!!p.serverRequired});
+function rememberServerRequired(p){
+  if(p.serverRequired)return;
+  p.serverRequired=true;
+  localStorage.projects=JSON.stringify(projects);
+}
+function updateServer(p,id,next){
+  if(serverEndpointKey(p)!==id)return;
+  remoteServers.set(id,next);
+  if(next.required)rememberServerRequired(p);
+  if(current===p){records(p);paint();}
+}
+async function checkRemoteServer(p){
+  if(!p.target)return;
+  const id=serverEndpointKey(p);
+  if(remoteServers.get(id)?.busy)return;
+  const previous=remoteServers.get(id);
+  updateServer(p,id,{...previous,busy:true});
+  try{updateServer(p,id,await api(serverSnapshot(p),"remoteServerStatus"));}
+  catch(error){updateServer(p,id,{state:"degraded",required:!!p.serverRequired,error:String(error.message||error)});}
+}
+function verifyRemoteServer(p){
+  if(!p.binding?.nodeId)return notice("请先连接已经初始化的 SSH 节点");
+  const id=serverEndpointKey(p),snapshot=serverSnapshot(p);
+  modal("验证 Uwa Server", [["fingerprint","独立核验的 SHA-256 指纹（64 位）",""]],async values=>{
+    if(serverEndpointKey(p)!==id||current!==p)throw Error("SSH 端点已变化，请重新打开设置");
+    const fingerprint=values.fingerprint.trim().toLowerCase();
+    if(!/^[a-f0-9]{64}$/.test(fingerprint))throw Error("请输入从可信远端终端独立核验的完整指纹");
+    const result=await api(snapshot,"remoteServerTrust",{fingerprint});
+    updateServer(p,id,result);
+    if(result.state==="ready")notice("Uwa Server 已验证，后续使用加密长连接");
+  });
+  const fields=$("#fields"),guidance=document.createElement("div");
+  guidance.className="server-verify-guidance";
+  el("div",guidance,"请从你独立信任的远端终端取得节点 "+p.binding.nodeId+" 的指纹，不要从未知或更换过的 SSH 别名直接复制。");
+  el("code",guidance,"node ~/.uwa/remote-runtime/cli.cjs server key");
+  el("div",guidance,"仅复制 fingerprint 字段。验证一次后，正常 Bot 连接自动复用固定身份。");
+  fields.prepend(guidance);
+}
+async function installRemoteServer(p){
+  const id=serverEndpointKey(p),snapshot=serverSnapshot(p);
+  if(!confirm("在 "+remoteLabel(p)+" 的 SSH 用户主目录安装/启动 Uwa Server？\n使用已信任的 SSH 主机密钥，安装私有匹配版本，不会覆盖已有不兼容版本。"))return;
+  const installing={state:"setup",busy:true};
+  updateServer(p,id,installing);
+  try{
+    const installed=await api(snapshot,"remoteServerInstall",{authorized:true});
+    if(remoteServers.get(id)===installing)remoteServers.set(id,{state:"setup"});
+    if(current!==p||serverEndpointKey(p)!==id)return;
+    const connected=await connect(p);
+    if(connected&&current===connected&&connected.binding?.nodeId===installed.nodeId)verifyRemoteServer(connected);
+    else notice("Server 已启动，但重新连接未确认同一节点，请核对 SSH 端点后再验证指纹。");
+  }catch(error){updateServer(p,id,{state:"setup",error:String(error.message||error)});}
+  finally{if(remoteServers.get(id)===installing)updateServer(p,id,{state:"setup"});}
+}
+async function upgradeRemoteServer(p){
+  const id=serverEndpointKey(p),snapshot=serverSnapshot(p);
+  if(!confirm("在 "+remoteLabel(p)+" 上执行 Uwa Server 维护升级？\n仅支持已核验完整的 2.0.17 runtime。请先关闭其他旧客户端，等待所有活动、排队及未确认任务结束。不会强制终止任务、覆盖活跃安装或删除数据。失败时仅在安全核对后恢复旧 runtime。"))return;
+  updateServer(p,id,{state:"upgrade",busy:true});
+  try{
+    const result=await api(snapshot,"remoteServerUpgrade",{authorized:true});
+    if(current!==p||serverEndpointKey(p)!==id)return;
+    updateServer(p,id,{state:"setup",version:{state:"matching"}});
+    const connected=await connect(p);
+    if(connected&&current===connected&&connected.binding?.nodeId===result.nodeId)verifyRemoteServer(connected);
+    else notice("升级后未确认原节点，请核对 SSH 端点。");
+  }catch(error){updateServer(p,id,{state:"upgrade",error:String(error.message||error)});}
+}
+function remoteServerSection(p,box,control){
+  const id=serverEndpointKey(p),state=remoteServers.get(id),panel=el("div",box);
+  panel.className="remote-server-panel";
+  panel.dataset.serverState=state?.busy?"checking":state?.state||"checking";
+  const top=row(panel,"remote-server-top");
+  el("strong",top,"Uwa Server");
+  const failure=String(state?.error||"");
+  const degraded=/runtime|integrity|version/i.test(failure)?"版本不匹配":/disconnected|unavailable|timed out|not running/i.test(failure)?"离线 / 未确认":"身份或服务异常";
+  const label=state?.busy?"核对中":({setup:"未验证",upgrade:"需维护升级",incompatible:"不兼容版本",repair:"需重新验证",ready:"已验证 · 在线",degraded}[state?.state]||"核对中");
+  el("small",top,label).className="remote-server-state";
+  const desc=el("div",panel);desc.className="remote-server-description";
+  if(state?.state==="ready"){
+    desc.textContent="加密长连接 · 协议 "+state.protocol+" · "+state.capabilities.length+" 项能力";
+    desc.title="节点 "+state.pin.nodeId+"\n指纹 "+state.pin.fingerprint+"\n运行时 "+state.status.runtime;
+  }else desc.textContent=state?.error|| (state?.state==="upgrade"?"支持 2.0.17 明确维护升级；先结束旧客户端和任务。":state?.state==="incompatible"?"无法核验此旧 runtime；请保留原客户端和数据，不要覆盖。":(p.serverRequired||state?.required)?"需固定身份连接，旧传输已禁用。":"完成一次安装和独立指纹验证，启用驻留 Server。");
+  const actions=row(panel,"remote-server-actions");
+  const check=control(btn(actions,"refresh-cw","核对",()=>void checkRemoteServer(p)),id,"server-check");
+  check.disabled=!!state?.busy;
+  check.title="核对固定身份、兼容版本与远端服务状态";
+  if(state?.state==="setup"&&!p.serverRequired&&!state.required){
+    const install=control(btn(actions,"download","安装 / 启动",()=>void installRemoteServer(p)),id,"server-install");
+    install.disabled=!!state.busy;
+  }
+  if(state?.state==="upgrade"&&!p.serverRequired&&!state.required){
+    const upgrade=control(btn(actions,"download","维护升级",()=>void upgradeRemoteServer(p)),id,"server-upgrade");
+    upgrade.disabled=!!state.busy;
+  }
+  if(p.binding?.nodeId&&["setup","repair"].includes(state?.state)){
+    const trust=control(btn(actions,"shield-check","验证指纹",()=>verifyRemoteServer(p)),id,"server-trust");
+    trust.disabled=!!state.busy;
+  }
+}
+
 async function readRemotePrimaryCatalog(p){
   if(!remotePrimaryReady(p))return notice("需要已验证并提交的 SSH Git 工作区");
   const id=remoteCatalogKey(p),snapshot=remoteSnapshot(p);
@@ -1733,6 +1836,7 @@ async function createRemoteTask(p,bot){
 }
 function remotePrimarySection(p,box,control){
   if(!p.target)return;
+  remoteServerSection(p,box,control);
   const heading=row(box,"sidebar-section-heading remote-primary-heading");
   el("strong",heading,"SSH Bots");
   const ready=remotePrimaryReady(p),id=remoteCatalogKey(p),state=remotePrimaryCatalogs.get(id);

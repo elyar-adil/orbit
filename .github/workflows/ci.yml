@@ -28,7 +28,11 @@ jobs:
       - run: npm run build
       - run: UWA_PINNED_GUI=1 bash checks/remote-ssh-ci.sh
       - name: Verify authenticated persistent remote Server on two real SSH listeners
-        run: bash checks/server-ssh-ci.sh
+        run: UWA_SERVER_GUI=1 bash checks/server-ssh-ci.sh
+      - name: Verify explicit maintenance upgrade from published Uwa 2.0.17
+        run: |
+          git fetch --depth 1 origin de7bf43f9c495e152088981c70666d9b95421ede
+          UWA_SERVER_GUI=1 bash checks/server-upgrade-ssh-ci.sh
       - run: xvfb-run -a node_modules/.bin/electron --no-sandbox checks/team.cjs
       - run: xvfb-run -a node_modules/.bin/electron --no-sandbox checks/memory-desktop.cjs
       - run: xvfb-run -a node checks/daemon-desktop.cjs

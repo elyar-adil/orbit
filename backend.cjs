@@ -63,7 +63,66 @@ function command({ target, root, port, binding }, interactive = false, args = []
   ];
 }
 
+// The trust store is local owner state; a missing existing store is not a
+// fresh client. History prevents an old saved renderer snapshot or explicit
+// unpin from silently downgrading this endpoint to plaintext legacy RPC.
+function serverPolicy(q){
+  const server=require("./service.cjs"),fs=require("node:fs"),dir=server.serviceDir(),file=require("node:path").join(dir,"state.sqlite");
+  try{fs.lstatSync(file);}
+  catch(error){
+    if(error.code!=="ENOENT")throw error;
+    try{fs.lstatSync(dir);throw Error("Remote server trust store missing; explicitly verify the intended server");}
+    catch(dirError){if(dirError.code!=="ENOENT")throw dirError;return {pin:null,required:!!q.serverRequired};}
+  }
+  const policy=server.service("server.policy",{target:q.target,port:q.port,nodeId:q.binding?.nodeId||"unbound"});
+  return {...policy,required:!!q.serverRequired||policy.required};
+}
+const publicPin=p=>p?{nodeId:p.nodeId,fingerprint:p.fingerprint,created:p.created}:null;
+async function serverHealth(q){
+  const policy=serverPolicy(q),pin=policy.pin;
+  if(!pin){
+    if(policy.required)return {state:"repair",required:true};
+    if(!q.binding?.nodeId)return {state:"setup",required:false};
+    try{
+      const version=await require("./remote-daemon.cjs").remoteMaintenance(q.target,q.port,q.binding.nodeId);
+      if(version.nodeId!==q.binding.nodeId)throw Error("SSH version inspection identity mismatch");
+      return {state:["upgradeable","interrupted"].includes(version.state)?"upgrade":version.state==="incompatible"?"incompatible":"setup",required:false,version};
+    }catch(error){return {state:"setup",required:false,error:String(error.message||error)};}
+  }
+  const info={required:true,pin:publicPin(pin)};
+  try{
+    const status=await require("./remote-channel.cjs").request(pin,"server.status",{});
+    const identity=require("./server-identity.cjs");
+    if(status.nodeId!==pin.nodeId||status.runtime!==require("./remote-daemon.cjs").runtimeFingerprint()||status.daemon!=="running")
+      throw Error("Remote server health identity/version mismatch");
+    return {...info,state:"ready",status,protocol:identity.PROTOCOL,capabilities:identity.CAPABILITIES};
+  }catch(error){return {...info,state:"degraded",error:String(error.message||error)};}
+}
+async function setupServer(q){
+  if(q.op==="remoteServerStatus")return serverHealth(q);
+  const policy=serverPolicy(q),remote=require("./remote-daemon.cjs"),server=require("./service.cjs");
+  if(q.op==="remoteServerUpgrade"){
+    if(q.authorized!==true||policy.required||!q.binding?.nodeId||q.root!==q.binding.root)
+      throw Error("Explicit offline maintenance of an unpaired observed node required");
+    return remote.remoteMaintenance(q.target,q.port,q.binding.nodeId,true);
+  }
+  if(q.op==="remoteServerInstall"){
+    if(q.authorized!==true||policy.required)throw Error("Explicit first-install authorization required; paired servers cannot install via an unverified channel");
+    return remote.remoteService("start",q.target,q.port,q.binding?.nodeId||null);
+  }
+  if(!q.binding?.nodeId||q.root!==q.binding.root)throw Error("Reconnect to the intended SSH node before fingerprint verification");
+  if(q.op==="remoteServerTrust"){
+    if(!/^[a-f0-9]{64}$/.test(q.fingerprint||""))throw Error("Independently verified server fingerprint required");
+    // Only public identity data travels on this one-shot setup request.
+    const result=await remote.remoteRpc(q.target,q.port,["server","key"],q.binding.nodeId);
+    if(result.nodeId!==q.binding.nodeId||result.result?.nodeId!==q.binding.nodeId)throw Error("Remote server key node mismatch");
+    server.service("server.pin",{target:q.target,port:q.port,nodeId:q.binding.nodeId,publicKey:result.result.publicKey,fingerprint:q.fingerprint});
+    return serverHealth(q);
+  }
+  throw Error("Unsupported Server setup operation");
+}
 function request(q) {
+  if (["remoteServerStatus","remoteServerTrust","remoteServerInstall","remoteServerUpgrade"].includes(q.op))return setupServer(q);
   if (q.op === "service") return require("./service.cjs").service(q.method, q.data);
   const primaryOps={remotePrimaryCatalog:"catalog",remoteTaskCreate:"task-create",remotePrimaryView:"view",remotePrimaryEnqueue:"enqueue",
     remotePrimaryWithdraw:"withdraw",remotePrimaryStop:"stop",remotePrimaryResume:"resume"};
@@ -80,25 +139,13 @@ function request(q) {
     if(verb==="enqueue")args.push("--body="+q.body,"--key="+q.requestKey);
     if(["withdraw","stop"].includes(verb))args.push("--queue-id="+q.queueId);
     async function transport(){
-      let pin;
-      try{
-        const server=require("./service.cjs");
-        // A standalone legacy client with no local service yet must not
-        // create state merely to check for a pin.
-        const fs=require("node:fs"),dir=server.serviceDir(),file=require("node:path").join(dir,"state.sqlite");
-        let empty=false;
-        try{fs.lstatSync(file);}
-        catch(error){
-          if(error.code!=="ENOENT")throw error;
-          try{fs.lstatSync(dir);throw Error("Remote server trust store missing; explicitly verify the intended server");}
-          catch(dirError){if(dirError.code!=="ENOENT")throw dirError;empty=true;}
-        }
-        pin=empty?null:server.service("server.lookup",{target:q.target,port:q.port,nodeId:binding.nodeId});
+      let policy;
+      try{policy=serverPolicy(q);}catch(error){error.known=true;throw error;}
+      const pin=policy.pin;
+      if(!pin){
+        if(policy.required)throw Object.assign(Error("Previously paired Uwa Server requires independent key verification; legacy transport disabled"),{known:true});
+        return require("./remote-daemon.cjs").remoteRpc(q.target,q.port,args,binding.nodeId);
       }
-      catch(error){error.known=true;throw error;}
-      // Existing projects without an explicit server pin retain the legacy
-      // path. A configured pin must never fall back on proof/transport failure.
-      if(!pin)return require("./remote-daemon.cjs").remoteRpc(q.target,q.port,args,binding.nodeId);
       const methods={catalog:"primary.desktopCatalog",view:"primary.desktopView","task-create":"primary.desktopTaskCreate",
         enqueue:"primary.queueEnqueue",withdraw:"primary.queueWithdraw",stop:"primary.queueStop",resume:"primary.queueResume"};
       const data={binding:{nodeId:binding.nodeId,root:binding.root,repoRoot:binding.repoRoot,base:binding.base,branch:binding.branch}};

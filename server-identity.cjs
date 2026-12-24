@@ -10,6 +10,9 @@ CREATE TABLE IF NOT EXISTS server_pins (
   publicKey TEXT NOT NULL, fingerprint TEXT NOT NULL, created INTEGER NOT NULL,
   PRIMARY KEY(target,port)
 );
+CREATE TABLE IF NOT EXISTS server_pin_history (
+  target TEXT NOT NULL, port TEXT NOT NULL, PRIMARY KEY(target,port)
+);
 `;
 const PROTOCOL=1;
 const READS=["server.status","node.info","workspace.inspect","primary.desktopCatalog","primary.desktopView"];
@@ -71,8 +74,9 @@ function service(db,method,data,actor,deps){
   if(method==="server.pins")return db.prepare("SELECT * FROM server_pins ORDER BY rowid").all();
   const e=endpoint(data);
   const prior=db.prepare("SELECT * FROM server_pins WHERE target=? AND port=?").get(e.target,e.port);
-  if(method==="server.lookup"){
+  if(method==="server.lookup"||method==="server.policy"){
     if(prior&&prior.nodeId!==e.nodeId)throw Error("SSH alias already pinned to another server node; explicitly verify a new pin");
+    if(method==="server.policy")return {pin:prior||null,required:!!prior||!!db.prepare("SELECT 1 FROM server_pin_history WHERE target=? AND port=?").get(e.target,e.port)};
     return prior||null;
   }
   if(method==="server.pin"){
@@ -81,13 +85,16 @@ function service(db,method,data,actor,deps){
     if(prior){
       if(prior.nodeId!==e.nodeId||prior.publicKey!==key||prior.fingerprint!==fp)
         throw Error("Server pin changed; explicitly unpin and verify the intended new key");
+      db.prepare("INSERT OR IGNORE INTO server_pin_history VALUES (?,?)").run(e.target,e.port);
       return prior;
     }
     db.prepare("INSERT INTO server_pins VALUES (?,?,?,?,?,?)").run(e.target,e.port,e.nodeId,key,fp,Date.now());
+    db.prepare("INSERT OR IGNORE INTO server_pin_history VALUES (?,?)").run(e.target,e.port);
     return db.prepare("SELECT * FROM server_pins WHERE target=? AND port=?").get(e.target,e.port);
   }
   if(method==="server.unpin"){
     if(!prior||prior.nodeId!==e.nodeId)throw Error("No matching verified server pin");
+    db.prepare("INSERT OR IGNORE INTO server_pin_history VALUES (?,?)").run(e.target,e.port);
     db.prepare("DELETE FROM server_pins WHERE target=? AND port=?").run(e.target,e.port);
     return {nodeId:e.nodeId,target:e.target,port:e.port,removed:true};
   }

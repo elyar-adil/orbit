@@ -95,7 +95,17 @@ fi
 grep -qi 'host key' "$temp/bad-result"
 test ! -e "$temp/home/.uwa"
 export UWA_SSH_CONFIG="$temp/client"
-node cli.cjs service start --ssh uwa-ci > "$temp/first" || { cat "$temp/first" "$temp/sshd.log"; exit 1; }
+# Guided desktop API uses an explicit install authorization and verifies an
+# unregistered endpoint in both probe and start before mutation.
+UWA_STATE_DIR="$temp/guided-client" node - <<'NODE' > "$temp/first"
+const assert=require("node:assert/strict"),backend=require("./backend.cjs");
+(async()=>{
+  const q={op:"remoteServerInstall",target:"uwa-ci",root:"~"};
+  await assert.rejects(backend.request(q),/authorization/);
+  const result=await backend.request({...q,authorized:true});
+  console.log(JSON.stringify(result));
+})().catch(e=>{console.error(e);process.exitCode=1});
+NODE
 node cli.cjs service start --ssh uwa-ci > "$temp/second"
 node cli.cjs service status --ssh uwa-ci > "$temp/status"
 python3 - "$temp" <<'PY'
@@ -230,4 +240,12 @@ p=Path(sys.argv[1]);root=sys.argv[2]
 b=dict(nodeId=sys.argv[3],root=root,repoRoot=root,base=subprocess.check_output(["git","-C",root,"rev-parse","HEAD"],text=True).strip(),branch="main")
 (p/"server-fixture.json").write_text(json.dumps(dict(binding=b,node2=sys.argv[4],botId=sys.argv[5],primaryId=sys.argv[6],root=root,dir=str(p))))
 PYCODE
+if [[ "${UWA_SERVER_GUI:-0}" == 1 ]]; then
+  export UWA_SERVER_SETUP_FIXTURE="$temp/server-fixture.json"
+  if [[ "${UWA_HEADLESS:-0}" == 1 ]]; then
+    node_modules/.bin/electron --no-sandbox --headless --ozone-platform=headless --ozone-override-screen-size=1360,880 checks/server-setup-desktop.cjs
+  else
+    xvfb-run -a node_modules/.bin/electron --no-sandbox checks/server-setup-desktop.cjs
+  fi
+fi
 node checks/server-channel-ssh.cjs "$temp/server-fixture.json"
