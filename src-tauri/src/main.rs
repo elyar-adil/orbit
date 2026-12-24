@@ -53,6 +53,11 @@ async fn select_path(app: tauri::AppHandle, purpose: String) -> Option<String> {
 }
 
 #[tauri::command]
+fn desktop_info() -> Value {
+    json!({ "platform": std::env::consts::OS, "arch": std::env::consts::ARCH })
+}
+
+#[tauri::command]
 fn workspace(app: tauri::AppHandle) -> Result<String, String> {
     let root = app.path().home_dir().map_err(|error| error.to_string())?.join(".uwa").join("workspace");
     std::fs::create_dir_all(&root).map_err(|error| error.to_string())?;
@@ -126,7 +131,7 @@ fn main() {
             app.manage(Backend { input: Mutex::new(input), pending, next: AtomicU64::new(1) });
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![backend, select_path, workspace, export_view, open_source])
+        .invoke_handler(tauri::generate_handler![backend, select_path, workspace, export_view, open_source, desktop_info])
         .run(tauri::generate_context!())
         .expect("Could not start Uwa");
 }

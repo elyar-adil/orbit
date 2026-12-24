@@ -34,6 +34,7 @@ if (!window.uwa && window.__TAURI_INTERNALS__) {
   });
   window.uwa = {
     mac: /Mac/.test(navigator.platform),
+    desktopInfo: () => invoke("desktop_info"),
     hosts: () => backend("hosts"),
     saveHost: (data) => backend("saveHost", data),
     request: (data) => backend("request", data),

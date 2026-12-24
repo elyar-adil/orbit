@@ -9,6 +9,7 @@ ipc.on("output", (_, key, data) => {
 });
 contextBridge.exposeInMainWorld("uwa", {
   mac: process.platform === "darwin",
+  desktopInfo: () => ipc.invoke("desktopInfo"),
   hosts: () => ipc.invoke("hosts"),
   saveHost: (q) => ipc.invoke("saveHost", q),
   keyPath: () => ipc.invoke("keyPath"),

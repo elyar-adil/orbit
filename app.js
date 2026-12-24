@@ -1,4 +1,6 @@
 import { confirmOwner } from "./confirm-owner.js";
+import { prepareServerOnConnect, serverInstallInFlight } from "./ssh-connect.js";
+import "./ssh-connect.css";
 import { chatTimelines } from "./timeline.js";
 import { recordTool, activity } from "./activity.js";
 import { contacts, addContact } from "./contacts.js";
@@ -89,7 +91,10 @@ window.onunhandledrejection = (e) => notice(e.reason);
 async function api(p, op, extra = {}) {
   return window.uwa.request({ ...p, op, ...extra });
 }
+let modalGeneration=0;
 function modal(title, fields, run) {
+  if(activeSshAttempt?.dialogEpoch!==undefined)cancelSshAttempt(activeSshAttempt);
+  const generation=++modalGeneration;
   let d = $("dialog"),
     box = $("#fields"),
     form = $("#modal");
@@ -106,20 +111,25 @@ function modal(title, fields, run) {
   form.onsubmit = async (e) => {
     e.preventDefault();
     const button = form.querySelector(".primary");
+    if(button.disabled)return;
     button.disabled = true;
     try {
       await run(Object.fromEntries(new FormData(form)));
-      d.close();
+      if(generation===modalGeneration&&d.open)d.close();
     } catch (e) {
-      form.querySelector("p").textContent = e.message;
+      if(generation===modalGeneration)form.querySelector("p").textContent = e.message||String(e);
     } finally {
-      button.disabled = false;
+      if(generation===modalGeneration)button.disabled = false;
     }
   };
   form.querySelector(".primary").textContent = "确定";
   if (!d.open) d.showModal();
 }
-$("#cancel").onclick = () => $("dialog").close();
+function cancelDialogSsh(){
+  if(activeSshAttempt?.dialogEpoch===modalGeneration)cancelSshAttempt(activeSshAttempt);
+}
+$("#cancel").onclick = () => {cancelDialogSsh();$("dialog").close();};
+$("dialog").addEventListener("cancel",cancelDialogSsh);
 async function sshList(selected = "") {
   const { hosts, path } = await window.uwa.hosts();
   modal(
@@ -129,7 +139,7 @@ async function sshList(selected = "") {
       ["port", "覆盖端口（可选）"],
       ["root", "远程项目目录", "~"],
     ],
-    connect,
+    async config=>connect(config,{interactive:true,autoServer:config.compatibility!=="on",dialogEpoch:modalGeneration}),
   );
   const box = $("#fields"),
     list = document.createElement("div");
@@ -165,6 +175,12 @@ async function sshList(selected = "") {
     },
   );
   verify.type = "button";
+  const details=el("details",box);details.className="ssh-connect-advanced";
+  el("summary",details,"高级连接选项");
+  const labelCompat=el("label",details);
+  const compat=el("input",labelCompat);compat.type="checkbox";compat.name="compatibility";
+  labelCompat.append(" 仅兼容连接旧项目（不自动安装；已配对/待验证项目不降级）");
+  el("div",box,"连接会自动核对并首次安装/启动兼容 Uwa Server，不会自动维护升级；首次仍需独立核验指纹。").className="ssh-connect-disclosure";
   $("#modal .primary").textContent = "连接";
   paint();
 }
@@ -255,7 +271,7 @@ function welcome() {
       list,
       p.target ? "monitor" : "folder",
       remoteLabel(p) + " · " + p.root,
-      () => connect(p),
+      () => connect(p,p.target?{interactive:true,autoServer:!p.sshCompatibility}:{}),
     );
   sidebar();
 }
@@ -269,50 +285,154 @@ window.uwa.onAction((action) => {
   else if (action === "new") $("#new").click();
 });
 
-let connecting = 0;
-async function connect(config) {
-  const seq = ++connecting;
-  let info;
-  try {
-    info = await api(config, "info");
-  } catch (err) {
-    if (seq !== connecting) return;
-    throw err;
-  }
-  if (seq !== connecting) return;
-  const observed = { ...config, ...info };
-  let p = projects.find((p) => key(p) === key(observed));
-  if (revisionChanged(p?.binding || config.binding, info.binding)) {
-    const before = p?.binding || config.binding;
-    if (!await confirmOwner(
-      "远程 Git 基线已变化。确认重新绑定项目？\n" +
-      (before.branch || "detached") + " · " + (before.base.slice(0, 12) || "无提交") +
-      " → " + (info.binding.branch || "detached") + " · " + (info.binding.base.slice(0, 12) || "无提交") +
-      ((before.repoRoot !== info.binding.repoRoot) ? "\nGit 工作树：" + (before.repoRoot || "无") + " → " + (info.binding.repoRoot || "无") : "") +
-      "\n已打开的编辑器和旧会话保留原基线，必要时请新开。"
-    )) return;
-  }
-  if(seq!==connecting)return; // asynchronous native confirmation may outlive this connection
-  if (!p) {
-    p = { ...config };
-    projects.unshift(p);
-  }
-  // An explicitly reopened alias may point to the same node and root; update
-  // its route without combining sessions from another node or legacy entry.
-  Object.assign(p, observed);
-  if (config.defaultWorkspace) p.defaultWorkspace = true;
-  projects = [p, ...projects.filter((x) => x !== p)];
-  localStorage.projects = JSON.stringify(projects);
-  if(serviceReady){
-    try{await registerInboxDefaults(p);await ensurePrimaryGroups(p);}
-    catch(error){console.error("Bot inbox workspace registration",error);}
-  }
-  if(seq!==connecting)return;
-  show(p);
-  panel();
-  if(p.target)void checkRemoteServer(p);
-  return p;
+let connecting = 0,activeSshAttempt=null;
+class SshCanceled extends Error {}
+function cancelSshAttempt(attempt){
+  if(!attempt||attempt.done)return;
+  attempt.done=true;
+  if(activeSshAttempt===attempt)activeSshAttempt=null;
+  if(connecting===attempt.seq)connecting++;
+  const message=attempt.mutation?"已停止等待。远端安装可能仍在继续；请稍后重新连接核对，不会自动重试。":"已取消等待连接。";
+  attempt.cancel(new SshCanceled(message));
+  attempt.finish(false,message);
 }
+function sshProgress(config,seq,dialogEpoch){
+  if(activeSshAttempt)cancelSshAttempt(activeSshAttempt);
+  const global=dialogEpoch===undefined;
+  const host=String(config.target)+(config.port?":"+config.port:"");
+  const parent=global?document.body:$("#fields");
+  const prior=global?$("#sshConnectionProgress"):parent.querySelector(".ssh-connect-progress");
+  prior?.remove();
+  const card=el("div",parent);card.className="ssh-connect-progress"+(global?" global":"");
+  if(global)card.id="sshConnectionProgress";
+  card.setAttribute("role","status");
+  const line=row(card,"ssh-connect-line"),spinner=el("span",line);spinner.className="ssh-connect-spinner";
+  spinner.setAttribute("aria-hidden","true");
+  const title=el("strong",line),elapsed=small(line,"");el("b",line);
+  const stop=el("button",line,"取消等待");stop.type="button";
+  const detail=el("div",card);detail.className="ssh-connect-detail";
+  const started=Date.now();
+  let reject;
+  const canceled=new Promise((_,r)=>{reject=r});canceled.catch(()=>{});
+  const tick=()=>elapsed.textContent=Math.floor((Date.now()-started)/1000)+"s";
+  tick();const timer=setInterval(tick,1000);
+  const dialogButton=!global?$("#modal .primary"):null;
+  const formFields=!global?[...$("#fields").querySelectorAll("input,button,select")].filter(x=>x!==stop):[];
+  formFields.forEach(x=>x.disabled=true);
+  if(dialogButton)dialogButton.textContent="连接中…";
+  const attempt={seq,dialogEpoch,host,mutation:false,done:false,cancel:reject,
+    stage(text,desc){title.textContent=host+" · "+text;detail.textContent=desc;card.dataset.stage=text;tick();},
+    async wait(work,ms,mutation){
+      if(attempt.done||seq!==connecting)throw new SshCanceled("已取消等待连接。");
+      attempt.mutation=attempt.mutation||mutation;
+      let timer;
+      try{
+        return await Promise.race([work,canceled,new Promise((_,r)=>{timer=setTimeout(()=>r(Error(mutation?"安装回执超时，可能已提交；请稍后重新连接核对，不会重复提交。":"SSH 阶段超时，请检查网络与主机密钥。")),ms);})]);
+      }finally{clearTimeout(timer);}
+    },
+    finish(ok,error){
+      clearInterval(timer);attempt.done=true;
+      formFields.forEach(x=>x.disabled=false);
+      if(dialogButton&&dialogEpoch===modalGeneration)dialogButton.textContent="连接";
+      if(activeSshAttempt===attempt)activeSshAttempt=null;
+      if(ok||!global){card.remove();return;}
+      spinner.remove();stop.textContent="关闭";stop.onclick=()=>card.remove();
+      card.dataset.stage="失败";detail.textContent=error||"已取消等待连接。";
+    }
+  };
+  stop.onclick=()=>cancelSshAttempt(attempt);
+  activeSshAttempt=attempt;return attempt;
+}
+async function connect(config,options={}) {
+  const interactive=!!(config.target&&options.interactive);
+  const host=String(config.target)+(config.port?":"+config.port:"");
+  if(interactive&&activeSshAttempt?.host===host)return;
+  if(activeSshAttempt)cancelSshAttempt(activeSshAttempt);
+  const seq = ++connecting;
+  const attempt=interactive?sshProgress(config,seq,options.dialogEpoch):null;
+  const assertActive=()=>{if(seq!==connecting||attempt?.done)throw new SshCanceled("连接已取消或替换");};
+  const awaitRpc=(work,ms=45000,mutation=false)=>attempt?attempt.wait(work,ms,mutation):work;
+  let p,serverResult=null,promptFingerprint=false,ok=false;
+  try{
+    attempt?.stage("连接 SSH","验证已知主机密钥、远端用户和项目目录");
+    let info=await awaitRpc(api(config,"info"));
+    assertActive();
+    let observed={...config,...info};
+    p=projects.find(p=>key(p)===key(observed));
+    const before=p?.binding||config.binding;
+    if(revisionChanged(before,info.binding)){
+      attempt?.stage("核对 Git 基线","等待明确确认变更后的工作树和提交");
+      if(!await confirmOwner("远程 Git 基线已变化。确认重新绑定项目？\n"+
+        (before.branch||"detached")+" · "+(before.base.slice(0,12)||"无提交")+
+        " → "+(info.binding.branch||"detached")+" · "+(info.binding.base.slice(0,12)||"无提交")+
+        ((before.repoRoot!==info.binding.repoRoot)?"\nGit 工作树："+(before.repoRoot||"无")+" → "+(info.binding.repoRoot||"无"):"")+
+        "\n已打开的编辑器和旧会话保留原基线，必要时请新开。")){ok=true;return;}
+      assertActive();
+    }
+    // Preserve durable project trust even when reopening through another alias.
+    observed.serverRequired=!!(p?.serverRequired||config.serverRequired);
+    observed.serverSetupPending=!!(p?.serverSetupPending||config.serverSetupPending);
+    if(interactive){
+      delete observed.compatibility;
+      if(options.autoServer!==false||observed.serverRequired||observed.serverSetupPending){
+        observed.sshCompatibility=false;
+        // Do not allow primary legacy RPC for an auto-prepared project until
+        // independent pinned Server verification has actually succeeded.
+        if(!observed.serverRequired)observed.serverSetupPending=true;
+        try{
+          const prepared=await prepareServerOnConnect(observed,{
+            request:api,stage:(text,desc)=>attempt.stage(text,desc),
+            wait:awaitRpc,assertActive
+          });
+          observed=prepared.observed;serverResult=prepared.status;
+          promptFingerprint=prepared.prompt;
+          p=projects.find(x=>key(x)===key(observed));
+        }catch(error){
+          if(error instanceof SshCanceled)throw error;
+          assertActive();
+          // An SSH workspace can still be shown, but no Bot primary legacy
+          // mutation may occur; the setup status gives a concrete repair path.
+          const reason=String(error.message||error);
+          serverResult={state:observed.serverRequired||/pinned|trust store/i.test(reason)?"degraded":"setup",error:reason,required:!!observed.serverRequired};
+        }
+      }else{observed.sshCompatibility=true;}
+    }
+    assertActive();
+    if(!p){p={...config};projects.unshift(p);}
+    Object.assign(p,observed);
+    if(p.serverSetupPending||p.serverRequired){
+      remotePrimaryCatalogs.delete(remoteCatalogKey(p));
+      for(const tab of tasks.filter(t=>t.p===p&&t.remoteSnapshot)){
+        tab.remoteSnapshot={...tab.remoteSnapshot,serverRequired:true};tab.invalidate?.();
+      }
+    }
+    delete p.compatibility;
+    if(config.defaultWorkspace)p.defaultWorkspace=true;
+    projects=[p,...projects.filter(x=>x!==p)];
+    localStorage.projects=JSON.stringify(projects);
+    if(serviceReady){
+      try{await registerInboxDefaults(p);await ensurePrimaryGroups(p);}
+      catch(error){console.error("Bot inbox workspace registration",error);}
+    }
+    assertActive();
+    attempt?.stage("打开项目","已确认工作区，更新 Bot 和文件面板");
+    show(p);panel();
+    if(p.target){
+      if(serverResult)updateServer(p,serverEndpointKey(p),serverResult);
+      else void checkRemoteServer(p);
+    }
+    if(promptFingerprint&&!p.serverRequired&&p.binding?.nodeId){
+      setTimeout(()=>{if(current===p&&!$("dialog").open&&!document.querySelector("dialog[open]"))verifyRemoteServer(p);},0);
+    }
+    ok=true;return p;
+  }catch(error){
+    if(error instanceof SshCanceled||seq!==connecting){if(error instanceof SshCanceled)notice(error.message);return;}
+    attempt?.finish(false,error.message||String(error));throw error;
+  }finally{
+    if(attempt&&!attempt.done)attempt.finish(ok);
+  }
+}
+
 function sidebar() {
   const list = $("#projects");
   if (!current) $("#openTabs").replaceChildren();
@@ -320,7 +440,7 @@ function sidebar() {
   $("#defaultWorkspace").hidden = projects.some((p) => p.defaultWorkspace);
   for (let p of projects) {
     let b = btn(list, p.target ? "monitor" : "folder", name(p), () =>
-      connect(p),
+      connect(p,p.target?{interactive:true,autoServer:!p.sshCompatibility}:{}),
     );
     b.title = remoteLabel(p) + " · " + p.root;
     const title = b.querySelector("u");
@@ -1697,13 +1817,13 @@ function sidebarPendingCount(g) {
 const remotePrimaryCatalogs=new Map();
 const remoteCatalogKey=p=>JSON.stringify([p.target,String(p.port||""),p.binding?.nodeId,p.binding?.root,p.binding?.repoRoot,p.binding?.base,p.binding?.branch]);
 const remotePrimaryReady=p=>!!(p.target&&p.binding?.nodeId&&p.binding?.repoRoot&&p.root===p.binding.root&&/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(p.binding.base||""));
-function remoteSnapshot(p){return {target:p.target,port:p.port,root:p.root,binding:{...p.binding},serverRequired:!!p.serverRequired};}
+function remoteSnapshot(p){return {target:p.target,port:p.port,root:p.root,binding:{...p.binding},serverRequired:!!(p.serverRequired||p.serverSetupPending)};}
 const remoteServers=new Map();
 const serverEndpointKey=p=>JSON.stringify([p.target,String(p.port||""),p.binding?.nodeId||null]);
 const serverSnapshot=p=>({target:p.target,port:p.port,root:p.root,binding:p.binding?{...p.binding}:null,serverRequired:!!p.serverRequired});
 function rememberServerRequired(p){
-  if(p.serverRequired)return;
-  p.serverRequired=true;
+  if(p.serverRequired&&!p.serverSetupPending)return;
+  p.serverRequired=true;delete p.serverSetupPending;
   localStorage.projects=JSON.stringify(projects);
 }
 function updateServer(p,id,next){
@@ -1716,10 +1836,13 @@ async function checkRemoteServer(p){
   if(!p.target)return;
   const id=serverEndpointKey(p);
   if(remoteServers.get(id)?.busy)return;
-  const previous=remoteServers.get(id);
-  updateServer(p,id,{...previous,busy:true});
-  try{updateServer(p,id,await api(serverSnapshot(p),"remoteServerStatus"));}
-  catch(error){updateServer(p,id,{state:"degraded",required:!!p.serverRequired,error:String(error.message||error)});}
+  const previous=remoteServers.get(id),pending={...previous,busy:true};
+  updateServer(p,id,pending);
+  try{
+    const result=await api(serverSnapshot(p),"remoteServerStatus");
+    if(remoteServers.get(id)===pending)updateServer(p,id,result);
+  }
+  catch(error){if(remoteServers.get(id)===pending)updateServer(p,id,{state:"degraded",required:!!p.serverRequired,error:String(error.message||error)});}
 }
 function verifyRemoteServer(p){
   if(!p.binding?.nodeId)return notice("请先连接已经初始化的 SSH 节点");
@@ -1741,8 +1864,9 @@ function verifyRemoteServer(p){
 }
 async function installRemoteServer(p){
   const id=serverEndpointKey(p),snapshot=serverSnapshot(p);
+  if(serverInstallInFlight(snapshot))return notice("上一次 Server 安装仍在确认，请稍候重新核对。");
   if(!await confirmOwner("在 "+remoteLabel(p)+" 的 SSH 用户主目录安装/启动 Uwa Server？\n使用已信任的 SSH 主机密钥，安装私有匹配版本，不会覆盖已有不兼容版本。"))return;
-  if(current!==p||serverEndpointKey(p)!==id||JSON.stringify(serverSnapshot(p))!==JSON.stringify(snapshot)||remoteServers.get(id)?.busy)return;
+  if(current!==p||serverEndpointKey(p)!==id||JSON.stringify(serverSnapshot(p))!==JSON.stringify(snapshot)||remoteServers.get(id)?.busy||serverInstallInFlight(snapshot))return;
   const installing={state:"setup",busy:true};
   updateServer(p,id,installing);
   try{
@@ -1803,21 +1927,24 @@ function remoteServerSection(p,box,control){
 }
 
 async function readRemotePrimaryCatalog(p){
+  if(p.serverSetupPending&&remoteServers.get(serverEndpointKey(p))?.state!=="ready")return notice("请先完成 Server 指纹验证");
   if(!remotePrimaryReady(p))return notice("需要已验证并提交的 SSH Git 工作区");
   const id=remoteCatalogKey(p),snapshot=remoteSnapshot(p);
   if(remotePrimaryCatalogs.get(id)?.loading)return;
-  remotePrimaryCatalogs.set(id,{loading:true});
+  const pending={loading:true};remotePrimaryCatalogs.set(id,pending);
   if(current===p){records(p);paint();}
   try{
     const catalog=await api(snapshot,"remotePrimaryCatalog");
+    if(remotePrimaryCatalogs.get(id)!==pending)return;
     if(remoteCatalogKey(p)!==id){remotePrimaryCatalogs.delete(id);return;}
     remotePrimaryCatalogs.set(id,{catalog,readAt:now()});
-  }catch(error){remotePrimaryCatalogs.set(id,{error:String(error.message||error)});}
+  }catch(error){if(remotePrimaryCatalogs.get(id)===pending)remotePrimaryCatalogs.set(id,{error:String(error.message||error)});}
   if(current===p){records(p);paint();}
 }
 const remoteCreates=new Set();
 const remoteCreateKey=(p,bot)=>"uwa.remote.task-create:"+JSON.stringify([p.binding.nodeId,p.binding.root,bot.id,bot.primaryId]);
 async function createRemoteTask(p,bot){
+  if(p.serverSetupPending)return notice("请先完成 Server 指纹验证");
   const catalogKey=remoteCatalogKey(p);
   if(!remotePrimaryReady(p)||!remotePrimaryCatalogs.get(catalogKey)?.catalog?.bots.some(x=>x.id===bot.id&&x.primaryId===bot.primaryId))return notice("请重新读取已验证的远端 Bot 目录");
   const storageKey=remoteCreateKey(p,bot);
@@ -1849,10 +1976,12 @@ function remotePrimarySection(p,box,control){
   const heading=row(box,"sidebar-section-heading remote-primary-heading");
   el("strong",heading,"SSH Bots");
   const ready=remotePrimaryReady(p),id=remoteCatalogKey(p),state=remotePrimaryCatalogs.get(id);
+  const setupBlocked=p.serverSetupPending&&remoteServers.get(serverEndpointKey(p))?.state!=="ready";
   const read=control(btn(heading,"refresh-cw",state?.loading?"读取中":"读取",()=>void readRemotePrimaryCatalog(p)),id,"remote-read");
-  read.className="remoteCatalogRead";read.disabled=!ready||!!state?.loading;
+  read.className="remoteCatalogRead";read.disabled=!ready||setupBlocked||!!state?.loading;
   read.title="从已固定的 SSH 节点读取实际注册主会话";
   const hint=el("div",box);hint.className="remote-primary-hint";
+  if(setupBlocked){hint.textContent="请先完成 Uwa Server 独立指纹验证或明确维护升级。";return;}
   if(!ready){
     hint.textContent="未固定节点或 Git 基线。请连接已初始化的 SSH 节点及已提交的工作区。";
     return;
@@ -1908,6 +2037,7 @@ function remoteStatus(value){
 function openRemotePrimary(p,bot,sessionId=bot.primaryId){
   const isTask=sessionId!==bot.primaryId,label=isTask?"独立任务":"主会话";
   const contextTitle=label+(isTask?" "+sessionId.slice(0,6):"");
+  if(p.serverSetupPending&&remoteServers.get(serverEndpointKey(p))?.state!=="ready")return notice("请先完成 Server 指纹验证");
   if(!remotePrimaryReady(p))return notice("SSH 节点未固定，请重新连接");
   const id=remoteCatalogKey(p),catalog=remotePrimaryCatalogs.get(id)?.catalog;
   if(!catalog?.bots.some(x=>x.id===bot.id&&x.primaryId===bot.primaryId&&(!isTask||x.tasks?.some(t=>t.id===sessionId))))
@@ -1955,7 +2085,7 @@ function openRemotePrimary(p,bot,sessionId=bot.primaryId){
     catch(error){storageOk=false;t.dirty=true;notice("无法保存远端草稿/请求，未进行新的发送");return false;}
   }
   function controls(){
-    const currentBinding=remoteCatalogKey(t.p)===t.remoteIdentity;
+    const currentBinding=remoteCatalogKey(t.p)===t.remoteIdentity&&(!t.p.serverSetupPending||remoteServers.get(serverEndpointKey(t.p))?.state==="ready");
     input.disabled=!verified||!currentBinding;
     send.disabled=!verified||!currentBinding||!storageOk||sending||!!persisted.intent||!!persisted.withdraw||!input.value.trim();
     retry.hidden=!persisted.intent;
@@ -1971,7 +2101,7 @@ function openRemotePrimary(p,bot,sessionId=bot.primaryId){
   input.addEventListener("input",()=>{save({...persisted,draft:input.value});controls();});
   input.onkeydown=e=>{if(guard.blocks(e))return;if(sends(e)){e.preventDefault();void submit(false);}};
   async function submit(reconcile){
-    if(!verified||remoteCatalogKey(t.p)!==t.remoteIdentity||!storageOk||sending||guard.active)return;
+    if(!verified||remoteCatalogKey(t.p)!==t.remoteIdentity||t.p.serverSetupPending||!storageOk||sending||guard.active)return;
     let intent=persisted.intent;
     if(!reconcile){
       if(intent||persisted.withdraw||!input.value.trim())return;
@@ -2013,7 +2143,7 @@ function openRemotePrimary(p,bot,sessionId=bot.primaryId){
     }finally{sending=false;if(!disposed){controls();paint();}}
   }
   async function queueAction(verb,entry,reconcile=false){
-    if(!verified||sending||remoteCatalogKey(t.p)!==t.remoteIdentity)return;
+    if(!verified||sending||remoteCatalogKey(t.p)!==t.remoteIdentity||t.p.serverSetupPending)return;
     if(verb==="Withdraw"){
       if(!reconcile){
         if(persisted.withdraw||persisted.intent||!await confirmOwner("撤回尚未开始的消息？正文将返回此"+label+"草稿。"))return;

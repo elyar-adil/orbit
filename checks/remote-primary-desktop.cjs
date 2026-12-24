@@ -25,7 +25,7 @@ app.on("browser-window-created",(_,w)=>{
   async function connect(target){
     await js("document.querySelector('#ssh').click()");
     await wait("document.querySelector('#modal input[name=target]')!==null && document.querySelector('dialog').open");
-    await js(`{const f=document.querySelector('#modal');f.elements.target.value=${literal(target)};f.elements.root.value=${literal(fixture.repo)};f.requestSubmit()}`);
+    await js(`{const f=document.querySelector('#modal');f.elements.target.value=${literal(target)};f.elements.root.value=${literal(fixture.repo)};f.elements.compatibility.checked=true;f.requestSubmit()}`);
     await wait("!document.querySelector('dialog').open");
   }
   const remoteCard=`document.querySelector('.remote-primary-cards [data-remote-bot-id="${fixture.botId}"]')`;

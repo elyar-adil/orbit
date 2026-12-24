@@ -149,6 +149,51 @@ printf '[127.0.0.1]:%s %s\n' "$port2" "$(cat "$temp/host-key2.pub")" >> "$temp/k
 sed -e 's|Host uwa-ci$|Host uwa-ci-alias|' "$temp/client" > "$temp/alias"
 sed -e 's|Host uwa-ci$|Host uwa-ci-2|' -e "s|Port $port$|Port $port2|" "$temp/client" > "$temp/second-alias"
 cat "$temp/alias" "$temp/second-alias" >> "$temp/client"
+# Dedicated default auto-Connect test: node 1 already has a matching
+# runtime; node 2 is genuinely fresh. No user host/credential involved.
+if [[ "${UWA_AUTO_CONNECT_GUI:-0}" == 1 ]]; then
+  test ! -e "$temp/home2/.uwa"
+  mkdir "$temp/auto repo" "$temp/auto-bin"
+  git -C "$temp/auto repo" init -q --initial-branch=main
+  git -C "$temp/auto repo" -c user.name=Fixture -c user.email=fixture@example.invalid commit --allow-empty -qm base
+  cat > "$temp/auto-bin/ssh" <<'NODE'
+#!/usr/bin/env node
+const fs=require("node:fs"),cp=require("node:child_process"),path=require("node:path");
+const host=process.argv.at(-2),mode=process.env.UWA_AUTO_CONNECT_CASE||"unset";
+// Persistent Server transport is streaming, not an EOF-delimited RPC.
+// Its actual final command argument ends in --channel.
+if(process.argv.at(-1).slice(-30).includes("--channel")){
+ fs.appendFileSync(path.join(process.env.UWA_AUTO_CONNECT_DIR,"auto-events.jsonl"),JSON.stringify({mode,host,type:"channel",bundle:false})+"\n");
+ const child=cp.spawn("/usr/bin/ssh",process.argv.slice(2),{stdio:"inherit"});
+ process.on("SIGTERM",()=>{child.kill();process.exit(143);});
+ child.on("error",()=>process.exit(1));child.on("exit",code=>process.exit(code??1));return;
+}
+const input=fs.readFileSync(0);let q={};try{q=JSON.parse(input.toString())}catch{}
+const type=q.op||q.method||"other";
+fs.appendFileSync(path.join(process.env.UWA_AUTO_CONNECT_DIR,"auto-events.jsonl"),JSON.stringify({mode,host,type,bundle:!!q.files})+"\n");
+const delay=type==="info"?1300:type==="probe"?1200:type==="start"?1300:0;
+setTimeout(()=>{
+ const result=cp.spawnSync("/usr/bin/ssh",process.argv.slice(2),{input,maxBuffer:4*1024*1024});
+ process.stdout.write(result.stdout||"");process.stderr.write(result.stderr||"");
+ process.exit(result.status??1);
+},delay);
+NODE
+  chmod 700 "$temp/auto-bin/ssh"
+  export UWA_AUTO_CONNECT_DIR="$temp" UWA_FIXTURE_NODE="$(command -v node)"
+  export UWA_AUTO_CONNECT_FIXTURE="$temp/auto-connect-fixture.json"
+  python3 - "$temp" <<'PYCODE'
+import json,sys
+from pathlib import Path
+p=Path(sys.argv[1]);old=json.loads((p/"first").read_text())
+(p/"auto-connect-fixture.json").write_text(json.dumps(dict(dir=str(p),root=str(p/"auto repo"),pid1=old["pid"],node1=old["nodeId"])))
+PYCODE
+  if [[ "${UWA_HEADLESS:-0}" == 1 ]]; then
+    PATH="$temp/auto-bin:$PATH" node_modules/.bin/electron --no-sandbox --headless --ozone-platform=headless --ozone-override-screen-size=1360,880 checks/ssh-auto-connect-desktop.cjs
+  else
+    PATH="$temp/auto-bin:$PATH" xvfb-run -a node_modules/.bin/electron --no-sandbox checks/ssh-auto-connect-desktop.cjs
+  fi
+  exit 0
+fi
 node cli.cjs bot create --name RemoteFixture --engine opencode --ssh uwa-ci > "$temp/bot"
 bot=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["result"]["id"])' "$temp/bot")
 remote_node=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["nodeId"])' "$temp/bot")

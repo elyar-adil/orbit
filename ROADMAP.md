@@ -236,3 +236,7 @@ ORB-096 为总体目标，以下为独立待验收项；P0 不得推迟至 Phase
 - ORB-085 / ORB-086 第三阶段：精确已发布 2.0.17 Linux SSH runtime 明确维护升级（部分验收）。已实现版本文件核对、实际节点绑定、关闭旧客户端的明确维护授权、active/pending/unknown 拒绝、私有 journal、原 runtime 暂存与原子交换、SQLite 保留、新 daemon health 之前拒绝执行、失败安全回滚和中断同次核对。真实双 OpenSSH + Electron 验证旧历史/任务/队列不变与原 key 不重复执行。更老/未知 runtime 和已固定 Server key 的未来版本需独立认证维护协议；默认强制化及原生/物理/真实模型待验收。详见 [Server 设计与验收](checks/REMOTE-SERVER.md)。
 
 - ORB-080 / ORB-087 跨节点 Peer 本地所有者桌面向导（独立 UI-only 开发）：本机实际主会话选择经独立 Server pin 核对的远端目标目录，明确单向公开 offer、独立目标所有者批准、空白指纹核验后激活；本地所有者同样可核对批准远端源的来信公开描述。展示真实 peer 路由启用/待批准/旧基线/撤销及按原消息 ID 的实际回执，不自动发送、撤销不取消运行任务。远端源自己的 CLI/SSH 凭据与常驻 daemon 保持独立；远端所有者全 GUI 双向配置、远端 outbox 列表和已固定 Server 身份版本生命周期仍待后续验收。详见 [Peer 方案](checks/PEER-ROUTES.md)。
+
+- ORB-085 / ORB-086 SSH Connect 自动准备 Server（独立 UI-only 实际验收）：正常连接默认明确授权匹配版本首次安装/启动，实时展示 SSH、版本、安装、节点、指纹阶段和耗时；已提交安装只停止等待、不假称已取消、未确认期间防重复、重连复用。不自动维护升级、不覆盖活跃/不兼容 runtime；首次独立指纹前禁止远端主会话旧路径，已配对/待验证不降级，其他老项目明确兼容选项在高级设置。实际双 SSH 节点 + Electron 验证新主机自动安装、严格主机密钥错误、取消前后、单次 bundle、已配对零 start、同 PID 重连。Server runtime 指纹未变，原生/独立物理主机仍待验收。
+
+- 客户端更新检测（独立 UI/desktop bridge 开发）：启动非阻塞查询官方 GitHub Releases、当前精确嵌入 tag、正式/预览通道数值比较、系统/架构精确包及 SHA256 链接、仅官方 HTTPS 源、完整已发布资产、超时/限流/缓存和手动检查；只提示及明确用户点击后打开官方链接，不自动下载/执行/重启或升级远端 Server。

@@ -26,6 +26,7 @@ function handle(name, fn) {
   });
 }
 handle("request", request);
+handle("desktopInfo", () => ({platform:process.platform,arch:process.arch}));
 handle("createProject", async (data) => {
   const selection = await dialog.showOpenDialog(win, {
     title: "选择项目的上级文件夹",

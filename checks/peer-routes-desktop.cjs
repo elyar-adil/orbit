@@ -29,7 +29,7 @@ app.on("browser-window-created",(_,w)=>{
   async function connect(target){
     await js("document.querySelector('#ssh').click()");
     await wait("document.querySelector('#modal input[name=target]')!==null && document.querySelector('dialog').open");
-    await js(`{const x=document.querySelector('#modal');x.elements.target.value=${literal(target)};x.elements.root.value=${literal(f.root)};x.requestSubmit()}`);
+    await js(`{const x=document.querySelector('#modal');x.elements.target.value=${literal(target)};x.elements.root.value=${literal(f.root)};x.elements.compatibility.checked=true;x.requestSubmit()}`);
     await wait("!document.querySelector('#modal').closest('dialog').open");
   }
   async function local(){

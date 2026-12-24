@@ -1,3 +1,4 @@
+import { installUpdateSettings } from "./update-ui.js";
 const system = matchMedia("(prefers-color-scheme: light)");
 export const light = () =>
   (localStorage.theme || "system") === "system"
@@ -96,6 +97,7 @@ export function preferences(tasks) {
     ],
     "auto",
   );
+  installUpdateSettings(d);
   document.querySelector("#settings").onclick = () => d.showModal();
   system.addEventListener("change", apply);
   apply();

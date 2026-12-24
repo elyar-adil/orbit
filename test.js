@@ -309,7 +309,9 @@ test("desktop and browser CSP match the embedded runtime", () => {
     .update(fs.readFileSync("frame-runtime.txt"))
     .digest("base64");
   for (const file of ["index.html", "src-tauri/tauri.conf.json"]) {
-    assert.ok(fs.readFileSync(file, "utf8").includes("'sha256-" + hash + "'"));
+    const content=fs.readFileSync(file, "utf8");
+    assert.ok(content.includes("'sha256-" + hash + "'"));
+    assert.equal(content.match(/connect-src ([^"]+)/)[1],"ipc: http://ipc.localhost https://api.github.com");
   }
 });
 
@@ -430,4 +432,110 @@ test("Tauri main window grants only native message dialog; owner callers await c
     const awaited=source.match(/\bawait\s+confirmOwner\s*\(/g)||[];
     assert(hits.length>0);assert.equal(hits.length,awaited.length);
   }
+});
+
+test("explicit SSH preparation auto-installs only compatible unpaired observed node and never silently upgrades",async()=>{
+  const {prepareServerOnConnect}=await import("./ssh-connect.js");
+  const base="a".repeat(40),nodeId="node",binding={nodeId,root:"/repo",repoRoot:"/repo",base,branch:"main"};
+  const observed={target:"fixture",root:"/repo",binding:null,head:base,branch:"main",repository:true};
+  let calls=[],stages=[];
+  const request=async(p,op,extra)=>{
+    calls.push([p,op,extra]);
+    if(op==="remoteServerStatus")return {state:"setup",required:false};
+    if(op==="remoteServerInstall"){assert.equal(extra.authorized,true);assert.equal(p.binding,null);return {nodeId,installed:true};}
+    if(op==="info")return {...observed,binding};
+  };
+  const options={request,stage:s=>stages.push(s),wait:p=>p,assertActive(){}};
+  const result=await prepareServerOnConnect(observed,options);
+  assert.equal(result.observed.binding.nodeId,nodeId);assert.equal(result.prompt,true);
+  assert.deepEqual(calls.map(x=>x[1]),["remoteServerStatus","remoteServerInstall","info","remoteServerStatus"]);
+  assert.deepEqual(stages,["检测 Uwa Server","准备 Uwa Server","核对远端节点","核对 Server 身份"]);
+  for(const state of ["upgrade","incompatible","repair","ready","degraded"]){
+    let n=0;
+    const r=await prepareServerOnConnect({...observed,binding},{...options,request:async(p,op)=>{n++;assert.equal(op,"remoteServerStatus");return {state,required:state==="ready"||state==="repair"};}});
+    assert.equal(r.status.state,state);assert.equal(n,1);
+  }
+  let n=0;await prepareServerOnConnect({...observed,serverRequired:true},{...options,request:async()=>{n++;return {state:"setup",required:false};}});assert.equal(n,1);
+  await assert.rejects(prepareServerOnConnect(observed,{...options,request:async(p,op,extra)=>op==="info"?{...observed,binding:{...binding,nodeId:"wrong-node"}}:request(p,op,extra)}),/节点/);
+});
+
+test("canceling SSH wait after submitted installation does not issue another install while original is unconfirmed",async()=>{
+  const {prepareServerOnConnect,serverInstallInFlight}=await import("./ssh-connect.js");
+  const p={target:"duplicate-fixture",root:"/repo",binding:null};
+  let resolve,submitted=0;
+  const original=new Promise(r=>{resolve=r;});
+  const request=async(_p,op)=>{
+    if(op==="remoteServerStatus")return {state:"setup",required:false};
+    if(op==="remoteServerInstall"){submitted++;return original;}
+    throw Error("unexpected subsequent request");
+  };
+  const common={request,stage(){},assertActive(){}};
+  await assert.rejects(prepareServerOnConnect(p,{...common,wait:async(work,_ms,mutation)=>{
+    if(mutation){await Promise.resolve();throw Error("waiting canceled");}
+    return work;
+  }}),/waiting canceled/);
+  assert.equal(submitted,1);assert(serverInstallInFlight(p));
+  await assert.rejects(prepareServerOnConnect(p,{...common,wait:p=>p}),/上一次安装仍未确认/);
+  assert.equal(submitted,1);
+  resolve({nodeId:"confirmed"});
+  await new Promise(r=>setTimeout(r,0));
+  assert.equal(serverInstallInFlight(p),false);
+});
+
+function updateFixture(tag,overrides={}){
+  const prefix="https://github.com/elyar-adil/uwa/releases",base=tag.slice(1).split("-")[0];
+  const assets=["Uwa-tauri-mac-arm64.zip",`Uwa_${base}_x64-setup.exe`,`Uwa_${base}_amd64.deb`,"SHA256SUMS.txt"].map(name=>({name,state:"uploaded",size:123,browser_download_url:`${prefix}/download/${tag}/${name}`}));
+  return {tag_name:tag,draft:false,prerelease:tag.includes("-preview."),html_url:`${prefix}/tag/${tag}`,assets,...overrides};
+}
+test("automatic update selection compares numeric preview/stable tags and exact platform assets",async()=>{
+  const {parseVersion,compareVersion,selectRelease,platformKey,officialLink}=await import("./update-check.js");
+  assert(compareVersion(parseVersion("v2.0.19-preview.20"),parseVersion("v2.0.19-preview.9"))>0);
+  assert(compareVersion(parseVersion("v2.10.0"),parseVersion("v2.9.99"))>0);
+  assert(compareVersion(parseVersion("v2.0.19"),parseVersion("v2.0.19-preview.20"))>0);
+  assert.equal(parseVersion("v2.0.19-preview.020"),null);
+  assert.equal(parseVersion("v2.0.19-preview.999999999999999999999"),null);
+  assert.equal(platformKey({platform:"macos",arch:"aarch64"}),"mac-arm64");
+  assert.equal(platformKey({platform:"win32",arch:"x64"}),"win-x64");
+  assert.equal(platformKey({platform:"linux",arch:"x86_64"}),"linux-x64");
+  const tampered=updateFixture("v9.0.0");tampered.assets[0].browser_download_url="https://other.invalid/Uwa-tauri-mac-arm64.zip";
+  const partial=updateFixture("v8.0.0",{assets:[]});
+  const releases=[updateFixture("v2.0.20-preview.9"),updateFixture("v2.0.20-preview.10"),updateFixture("v2.0.19"),updateFixture("v10.0.0",{draft:true}),partial,tampered];
+  const upcoming=selectRelease(releases,"preview","v2.0.19-preview.20","mac-arm64");
+  assert.equal(upcoming.state,"available");assert.equal(upcoming.candidate.tag,"v2.0.20-preview.10");
+  assert.equal(upcoming.candidate.assetName,"Uwa-tauri-mac-arm64.zip");
+  assert.equal(selectRelease(releases,"stable","v2.0.19-preview.20","win-x64").candidate.assetName,"Uwa_2.0.19_x64-setup.exe");
+  assert.equal(selectRelease(releases,"preview","v2.0.21-preview.1","linux-x64").state,"current");
+  assert.equal(selectRelease(releases,"preview","v2.0.19-preview.20","mac-x64").state,"unsupported");
+  assert.equal(selectRelease([tampered,partial],"preview","v2.0.19-preview.20","linux-x64").state,"unpublished");
+  assert(!officialLink("https://github.com.evil.invalid/elyar-adil/uwa/releases/tag/v2.0.20-preview.10","v2.0.20-preview.10","mac-arm64"));
+  assert(!officialLink(upcoming.candidate.assetUrl,"v2.0.20-preview.10","win-x64"));
+  assert(officialLink(upcoming.candidate.assetUrl,"v2.0.20-preview.10","mac-arm64"));
+});
+test("GitHub updater uses fixed unauthenticated endpoint, bounded fetch and global rate/backoff",async()=>{
+  const {createUpdateChecker,fetchReleases}=await import("./update-check.js");
+  const map=new Map(),storage={getItem:k=>map.get(k)||null,setItem:(k,v)=>map.set(k,v)};
+  let t=1700000000000,mode="ok",calls=[];
+  const fetcher=async(url,options)=>{
+    calls.push(url);assert(url.startsWith("https://api.github.com/repos/elyar-adil/uwa/releases"));
+    assert.equal(options.credentials,"omit");assert.equal(options.redirect,"error");assert.equal(options.referrerPolicy,"no-referrer");
+    if(mode==="offline")throw Error("offline");
+    if(mode==="rate")return new Response("",{status:429,headers:{"Retry-After":"1200"}});
+    return new Response(JSON.stringify(url.endsWith("/latest")?updateFixture("v2.0.19"):[updateFixture("v2.0.20-preview.10")]),{status:200});
+  };
+  const options={currentTag:"v2.0.19-preview.20",platform:"linux-x64",storage,fetcher,now:()=>t};
+  const checker=createUpdateChecker(options);
+  await checker.check();assert.equal(checker.state.state,"available");assert.equal(calls.length,1);
+  await checker.check();await checker.check(true);assert.equal(calls.length,1,"startup cache and manual throttle");
+  const restarted=createUpdateChecker(options);await restarted.check();assert.equal(calls.length,1);
+  restarted.setChannel("stable");await restarted.check(true);assert.equal(calls.length,2);assert.equal(restarted.state.candidate.tag,"v2.0.19");
+  t+=31000;mode="offline";await restarted.check(true);assert.equal(restarted.state.state,"error");
+  await restarted.check();assert.equal(calls.length,3,"offline backoff");
+  t+=31000;mode="rate";await restarted.check(true);assert(restarted.state.rateLimited);
+  restarted.setChannel("preview");await restarted.check(true);assert.equal(calls.length,4,"rate limit applies across channels");
+  t+=1200001;mode="ok";await restarted.check(true);assert.equal(calls.length,5);
+  await assert.rejects(fetchReleases("preview",{timeout:5,fetcher:()=>new Promise(()=>{})}),/超时/);
+  await assert.rejects(fetchReleases("preview",{timeout:5,fetcher:async()=>new Response(new ReadableStream({start(){}}))}),/超时/);
+  await assert.rejects(fetchReleases("preview",{fetcher:async()=>new Response("x".repeat(2*1024*1024+1))}),/过大/);
+  await assert.rejects(fetchReleases("preview",{fetcher:async()=>({ok:true,status:200,url:"https://evil.invalid",headers:new Headers()})}),/来源/);
+  assert.deepEqual(await fetchReleases("stable",{fetcher:async()=>new Response("",{status:404})}),[]);
 });

@@ -1,0 +1,14 @@
+.ssh-connect-progress {padding:10px;border:1px solid var(--line);border-radius:9px;background:var(--panel,var(--base));margin:8px 0;color:var(--ink);font-size:12px;text-align:left}
+.ssh-connect-line {display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.ssh-connect-line strong {font-size:12px;min-width:0;overflow-wrap:anywhere}
+.ssh-connect-line small,.ssh-connect-detail,.ssh-connect-disclosure {font-size:11px;line-height:1.5;color:var(--muted);overflow-wrap:anywhere}
+.ssh-connect-line button {font-size:11px;padding:4px 7px}
+.ssh-connect-detail {margin-top:5px}
+.ssh-connect-spinner {flex:none;width:12px;height:12px;border:2px solid var(--line);border-top-color:var(--sidebar-accent,#4584db);border-radius:50%;animation:ssh-connect-spin .8s linear infinite}
+@keyframes ssh-connect-spin{to{transform:rotate(360deg)}}
+.ssh-connect-progress.global {position:fixed;z-index:40;bottom:42px;right:18px;width:min(356px,calc(100vw - 36px));box-shadow:0 12px 30px #0002}
+.ssh-connect-advanced {font-size:11px;margin:8px 0;color:var(--muted)}
+.ssh-connect-advanced label {display:flex;gap:6px;align-items:center;line-height:1.4;margin:5px 0}
+.ssh-connect-advanced input[type=checkbox] {width:auto;margin:0}
+.ssh-connect-disclosure {margin-top:7px}
+@media(prefers-reduced-motion:reduce){.ssh-connect-spinner{animation:none}}
