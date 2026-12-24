@@ -1,0 +1,515 @@
+/* Desktop shell: one 4/8px grid. Native traffic lights are not simulated.
+ * Accent is reserved for selection/action, not decorative borders. */
+body {
+  --shell-header: 52px;
+  --shell-side: 258px;
+  --shell-inset: 12px;
+  --shell-radius: 10px;
+  --base: #171a20;
+  --panel: #1b2028;
+  --hover: #272e39;
+  --edge: #323b49;
+  --line: #2d3542;
+  --ink: #e8edf5;
+  --muted: #a0acbd;
+  --secondary: #a0acbd;
+  --subtle: #c0cad9;
+  --violet: #8cb6ff;
+  --link: #a9c8ff;
+  --success: #79d8b0;
+  --danger: #f0a4a7;
+  --menu: #222934;
+  --highlight: #2b384e;
+  --sidebar-bg: #12161d;
+  --sidebar-card: #1b2028;
+  --sidebar-border: #303844;
+  --sidebar-selected: #233348;
+  --sidebar-selected-border: #4773af;
+  --sidebar-thread-selected: #2b4261;
+  --sidebar-action: #aebccd;
+  --sidebar-action-bg: #26303f;
+  --sidebar-dim: #9eabbe;
+  --sidebar-accent: #9ec3ff;
+  --sidebar-run: #8ce1b4;
+  --sidebar-queue: #a8c9ff;
+  --sidebar-review: #ffd4a3;
+  --tab-active: #27354a;
+  --tab-active-line: #415d86;
+  --tab-text: #afbbcc;
+  --user-bubble: #24364e;
+  --user-ink: #e3ecff;
+  --user-edge: #314b6c;
+  --focus-ring: #8cb6ff;
+}
+body.light {
+  --base: #fff;
+  --panel: #f6f8fb;
+  --hover: #eaf0f8;
+  --edge: #dce3ed;
+  --line: #e0e6ef;
+  --ink: #202a38;
+  --muted: #68758a;
+  --secondary: #68758a;
+  --subtle: #455469;
+  --violet: #275bbb;
+  --link: #275bbb;
+  --success: #13754b;
+  --danger: #af3843;
+  --menu: #fff;
+  --highlight: #e8effb;
+  --sidebar-bg: #f1f3f7;
+  --sidebar-card: #ffffff;
+  --sidebar-border: #dce3ed;
+  --sidebar-selected: #f7faff;
+  --sidebar-selected-border: #9cb8e4;
+  --sidebar-thread-selected: #dfebfe;
+  --sidebar-action: #5e6b80;
+  --sidebar-action-bg: #edf1f7;
+  --sidebar-dim: #627188;
+  --sidebar-accent: #2356a8;
+  --sidebar-run: #126943;
+  --sidebar-queue: #295aac;
+  --sidebar-review: #8a5b20;
+  --tab-active: #e7effc;
+  --tab-active-line: #bfd2f2;
+  --tab-text: #58667b;
+  --user-bubble: #e7f0fe;
+  --user-ink: #193653;
+  --user-edge: #dbe8fb;
+  --focus-ring: #376ccb;
+}
+body > aside {
+  width: var(--shell-side);
+  flex: 0 0 var(--shell-side);
+  min-width: 0;
+  padding: 0 var(--shell-inset) 12px;
+  background: var(--sidebar-bg);
+  border-right: 1px solid var(--line);
+  overflow: visible;
+}
+body.light > aside {background: var(--sidebar-bg)}
+body.leftOff > aside {display: none}
+body > aside > header.sidebar-titlebar {
+  display: flex;
+  align-items: center;
+  height: var(--shell-header);
+  min-height: var(--shell-header);
+  padding: 0 2px 0 4px;
+  gap: 8px;
+  border: 0;
+  margin-bottom: 4px;
+  -webkit-app-region: drag;
+}
+/* Native controls are positioned x=16,y=19 in Electron/Tauri. The logo
+ * begins after the complete control footprint, never centered over it. */
+body.mac {--lights: max(92px, env(titlebar-area-x, 92px))}
+body.mac > aside > header.sidebar-titlebar {padding-left: calc(var(--lights) - var(--shell-inset));}
+body > aside .sidebar-titlebar .wordmark {
+  flex: 1;
+  min-width: 0;
+  justify-content: flex-start;
+  align-items: center;
+  gap: 6px;
+  color: var(--ink);
+  line-height: 1;
+  pointer-events: none;
+}
+body > aside .sidebar-titlebar .wordmark svg {width: 20px;height: 20px;display: block;stroke: none;flex-shrink: 0}
+body > aside .sidebar-titlebar .wordmark strong {font-size: 17px;font-weight: 710;letter-spacing: -.55px;line-height: 20px;white-space: nowrap}
+body > aside #collapse,
+main > header > #expand,
+main > header > #forward,
+main > header > #shell,
+main > header > #side {
+  width: 32px;
+  height: 32px;
+  flex: 0 0 32px;
+  padding: 0;
+  justify-content: center;
+  align-items: center;
+  color: var(--sidebar-action);
+  border-radius: 7px;
+  -webkit-app-region: no-drag;
+}
+body > aside #collapse:hover,
+main > header > #expand:hover,
+main > header > #forward:hover,
+main > header > #shell:hover,
+main > header > #side:hover {background: var(--hover);color: var(--ink)}
+body > aside #collapse svg,
+main > header > button svg {width: 17px;height: 17px;stroke-width: 1.8}
+body > aside .sidebar-heading {
+  height: 40px;
+  flex: 0 0 40px;
+  padding: 0 2px 0 4px;
+  gap: 7px;
+  display: flex;
+  align-items: center;
+}
+body > aside .sidebar-heading strong {
+  color: var(--ink);
+  font-size: 15px;
+  font-weight: 680;
+  letter-spacing: -.28px;
+  line-height: 20px;
+}
+body > aside .sidebar-count,
+body > aside .sidebar-heading #count {
+  flex: none;
+  min-width: 19px;
+  height: 19px;
+  padding: 0 5px;
+  border-radius: 5px;
+  margin: 0;
+  display: inline-grid;
+  place-items: center;
+  background: var(--sidebar-action-bg);
+  color: var(--sidebar-dim);
+  font: 600 11px/1 system-ui, sans-serif;
+  font-variant-numeric: tabular-nums;
+}
+body > aside #newMenu summary#new {
+  display: inline-flex;
+  height: 30px;
+  padding: 0 8px;
+  background: var(--sidebar-action-bg);
+  border: 1px solid var(--sidebar-border);
+  border-radius: 7px;
+  gap: 5px;
+  color: var(--ink);
+  font-size: 12px;
+  font-weight: 600;
+}
+body > aside #newMenu summary#new svg {width: 14px;height: 14px;stroke-width: 1.9}
+body > aside #newMenu summary#new:hover,
+body > aside #newMenu[open] summary#new {background: var(--highlight);color: var(--sidebar-accent)}
+body > aside #newMenu summary:focus-visible,
+body > aside #project-menu summary:focus-visible {outline: 2px solid var(--focus-ring);outline-offset: 2px}
+body > aside .sidebar-overview {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin: 0 4px 7px;
+  font-size: 11px;
+  line-height: 16px;
+  color: var(--sidebar-run);
+  font-weight: 520;
+}
+body > aside .sidebar-overview[hidden] {display: none}
+body > aside .sidebar-overview::before,
+#records .card-state-running::before,
+#records .card-state-background::before,
+#records .thread-running .running::before {
+  content: "";
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  flex: 0 0 6px;
+  border-radius: 50%;
+  background: currentColor;
+}
+body > aside #records {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+  max-height: none;
+  width: 100%;
+  overflow: auto;
+  overflow-x: hidden;
+  scrollbar-width: thin;
+  scrollbar-color: var(--sidebar-border) transparent;
+  overscroll-behavior: contain;
+  padding: 3px 2px 12px;
+  gap: 0;
+  scroll-padding-block: 8px;
+}
+#records:empty::before {content: none}
+#records .sidebar-card-list {display: flex;flex-direction: column;gap: 8px;flex: none;min-width: 0}
+#records .sidebar-section-heading {
+  height: 38px;
+  align-items: center;
+  gap: 7px;
+  flex: none;
+  padding: 12px 4px 6px;
+  margin-top: 6px;
+}
+#records .sidebar-section-heading strong {font-size: 13px;line-height: 18px;font-weight: 670;letter-spacing: -.2px;color: var(--ink)}
+#records .sidebar-section-heading .sidebar-count {height: 17px;min-width: 17px;font-size: 10px;margin: 0}
+#records .bot-card {
+  background: var(--sidebar-card);
+  border: 1px solid var(--sidebar-border);
+  border-radius: var(--shell-radius);
+  flex: none;
+  min-width: 0;
+  padding: 8px;
+}
+#records .bot-card.selected-card {border-color: var(--sidebar-selected-border);background: var(--sidebar-selected)}
+#records .bot-card .contact {
+  display: grid;
+  grid-template-columns: 32px minmax(0, 1fr) 26px;
+  grid-template-rows: minmax(24px, auto) auto;
+  align-items: center;
+  column-gap: 7px;
+  row-gap: 1px;
+  min-height: 35px;
+  height: auto;
+  margin: 0;
+}
+#records .bot-card .contact :is(.botAvatar,.groupTile) {
+  grid-column: 1;
+  grid-row: 1 / span 2;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  flex: none;
+  min-width: 0;
+  border-radius: 7px;
+  display: grid;
+  place-items: center;
+  background: transparent;
+}
+#records .bot-card .contact .groupTile {color: var(--sidebar-action);background: var(--sidebar-action-bg)}
+#records .bot-card .contact .groupTile svg {width: 17px;height: 17px;stroke-width: 1.75;opacity: 1}
+#records .bot-card .contact .botAvatar .avatar {height: 32px;width: 32px;border-radius: 7px;flex: none}
+#records .bot-card .contact button.botAvatar:is(:hover,:focus-visible) {outline: 2px solid var(--focus-ring);outline-offset: 2px}
+#records .bot-card .contact :is(button.botName,button.groupName) {
+  grid-column: 2;
+  grid-row: 1;
+  display: flex;
+  min-width: 0;
+  width: 100%;
+  height: auto;
+  min-height: 24px;
+  padding: 2px 0;
+  gap: 4px;
+  text-align: left;
+  background: none;
+  color: var(--ink);
+  border-radius: 5px;
+}
+#records .bot-card .contact :is(button.botName,button.groupName) u {
+  margin: 0;
+  flex: 1;
+  display: block;
+  font-size: 13px;
+  font-weight: 680;
+  line-height: 18px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: inherit;
+}
+#records .bot-card .contact :is(button.botName,button.groupName) svg {
+  margin-left: 0;
+  width: 13px;
+  height: 13px;
+  color: var(--sidebar-dim);
+  stroke-width: 1.9;
+  flex: 0 0 13px;
+}
+#records .bot-card .contact :is(button.botName,button.groupName):hover {color: var(--sidebar-accent)}
+#records .bot-card .contact .newThread {
+  grid-column: 3;
+  grid-row: 1 / span 2;
+  width: 26px;
+  height: 26px;
+  display: inline-grid;
+  place-items: center;
+  justify-content: center;
+  padding: 0;
+  flex: none;
+  gap: 0;
+  opacity: 1;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--sidebar-action);
+}
+#records .bot-card .contact .newThread[hidden] {display: none}
+#records .bot-card .contact .newThread u {display: none}
+#records .bot-card .contact .newThread svg {width: 15px;height: 15px;stroke-width: 1.85;opacity: 1}
+#records .bot-card .contact .newThread:is(:hover,:focus-visible) {background: var(--sidebar-action-bg);color: var(--sidebar-accent)}
+#records .bot-card .contact .bot-card-meta {
+  grid-column: 2;
+  grid-row: 2;
+  align-self: start;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+  min-width: 0;
+  color: var(--sidebar-dim);
+  line-height: 14px;
+}
+#records .bot-card .contact .bot-card-meta small {margin: 0;font-size: 11px;line-height: 15px;font-weight: 500;min-width: 0;color: inherit}
+#records .bot-meta-label {max-width: 100%;white-space: nowrap;overflow: hidden;text-overflow: ellipsis;display: block}
+#records .card-state {display: flex;align-items: baseline;flex-wrap: wrap;gap: 3px 8px;min-width: 0;max-width: 100%}
+#records .bot-card .contact .bot-card-meta :is(.card-state-running,.card-state-background) {color: var(--sidebar-run);display: inline-flex;align-items: center;gap: 4px;font-weight: 610}
+#records .bot-card .contact .bot-card-meta .card-state-queued {color: var(--sidebar-queue);font-weight: 610}
+#records .bot-card .contact .bot-card-meta .card-state-review {color: var(--sidebar-review);font-weight: 610}
+#records .card-threads {
+  border-top: 1px solid var(--sidebar-border);
+  margin: 8px 0 0;
+  padding: 5px 0 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+#records .card-threads[hidden] {display: none}
+#records .card-threads .threadLine {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 24px;
+  align-items: center;
+  gap: 0;
+  min-height: 31px;
+  margin-left: 0;
+  border-radius: 6px;
+  width: 100%;
+}
+#records .card-threads .threadLine:is(:hover,:focus-within) {background: var(--sidebar-action-bg)}
+#records .card-threads .threadLine.selected-thread {background: var(--sidebar-thread-selected);color: var(--sidebar-accent)}
+#records .card-threads .threadLine button.thread {
+  display: flex;
+  flex: none;
+  align-items: center;
+  width: 100%;
+  min-width: 0;
+  min-height: 31px;
+  height: auto;
+  margin: 0;
+  padding: 5px 4px 5px 6px;
+  background: transparent;
+  gap: 6px;
+  color: var(--subtle);
+  border-radius: 6px;
+  text-align: left;
+}
+#records .card-threads .threadLine button.thread > svg {width: 13px;height: 13px;stroke-width: 1.75;flex: 0 0 13px;color: var(--sidebar-dim)}
+#records .card-threads .threadLine button.thread u {
+  margin: 0;
+  flex: 1;
+  font-size: 12px;
+  font-weight: 480;
+  color: inherit;
+  min-width: 0;
+  line-height: 18px;
+}
+#records .card-threads .threadLine.selected-thread button.thread {color: var(--sidebar-accent)}
+#records .card-threads .threadLine.selected-thread button.thread u {font-weight: 650}
+#records .card-threads .threadLine.selected-thread button.thread > svg {color: var(--sidebar-accent)}
+#records .card-threads .threadLine button.thread:has(.thread-statuses) {display: grid;grid-template-columns: 13px minmax(0, 1fr);grid-template-rows: 18px auto;gap: 1px 6px;padding-block: 5px}
+#records .card-threads .threadLine button.thread:has(.thread-statuses) > svg {grid-column: 1;grid-row: 1}
+#records .card-threads .threadLine button.thread:has(.thread-statuses) > u {grid-column: 2;grid-row: 1;display: block}
+#records .card-threads .threadLine button.thread .thread-statuses {grid-column: 2;grid-row: 2;display: flex;flex-wrap: wrap;align-items: center;gap: 2px 8px;min-width: 0}
+#records .card-threads .threadLine button.thread .thread-state {
+  margin: 0;
+  font-size: 10px;
+  font-weight: 610;
+  line-height: 14px;
+  color: var(--sidebar-dim);
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+#records .card-threads .threadLine button.thread .running {color: var(--sidebar-run)}
+#records .card-threads .threadLine button.thread .running::before {width: 4px;height: 4px;flex-basis: 4px}
+#records .card-threads .threadLine button.thread .thread-queue {color: var(--sidebar-queue)}
+#records .card-threads .threadLine button.thread .failed {color: var(--danger)}
+#records .card-threads .threadLine button.thread .needs-confirmation {color: var(--sidebar-review)}
+#records .card-threads .threadLine button.removeThread {
+  width: 24px;
+  height: 27px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  flex: none;
+  color: var(--sidebar-action);
+  opacity: .84;
+  border-radius: 5px;
+  gap: 0;
+}
+#records .card-threads .threadLine button.removeThread u {display: none}
+#records .card-threads .threadLine button.removeThread svg {width: 13px;height: 13px;stroke-width: 1.8}
+#records .card-threads .threadLine button.removeThread:is(:hover,:focus-visible) {color: var(--danger);opacity: 1;background: var(--sidebar-action-bg)}
+#records .sidebar-empty {
+  border: 1px dashed var(--sidebar-border);
+  border-radius: var(--shell-radius);
+  padding: 12px;
+  color: var(--sidebar-dim);
+}
+#records .sidebar-empty strong {font-size: 13px;font-weight: 640;letter-spacing: 0;color: var(--ink)}
+#records .sidebar-empty p {font-size: 12px;line-height: 1.5;margin: 5px 0 0}
+#records .sidebar-empty .sidebar-empty-action {width: fit-content;padding: 7px 9px;margin-top: 10px;background: var(--sidebar-action-bg);color: var(--sidebar-accent);border-radius: 6px;font-weight: 600;gap: 6px}
+#records .sidebar-empty .sidebar-empty-action u {font-size: 12px;font-weight: 600;margin: 0;color: inherit}
+#records :is(button,.botName,.groupName):focus-visible {outline: 2px solid var(--focus-ring);outline-offset: 1px}
+/* One project dock, rather than three floating icons on the canvas. */
+body > aside .sidebar-footer {height: 46px;flex: 0 0 46px;gap: 4px;padding: 9px 0 0;border-top: 1px solid var(--line);align-items: center}
+body > aside #project-menu {flex: 1;min-width: 0}
+body > aside #project-menu summary {height: 32px;min-width: 0;display: flex;gap: 6px;align-items: center;padding: 0 7px;background: var(--sidebar-card);border: 1px solid var(--sidebar-border);border-radius: 7px;color: var(--ink);font-size: 12px;font-weight: 650}
+body > aside #project-menu[open] summary,
+body > aside #project-menu summary:hover {background: var(--sidebar-action-bg)}
+body > aside #project-menu summary svg {width: 15px;height: 15px;flex: 0 0 15px;color: var(--sidebar-action)}
+body > aside #project-menu summary svg:last-child {width: 12px;height: 12px;flex: 0 0 12px;margin-left: auto}
+body > aside #projectName {min-width: 0;overflow: hidden;text-overflow: ellipsis;white-space: nowrap}
+body > aside :is(#inbox,#settings) {width: 32px;height: 32px;flex: 0 0 32px;display: grid;place-items: center;position: relative;padding: 0;gap: 0;border-radius: 7px;color: var(--sidebar-action)}
+body > aside :is(#inbox,#settings):hover {background: var(--sidebar-action-bg);color: var(--ink)}
+body > aside :is(#inbox,#settings) svg {width: 17px;height: 17px;stroke-width: 1.85}
+body > aside #attention:not(:empty) {display: grid;place-items: center;position: absolute;top: 0;right: 0;min-width: 15px;height: 15px;padding: 0 3px;background: var(--sidebar-thread-selected);color: var(--sidebar-accent);border: 1px solid var(--sidebar-bg);border-radius: 5px;font: 650 9px/1 system-ui,sans-serif;font-variant-numeric: tabular-nums}
+body > aside #attention:empty {display: none}
+/* Same titlebar baseline and button footprint on both sides of the window. */
+main > header {height: var(--shell-header);min-height: var(--shell-header);flex: 0 0 var(--shell-header);gap: 8px;padding-inline: 16px;border-bottom: 1px solid var(--line);background: var(--base)}
+body.mac.leftOff main > header {padding-left: var(--lights)}
+body.overlay:not(.tauri) main > header {padding-right: max(156px, calc(100vw - env(titlebar-area-width, 100vw) + 12px))}
+body.tauri.overlay main > header {padding-right: 16px}
+main > header > :is(#title,#location) {font-size: 13px;font-weight: 600;color: var(--subtle);gap: 5px;min-width: 0}
+main > header #chatTools button {padding: 5px 7px;gap: 5px;border-radius: 6px;color: var(--sidebar-action)}
+main > header #chatTools button:hover {color: var(--ink);background: var(--hover)}
+#openTabs {min-height: 39px;align-items: center;gap: 5px;padding: 4px 12px;background: var(--base);border-bottom: 1px solid var(--line)}
+main > header > #openTabs {min-height: 36px;gap: 4px;padding: 1px 0;align-items: center;flex: 0 1 auto;border: 0;background: transparent;scrollbar-width: none;min-width: 0;max-width: 100%}
+#openTabs .tabItem {height: 32px;border-radius: 7px;display: flex;align-items: center;min-width: 0;flex: 0 0 auto;max-width: 192px;gap: 1px;border: 1px solid transparent;padding: 0 3px 0 0;background: transparent}
+#openTabs .tabItem:hover {background: var(--hover)}
+#openTabs .tabItem.current {background: var(--tab-active);border-color: var(--tab-active-line)}
+#openTabs .tabItem button.tab-open {flex: 1;min-width: 0;display: flex;align-items: center;gap: 6px;height: 30px;padding: 0 6px 0 9px;color: var(--tab-text);font-size: 12px;font-weight: 510;background: none}
+#openTabs .tabItem button.tab-open svg {width: 15px;height: 15px;flex: 0 0 15px;stroke-width: 1.75}
+#openTabs .tabItem button.tab-open u {min-width: 0;overflow: hidden;text-overflow: ellipsis;white-space: nowrap}
+#openTabs .tabItem.current button.tab-open {color: var(--ink);font-weight: 650}
+#openTabs .tabItem.current button.tab-open svg {color: var(--sidebar-accent)}
+#openTabs .tabItem button.tab-close {width: 24px;height: 24px;flex: 0 0 24px;display: grid;place-items: center;padding: 0;gap: 0;border-radius: 5px;color: var(--sidebar-action);background: transparent}
+#openTabs .tabItem button.tab-close u {display: none}
+#openTabs .tabItem button.tab-close svg {width: 12px;height: 12px;stroke-width: 1.9}
+#openTabs .tabItem button.tab-close:is(:hover,:focus-visible) {color: var(--ink);background: var(--hover)}
+#openTabs button:focus-visible,main > header button:focus-visible,body > aside :is(#collapse,#settings,#inbox):focus-visible {outline: 2px solid var(--focus-ring);outline-offset: 1px}
+/* Project inspector matches the shell; file and terminal internals stay intact. */
+body > article {background: var(--base);border-left: 1px solid var(--line)}
+body > article > header {height: var(--shell-header);min-height: var(--shell-header);padding-inline: 8px;gap: 4px;border-bottom: 1px solid var(--line)}
+body > article > header button {height: 32px;min-height: 32px;align-self: center;padding: 0 8px;gap: 5px;font-weight: 550;color: var(--subtle);border-radius: 7px;border: 1px solid transparent}
+body > article > header button:hover {background: var(--hover);color: var(--ink)}
+body > article > header button.active {background: var(--tab-active);color: var(--sidebar-accent);border-color: var(--tab-active-line)}
+body > article > header button svg {width: 15px;height: 15px;stroke-width: 1.75}
+@media (max-width: 980px) {body > article {inset-block-start: var(--shell-header);box-shadow: -8px 0 28px #0002}}
+/* Conversation typography respects the user's chat-size setting. Keep the
+   focused log's geometry and scroll container unchanged. */
+#board .lane .log {line-height: 1.68;color: var(--ink)}
+#board .lane .log .markdown {line-height: 1.7;overflow-wrap: anywhere}
+#board .lane .log .markdown p {margin: 0 0 12px}
+#board .lane .log .markdown :is(h1,h2,h3) {font-weight: 660;letter-spacing: -.024em;line-height: 1.35;margin: 18px 0 8px}
+#board .lane .log .markdown > :first-child {margin-top: 0}
+#board .lane .log .markdown ul,#board .lane .log .markdown ol {margin-block: 8px 12px;padding-left: 22px}
+#board .lane .log .markdown li+li {margin-top: 4px}
+#board .lane .log .markdown strong {font-weight: 660;color: var(--ink)}
+#board .lane .log .markdown :not(pre) > code {background: var(--hover);border-radius: 4px;padding: 2px 4px;color: var(--ink);font-size: .9em;letter-spacing: -.015em}
+#board .lane .log .markdown pre {border: 1px solid var(--line);border-radius: 10px;background: var(--panel);margin-block: 12px}
+#board .lane .log .markdown pre code {padding: 12px 14px}
+#board .lane .log .user {background: var(--user-bubble);border: 1px solid var(--user-edge);color: var(--user-ink);padding: 11px 14px;margin: 18px 0 22px auto;border-radius: 14px 14px 5px 14px;line-height: 1.55;max-width: min(84%, 600px);width: fit-content}
+#board .lane .log .user:first-child {margin-top: 0}
+#board .lane .log .replyActions {gap: 5px;color: var(--muted)}
+#board .lane .log .replyActions button {border-radius: 6px;color: var(--sidebar-action)}
+#board .lane .log .replyActions button:hover {background: var(--hover);color: var(--ink)}
+/* Keep the message surface and model/composer visual language coordinated;
+   composer-specific layout and queue controls belong to their own module. */
+@media (max-width: 1100px) {body {--shell-side: 248px}}
+@media (max-width: 680px) {body {--shell-side: min(258px, 86vw)}body > aside{width:var(--shell-side)}}
+@media (prefers-reduced-motion: reduce) {#records *,#openTabs *,body > aside > header * {transition: none !important;animation: none !important}}

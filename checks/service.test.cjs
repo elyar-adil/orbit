@@ -965,3 +965,157 @@ test("node workspace keys bind the observed node, canonical root and Git revisio
     );
   }
 });
+
+test("automatic Bot inbox wakes an idle peer, queues busy peers, returns durable results and isolates workspaces", { timeout: 45_000 }, async (t) => {
+  if (process.platform === "win32") return; // UNIX fake provider executable.
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), "uwa-auto-inbox-"));
+  const root = path.join(temp, "repo"), other = path.join(temp, "other"), state = path.join(temp, "state");
+  fs.mkdirSync(root); fs.mkdirSync(other);
+  const env = { ...process.env, UWA_STATE_DIR: state, PATH: temp + path.delimiter + process.env.PATH };
+  const call = (args, status = 0, extra = {}) => {
+    const r = spawnSync(process.execPath, [cli,...args], { env:{...env,...extra},encoding:"utf8",timeout:20_000 });
+    assert.equal(r.status,status,r.stdout+r.stderr);
+    return JSON.parse(r.stdout);
+  };
+  t.after(() => {
+    try { call(["service","stop"]); } catch {}
+    fs.rmSync(temp,{recursive:true,force:true});
+  });
+  const a=call(["bot","create","--name","Luna","--engine","opencode","--inbox-root",root]);
+  const b=call(["bot","create","--name","Pico","--engine","opencode","--inbox-root",root,"--inbox-model","fixture/model"]);
+  const c=call(["bot","create","--name","Other","--engine","opencode","--inbox-root",other]);
+  const manual=call(["bot","create","--name","Manual","--engine","opencode","--inbox-root","off"]);
+  env.FIXTURE_PEER=b.id; env.FIXTURE_OTHER=c.id; env.FIXTURE_MANUAL=manual.id;
+  fs.writeFileSync(path.join(temp,"opencode"), `#!/usr/bin/env node
+const fs=require("node:fs"),cp=require("node:child_process");
+let p=""; process.stdin.setEncoding("utf8").on("data",c=>p+=c).on("end",()=>{
+  const reply=text=>console.log(JSON.stringify({type:"text",part:{text}}));
+  const uwa=(...args)=>JSON.parse(cp.execFileSync("uwa",args,{encoding:"utf8"}));
+  const send=(id,body,key)=>uwa("message","send",id,"--body",body,"--key",key);
+  if(p.includes("SEND_IDLE")){
+    const m=send(process.env.FIXTURE_PEER,"PAYLOAD:first","first-once");
+    const again=send(process.env.FIXTURE_PEER,"PAYLOAD:first","first-once");
+    if(m.id!==again.id)throw Error("duplicate request");
+    reply(JSON.stringify(uwa("message","wait",m.id)));
+  } else if(p.includes("SEND_PAIR")){
+    const one=send(process.env.FIXTURE_PEER,"PAYLOAD:second","pair-1");
+    const two=send(process.env.FIXTURE_PEER,"PAYLOAD:third","pair-2");
+    reply(JSON.stringify([uwa("message","wait",one.id),uwa("message","wait",two.id)]));
+  } else if(p.includes("SEND_FAILURE")){
+    const sent=send(process.env.FIXTURE_PEER,"PAYLOAD:fail","fail-one");
+    const result=cp.spawnSync("uwa",["message","wait",sent.id],{encoding:"utf8"});
+    if(result.status!==1||JSON.parse(result.stdout).state!=="failed")throw Error("receiver failure hidden");
+    reply(result.stdout);
+  } else if(p.includes("SEND_DENIED")){
+    const denied=cp.spawnSync("uwa",["message","send",process.env.FIXTURE_OTHER,"--body","denied","--key","bad-root"],{encoding:"utf8"});
+    if(denied.status!==1)throw Error("cross-root accepted");
+    reply(denied.stdout);
+    const m=send(process.env.FIXTURE_MANUAL,"manual request","manual-1");
+    reply(JSON.stringify(m));
+  } else if(p.includes("READ_DENIED")){
+    const denied=cp.spawnSync("uwa",["message","get",process.env.FIXTURE_READ_ID],{encoding:"utf8"});
+    if(denied.status!==1)throw Error("cross-root read accepted");
+    if(uwa("message","list").length!==0)throw Error("foreign list visible");
+    reply(denied.stdout);
+  } else if(p.includes("BUSY_FIXTURE")){
+    fs.appendFileSync("order.txt","busy-start\\n");
+    setTimeout(()=>{fs.appendFileSync("order.txt","busy-end\\n");reply("busy-done");},2300);
+  } else {
+    const payload=p.match(/PAYLOAD:(\\w+)/)?.[1];
+    if(!payload)throw Error("unexpected fixture prompt "+p);
+    if(!process.argv.includes("fixture/model"))throw Error("receiver model not preserved");
+    fs.appendFileSync("order.txt",payload+"\\n");
+    if(payload==="fail"){console.error("fixture simulated provider failure");process.exitCode=4;return;}
+    const who=uwa("bot","whoami");
+    if(who.botId!==process.env.FIXTURE_PEER)throw Error("wrong receiver credential");
+    reply("Pico completed "+payload);
+  }
+});
+`,{mode:0o755});
+  const start=(bot,prompt,key)=>call(["bot","start",bot.id,"--root",root,"--prompt",prompt,"--background","--key",key]);
+  async function wait(predicate){
+    for(let i=0;i<150;i++){
+      const v=predicate(); if(v)return v;
+      await new Promise(r=>setTimeout(r,100));
+    }
+    throw Error("timed out waiting for inbox: "+JSON.stringify(call(["message","list"])));
+  }
+  const first=start(a,"SEND_IDLE","sender-idle");
+  await wait(()=>call(["task","get",first.id]).state==="completed");
+  const [receipt]=call(["message","list"]);
+  assert.equal(receipt.state,"completed");
+  assert.equal(receipt.result,"Pico completed first");
+  assert.equal(receipt.root,fs.realpathSync(root));
+  assert.equal(call(["task","get",receipt.taskId]).botId,b.id);
+  assert.equal(call(["task","get",receipt.taskId]).origin,"bot-inbox");
+  assert.equal(call(["task","list"]).filter(t=>t.botId===b.id).length,1);
+  assert.equal(fs.readFileSync(path.join(root,"order.txt"),"utf8"),"first\n");
+  const busy=start(b,"BUSY_FIXTURE","busy");
+  await wait(()=>fs.readFileSync(path.join(root,"order.txt"),"utf8").includes("busy-start"));
+  const pair=start(a,"SEND_PAIR","sender-pair");
+  await wait(()=>{
+    const queued=call(["message","list"]).filter(m=>m.requestKey.startsWith("pair-"));
+    return queued.length===2 && queued.every(m=>m.state==="pending" && m.delivery==="queued");
+  });
+  assert.equal(call(["task","get",busy.id]).state,"running");
+  await wait(()=>call(["task","get",pair.id]).state==="completed");
+  const receipts=call(["message","list"]);
+  assert.deepEqual(receipts.map(m=>m.result),["Pico completed first","Pico completed second","Pico completed third"]);
+  assert.equal(fs.readFileSync(path.join(root,"order.txt"),"utf8"),"first\nbusy-start\nbusy-end\nsecond\nthird\n");
+  const denied=start(a,"SEND_DENIED","sender-denied");
+  await wait(()=>call(["task","get",denied.id]).state==="completed");
+  const manualRow=call(["message","list"]).find(m=>m.recipientId===manual.id);
+  assert.equal(manualRow.state,"pending"); assert.equal(manualRow.delivery,"manual");
+  assert(!call(["message","list"]).some(m=>m.recipientId===c.id));
+  assert.equal(call(["task","list"]).filter(t=>t.botId===c.id||t.botId===manual.id).length,0);
+  call(["bot","start",a.id,"--root",other,"--prompt","READ_DENIED"],0,{FIXTURE_READ_ID:receipt.id});
+  const failure=start(a,"SEND_FAILURE","sender-failure");
+  await wait(()=>call(["task","get",failure.id]).state==="completed");
+  const failed=call(["message","list"]).find(m=>m.requestKey==="fail-one");
+  assert.equal(failed.state,"failed");assert.match(failed.error,/exit code 4/);
+  assert.equal(call(["task","get",failed.taskId]).exitCode,4);
+  assert.equal(call(["message","dismiss",manualRow.id]).state,"failed");
+  assert.equal(call(["message","dismiss",manualRow.id]).error,"Owner dismissed without execution");
+  const before=call(["task","list"]).length;
+  call(["service","stop"]);
+  call(["service","start"]);
+  await new Promise(r=>setTimeout(r,1000));
+  assert.equal(call(["task","list"]).length,before);
+  assert.equal(call(["message","get",receipt.id]).result,"Pico completed first");
+  assert.equal(call(["message","list"]).filter(m=>m.state==="completed").length,3);
+  assert.equal(call(["bot","update",b.id,"--inbox-root","off"]).inboxRoot,null);
+});
+
+test("inbox default migration preserves opt-out and expired automatic executions require reconciliation", async (t)=>{
+  const temp=fs.mkdtempSync(path.join(os.tmpdir(),"uwa-auto-inbox-lease-")), prior=process.env.UWA_STATE_DIR;
+  process.env.UWA_STATE_DIR=path.join(temp,"state");
+  t.after(()=>{if(prior===undefined)delete process.env.UWA_STATE_DIR;else process.env.UWA_STATE_DIR=prior;fs.rmSync(temp,{recursive:true,force:true});});
+  const {trackedRun}=require("../service.cjs"), {DatabaseSync}=require("node:sqlite");
+  const a=service("bot.create",{name:"A",agent:"opencode"}), b=service("bot.create",{name:"B",agent:"opencode"});
+  const configured=service("bot.inboxDefault",{id:b.id,root:temp});
+  assert.equal(configured.inboxRoot,fs.realpathSync(temp));
+  let credential,finishA,finishB;
+  trackedRun({botId:a.id,agent:a.agent,root:temp},()=>{},(q,emit)=>{credential=q.serviceCredential;finishA=emit;return {kill(){}};});
+  const row=service("message.send",{recipientId:b.id,body:"hello",key:"lease"},{credential});
+  const remote=service("bot.create",{name:"Remote",agent:"opencode",remote:{
+    target:"fixture-host",botId:"remote-bot",nodeId:"remote-node",root:"/remote/repo",base:"a".repeat(40)
+  }});
+  assert.throws(()=>service("message.send",{recipientId:remote.id,body:"remote work",key:"remote"},{credential}),/Remote inbox delivery is not supported/);
+  const legacyDb=new DatabaseSync(path.join(process.env.UWA_STATE_DIR,"state.sqlite"));
+  legacyDb.prepare("INSERT INTO messages VALUES (?,?,?,?,?,?,?,?,?)").run("legacy-id",a.id,b.id,"legacy-key","old body","pending",1,1,null);
+  legacyDb.close();
+  assert.equal(service("message.get",{id:"legacy-id"}).delivery,"manual");
+  assert.throws(()=>service("message.get",{id:"legacy-id"},{credential}),/access denied/);
+  assert.equal(service("message.dismiss",{id:"legacy-id"}).state,"failed");
+  const q=service("inbox.next");
+  const running=trackedRun(q,()=>{},(_,emit)=>{finishB=emit;return {kill(){}};});
+  finishA({done:true,exitCode:0});
+  const db=new DatabaseSync(path.join(process.env.UWA_STATE_DIR,"state.sqlite"));
+  db.prepare("UPDATE tasks SET updated=0 WHERE id=?").run(running.id);db.close();
+  assert.equal(service("message.get",{id:row.id}).state,"unknown");
+  assert.equal(service("inbox.next"),null);
+  assert.throws(()=>trackedRun(q,()=>{},()=>{throw Error("must not replay")}),/busy|changed/);
+  finishB({done:true,error:"fixture interrupted"});
+  service("bot.update",{id:b.id,inboxRoot:null});
+  assert.equal(service("bot.inboxDefault",{id:b.id,root:temp}).inboxRoot,null);
+});

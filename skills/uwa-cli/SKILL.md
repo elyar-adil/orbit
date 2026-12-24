@@ -39,9 +39,12 @@ uwa message inbox
 uwa message ack <message-id>
 uwa message fail <message-id> --reason "Reason"
 uwa message get <message-id>
+uwa message wait <message-id>
 ```
 
-Use a unique stable key per intended message and the same key if transport is uncertain. A received receipt confirms delivery only; it does not launch or verify code. Acknowledge only messages actually received.
+Use a unique stable key per intended message and the same key if transport is uncertain. A local Bot whose owner-bound automatic inbox is in the same workspace can wake on a peer message. An idle recipient runs independently; a busy recipient queues messages in order. Use `uwa message wait ID` to wait for the durable report, or `message get ID` for the current state and result. A `completed` result came from the receiver's actual run; `received` confirms a manual receipt only and is not evidence of execution or verification. `pending`/queued, manual, unreachable, blocked, or unknown are not completed. Never invent a reply, start another model session to bypass limits, or automatically resend an unknown execution. The receiver's report is returned by Uwa, so do not send a new Bot message merely to acknowledge it.
+
+The owner controls the automatic inbox workspace (default on for configured local desktop Bots with a verified workspace, or opt in on the CLI with `uwa bot update ID --inbox-root DIR`; `--inbox-root off` disables it). This capability never extends to other workspaces, nodes, remote proxies, publishing or delegation permissions. Legacy messages without verified workspace provenance remain owner-visible and cannot automatically execute: send a new message from the appropriate active Bot with a new key if warranted. If waking the compatible daemon failed before execution, retry the same message key after the owner resolves the executor issue. Only the owner can dismiss a pending message without executing it.
 
 ## Delegation
 

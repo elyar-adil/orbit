@@ -1,0 +1,53 @@
+// Persist this state with its conversation. Each non-room Bot owns its FIFO;
+// room messages own a turn-level FIFO, so shared context has stable ordering.
+export const queue = (g, b) => b
+  ? (b.messageQueue ||= [])
+  : (g.roomQueue ||= []);
+export const queueOwners = (g) => g.mode === "room"
+  ? [{ g, b: null }]
+  : g.bots.map((b) => ({ g, b }));
+export function queueRows(g) {
+  return queueOwners(g).flatMap(({g,b}) =>
+    queue(g,b).map((entry) => ({g,b,entry}))
+  ).sort((a,b) => a.entry.created-b.entry.created);
+}
+export function recoverQueues(g, uid) {
+  let changed = false;
+  for(const b of g.bots) {
+    if(typeof b.queued === "string" && b.queued.trim()) {
+      queue(g,b).push({id:uid(),text:b.queued,created:g.time||Date.now(),state:"pending"});
+      changed=true;
+    }
+    if(Object.hasOwn(b,"queued")){delete b.queued;changed=true;}
+  }
+  for(const {b} of queueOwners(g)) {
+    const items=queue(g,b);
+    if(!items.length)continue;
+    const owner=b||g;
+    if(!owner.queuePaused||String(owner.queuePaused).startsWith("Bot 正在处理收件箱"))
+      owner.queuePaused="重新打开应用，确认后继续";
+    for(const item of items) if(item.state==="sending") item.state="unknown";
+    changed=true;
+  }
+  return changed;
+}
+export function finishQueuedRun(g,b,result) {
+  const active=b.pendingRun;
+  if(!active)return;
+  const owner=active.room?g:b;
+  const items=queue(g,active.room?null:b);
+  const item=items.find(x=>x.id===active.id);
+  if(!item){delete b.pendingRun;return;}
+  if(result!=="unknown")delete b.pendingRun;
+  if(active.room) {
+    item.results ||= {};
+    item.results[b.id]=result;
+    if(item.recipients.every(id=>["success","failed","cancelled","unknown"].includes(item.results[id]))) {
+      if(item.recipients.some(id=>item.results[id]==="unknown")) item.state="unknown";
+      else items.splice(items.indexOf(item),1);
+    }
+  } else if(result==="unknown") item.state="unknown";
+  else items.splice(items.indexOf(item),1);
+  if(!items.length)delete owner.queuePaused;
+  else if(result!=="success")owner.queuePaused=result==="unknown"?"发送状态未知，先核对运行结果":result==="cancelled"?"已停止当前回复":"上一条消息失败";
+}

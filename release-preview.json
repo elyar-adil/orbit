@@ -1,6 +1,6 @@
 {
-  "version": "2.0.13",
-  "tag": "v2.0.13-preview.14",
+  "version": "2.0.14",
+  "tag": "v2.0.14-preview.15",
   "publish_mode": "manual",
-  "notes": "### Uwa 2.0.13 · Tauri Preview\n\n- Uwa 结构化私有 Memory：与 Bot 身份、引擎独立的个人、项目、会话和任务四种范围，按节点和实际任务凭据隔离。\n- 支持检索、同范围去重、来源及版本/记录身份校验；Bot 不能越权修改用户记录，删除由用户控制。\n- Bot 设置新增个人记忆管理与手动检索、显式自动注入、关闭访问策略；不读取或覆盖外部引擎原生记忆。\n- CLI、Daemon、真实 SSH 和 Linux Electron 验证同 Bot 切换引擎后记忆保留，同路径/同 Bot ID 不同节点仍隔离。旧 daemon 不再被静默复用。\n- 团队共享 ACL、外部引擎专有记忆策略与真实模型/物理节点验收仍待完成。\n- macOS Apple Silicon、Windows x64、Linux x64 预览包；macOS 临时签名，未经 Apple 公证。"
+  "notes": "### Uwa 2.0.14 · Tauri Preview\n\n- 修复拼音等 IME 候选提交误发送：组合输入、Enter 候选结束顺序、Windows 229 和重复按键检查；普通 Enter 发送、Shift+Enter 换行。\n- 每 Bot/会话多条持久 FIFO，普通群聊保留 @ 收件人；清晰可折叠的发送队列、逐条撤回保留草稿、发送与停止独立。失败/取消/重启暂停待确认，未确认发送不会自动重试。\n- Bots 侧栏与工作台重新设计：Bot/Group 卡片、会话列表、明确运行与排队状态、明暗主题、宽窄布局。\n- 修复本地 Bot 间消息一直 pending：已授权同一工作区的 Bot 收件箱自动唤醒、忙碌 FIFO、实际执行报告与回执、失败/未知状态处理；缺工作区来源旧消息需重新发送，远程自动收件仍未支持。\n- Linux Electron、CLI/Daemon、两 OpenSSH fixture、明暗与 920×600/1360×880 布局验收；物理 macOS/Windows IME 和真实模型仍需实机验证。\n- macOS Apple Silicon、Windows x64、Linux x64 预览包；macOS 临时签名，未经 Apple 公证。"
 }

@@ -22,7 +22,7 @@ export const shortcut = () =>
     : "Enter";
 export const sends = (e) =>
   e.key === "Enter" &&
-  !e.isComposing &&
+  !e.isComposing && e.keyCode !== 229 && e.which !== 229 && !e.repeat &&
   !e.shiftKey &&
   !e.altKey &&
   (localStorage.sendKey !== "mod" || (window.uwa.mac ? e.metaKey : e.ctrlKey));

@@ -8,7 +8,7 @@ const botContext = Object.hasOwn(process.env, "UWA_BOT_TOKEN")
   : {};
 const request = (method, data) => service(method, data, botContext);
 const usage =
-  "uwa bot create --name NAME --engine ENGINE [--memory TEXT] [--role ROLE]\nuwa node list [--probe] | info [--ssh HOST --node ID]\nuwa workspace list | inspect --root DIR | read --root DIR --base SHA --path REL | status --root DIR --base SHA [--ssh HOST --node ID]\nuwa bot bind REMOTE_BOT_ID --ssh HOST --name NAME --root REMOTE_GIT_ROOT --base SHA\nuwa bot list | get ID | discover | whoami | start ID --root DIR --prompt TEXT [--background --key UNIQUE_KEY] [--ssh HOST --port PORT] [--allow-delegation --verify-json JSON_ARGV] | stop TASK_ID\nuwa service start | status | stop [--ssh HOST --port PORT]\nuwa bot update ID [--engine ENGINE] [--memory-policy manual|inject|off]\nuwa memory list|search --scope personal|project|session|task [--bot ID --root DIR --task ID --query TEXT]\nuwa memory put --scope SCOPE --key KEY --body TEXT [--source LABEL --record ID --version N --bot ID --root DIR --task ID]\nuwa memory get|delete MEMORY_ID [--bot ID --version N]\nuwa worker get | cancel JOB_ID --ssh HOST --node NODE_ID\nuwa session list\nuwa message send BOT_ID --body TEXT --key UNIQUE_KEY | inbox | list | get ID | ack ID | fail ID --reason TEXT\nuwa delegate create BOT_ID --body TEXT --key KEY --check-json JSON | get ID | wait ID | events ID | waiters | cancel ID | retry ID --key KEY | list";
+  "uwa bot create --name NAME --engine ENGINE [--memory TEXT] [--role ROLE] [--inbox-root DIR|off] [--inbox-model MODEL]\nuwa node list [--probe] | info [--ssh HOST --node ID]\nuwa workspace list | inspect --root DIR | read --root DIR --base SHA --path REL | status --root DIR --base SHA [--ssh HOST --node ID]\nuwa bot bind REMOTE_BOT_ID --ssh HOST --name NAME --root REMOTE_GIT_ROOT --base SHA\nuwa bot list | get ID | discover | whoami | start ID --root DIR --prompt TEXT [--background --key UNIQUE_KEY] [--ssh HOST --port PORT] [--allow-delegation --verify-json JSON_ARGV] | stop TASK_ID\nuwa service start | status | stop [--ssh HOST --port PORT]\nuwa bot update ID [--engine ENGINE] [--memory-policy manual|inject|off] [--inbox-root DIR|off] [--inbox-model MODEL]\nuwa memory list|search --scope personal|project|session|task [--bot ID --root DIR --task ID --query TEXT]\nuwa memory put --scope SCOPE --key KEY --body TEXT [--source LABEL --record ID --version N --bot ID --root DIR --task ID]\nuwa memory get|delete MEMORY_ID [--bot ID --version N]\nuwa worker get | cancel JOB_ID --ssh HOST --node NODE_ID\nuwa session list\nuwa message send BOT_ID --body TEXT --key UNIQUE_KEY | inbox | list | get ID | wait ID | ack ID | fail ID --reason TEXT | dismiss ID\nuwa delegate create BOT_ID --body TEXT --key KEY --check-json JSON | get ID | wait ID | events ID | waiters | cancel ID | retry ID --key KEY | list";
 const print = (value) => process.stdout.write(JSON.stringify(value) + "\n");
 async function main() {
   const argv =
@@ -26,6 +26,8 @@ async function main() {
       engine: { type: "string" },
       memory: { type: "string" },
       "memory-policy": { type: "string" },
+      "inbox-root": { type: "string" },
+      "inbox-model": { type: "string" },
       bot: { type: "string" },
       scope: { type: "string" },
       source: { type: "string" },
@@ -74,8 +76,8 @@ async function main() {
     "worker.inspect": ["root"],
     "worker.get": ["ssh", "port", "node"],
     "worker.cancel": ["ssh", "port", "node"],
-    "bot.create": ["name", "engine", "memory", "memory-policy", "role", "ssh", "port"],
-    "bot.update": ["name", "engine", "memory", "memory-policy", "role", "ssh", "port", "node"],
+    "bot.create": ["name", "engine", "memory", "memory-policy", "role", "inbox-root", "inbox-model", "ssh", "port"],
+    "bot.update": ["name", "engine", "memory", "memory-policy", "role", "inbox-root", "inbox-model", "ssh", "port", "node"],
     "memory.list": ["bot","scope","root","task","query","ssh","port","node"],
     "memory.search": ["bot","scope","root","task","query","ssh","port","node"],
     "memory.put": ["bot","scope","root","task","key","body","source","record","version","ssh","port","node"],
@@ -108,8 +110,10 @@ async function main() {
     "message.inbox": [],
     "message.list": [],
     "message.get": [],
+    "message.wait": [],
     "message.ack": [],
     "message.fail": ["reason"],
+    "message.dismiss": [],
     "delegate.create": ["body", "key", "check-json"],
     "delegate.get": [],
     "delegate.wait": [],
@@ -140,8 +144,10 @@ async function main() {
     "task.events",
     "message.send",
     "message.get",
+    "message.wait",
     "message.ack",
     "message.fail",
+    "message.dismiss",
     "delegate.create",
     "delegate.get",
     "delegate.wait",
@@ -169,6 +175,8 @@ async function main() {
       const data={id};
       for(const [option,field] of [["name","name"],["engine","agent"],["memory","memory"],["memory-policy","memoryPolicy"],["role","role"]])
         if(values[option]!==undefined)data[field]=values[option];
+      if(values["inbox-root"]!==undefined)data.inboxRoot=values["inbox-root"]==="off"?null:path.resolve(values["inbox-root"]);
+      if(values["inbox-model"]!==undefined)data.inboxModel=values["inbox-model"];
       if(Object.keys(data).length===1) throw Error("At least one Bot setting is required");
       return print(request(method,data));
     }
@@ -377,10 +385,34 @@ async function main() {
     process.exitCode = 1;
     return;
   }
-  if (method === "message.send")
-    return print(
-      request(method, { recipientId: id, body: values.body, key: values.key }),
-    );
+  if (method === "message.send") {
+    let row = request(method, { recipientId: id, body: values.body, key: values.key });
+    if (row.state === "pending" && row.autoEligible) {
+      try {
+        await require("./daemon-client.cjs").ensure();
+        row = request("message.get", { id: row.id });
+      } catch (error) {
+        row = request("message.wakeFailed", { id: row.id, reason: error.message });
+      }
+    }
+    return print(row);
+  }
+  if (method === "message.wait") {
+    const deadline = Date.now() + 5 * 60 * 1000;
+    let row;
+    do {
+      row = request(method, { id });
+      if (!["pending", "running"].includes(row.state) || ["manual", "unreachable", "blocked"].includes(row.delivery)) {
+        print(row);
+        if (!["completed", "received"].includes(row.state)) process.exitCode = 1;
+        return;
+      }
+      await waitEvent();
+    } while (Date.now() < deadline);
+    print({ ...row, error: "Wait timed out; delivery remains tracked" });
+    process.exitCode = 1;
+    return;
+  }
   if (method === "message.fail")
     return print(request(method, { id, reason: values.reason }));
   if (method === "bot.create")
@@ -391,6 +423,8 @@ async function main() {
         memory: values.memory,
         memoryPolicy: values["memory-policy"],
         role: values.role,
+        inboxRoot: values["inbox-root"] === undefined ? undefined : values["inbox-root"] === "off" ? null : path.resolve(values["inbox-root"]),
+        inboxModel: values["inbox-model"],
       }),
     );
   if (method === "bot.stop") return print(request("task.stop", { id }));

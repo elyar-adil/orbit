@@ -9,20 +9,20 @@
     content="width=device-width,initial-scale=1"
   /><title>Uwa · 开发工作台</title>
   <body class="rightOff">
-    <aside>
-      <header>
-        <span class="wordmark">
+    <aside aria-label="Bots 工作台">
+      <header class="sidebar-titlebar">
+        <span class="wordmark" aria-label="Uwa">
           <svg aria-hidden="true" viewBox="43 64 134 146" fill="currentColor">
             <path d="M50 66C70 92 98 108 119 124Q124 129 130 122C143 108 153 102 171 112C158 116 157 127 151 143C165 159 170 182 163 207C150 187 126 174 111 171C97 177 87 190 72 201L77 186Q79 179 72 180L53 184L90 150Q96 145 89 140C60 121 44 93 50 66Z"/>
           </svg>
           <strong>Uwa</strong>
         </span>
-        <button id="collapse" title="折叠侧栏" data-icon="panel-left"></button>
+        <button id="collapse" title="折叠侧栏" aria-label="折叠侧栏" data-icon="panel-left"></button>
       </header>
       <div class="sidebar-heading">
-        <strong>聊天</strong><small id="count"></small><b></b>
+        <strong>Bots</strong><small id="count" class="sidebar-count">0</small><b></b>
         <details id="newMenu">
-          <summary id="new" aria-label="新建">
+          <summary id="new" aria-label="新建 Bot 或群组">
             <i data-lucide="plus"></i>新建<kbd hidden>Ctrl K</kbd>
           </summary>
           <div class="project-actions">
@@ -32,7 +32,10 @@
         </details>
       </div>
 
-      <div id="records"></div>
+      <div id="runCount" class="sidebar-overview" hidden></div>
+      <div id="records" aria-label="Bot 和群组列表">
+        <div class="sidebar-empty"><strong>还没有 Bots</strong><p>点击上方「新建」，添加你的第一个 Bot。</p></div>
+      </div>
 
       <div class="sidebar-footer">
         <details id="project-menu">
@@ -70,7 +73,7 @@
     </aside>
     <main>
       <header>
-        <button id="expand" data-icon="panel-left"></button
+        <button id="expand" title="展开侧栏" aria-label="展开侧栏" data-icon="panel-left"></button
         ><span id="title">欢迎</span><span id="location"></span>
         <div id="chatTools" class="row"></div>
         <b></b

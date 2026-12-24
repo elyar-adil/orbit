@@ -134,9 +134,10 @@ uwa message ack <MESSAGE_ID>
 uwa message fail <MESSAGE_ID> --reason "Cannot receive"
 uwa message list
 uwa message get <MESSAGE_ID>
+uwa message wait <MESSAGE_ID>
 ```
 
-同一发送者的同一 key 重试返回原消息，key 冲突（目标或正文不同）明确报错。离线 Bot 的消息保留，只有接收者能确认送达或失败；发送者可查看回执。消息送达不表示任务已启动或验证完成。当前尚未自动从消息拉起执行（ORB-081/082），不要把 inbox 或 ack 当作任务结果。
+同一发送者的同一 key 重试返回原消息，key 冲突（目标、正文或工作区不同）明确报错。桌面中新建、引擎已检测到的本地 Bot 默认绑定当前工作区接收自动消息，可在 Bot 设置关闭或重新绑定；旧 Bot 仅在其工作区可唯一确定时自动绑定，CLI 可由所有者明确执行 `uwa bot update ID --inbox-root DIR`（`off` 关闭）。同节点、同授权工作区的接收 Bot 空闲时由后台执行器自动启动，忙碌时按接收顺序排队；发送 Bot 使用 `message wait ID` 取得真实执行回执和报告。桌面「跨项目任务」也显示消息、排队、执行、失败和不可达状态。手动 `ack` 只确认送达，不代表任务执行或验证通过。异常中断变为待核对，不自动重复执行；不明来源的旧消息保留但不能自动执行，可由原 Bot 在当前工作区使用新 key 重发，或由所有者关闭。远程代理、其他工作区与节点不支持这种自动消息执行；有明确授权的独立开发任务仍使用 delegate 流程。
 
 ### Local delegation preview (ORB-081)
 

@@ -249,9 +249,9 @@ app.on("browser-window-created", (_, w) => {
       await js("Array.from(document.querySelectorAll('#records .botName')).find(b=>b.textContent.includes('Headless')).click()");
       await wait("!!document.querySelector('#soloEngine')");
       await js("document.querySelector('#brief').value='SLOW_GUI'; document.querySelector('#dispatch').click()");
-      await wait("document.querySelector('#dispatch').dataset.icon==='square'");
-      await js("document.querySelector('#dispatch').click()");
-      await wait("document.querySelector('#dispatch').dataset.icon==='arrow-up' && document.body.innerText.includes('已停止')");
+      await wait("!document.querySelector('#stopDispatch').hidden");
+      await js("document.querySelector('#stopDispatch').click()");
+      await wait("document.querySelector('#stopDispatch').hidden && document.body.innerText.includes('已停止')");
       assert.equal(cli("task","list")[0].state,"cancelled");
       cli("service","stop");
       clearTimeout(timeout);

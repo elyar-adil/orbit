@@ -331,3 +331,37 @@ test("Desktop project history keys are stable across SSH aliases and split acros
   assert(revisionChanged(project.binding,next.binding));
   assert(!revisionChanged(project.binding,alias.binding));
 });
+
+test("queue migration/recovery never retries a claimed message, and room turn reconciles all recipients", async () => {
+  const {queue,recoverQueues,queueRows,finishQueuedRun}=await import("./chat-queue.js");
+  let id=0;
+  const first={id:"a",queued:"legacy",pendingRun:{id:"claimed",room:false},messageQueue:[{id:"claimed",state:"sending",text:"unknown",created:1}]};
+  const g={id:"g",mode:"solo",time:2,bots:[first]};
+  assert(recoverQueues(g,()=>String(++id)));
+  assert.deepEqual(queue(g,first).map(x=>x.state),["unknown","pending"]);
+  assert.equal(queueRows(g)[1].entry.text,"legacy");
+  assert(first.queuePaused);
+  finishQueuedRun(g,first,"success");
+  assert.equal(queue(g,first).length,1);
+  assert(first.queuePaused); // Restart confirmation still applies.
+  const a={id:"a",pendingRun:{id:"room",room:true}},b={id:"b",pendingRun:{id:"room",room:true}};
+  const room={mode:"room",bots:[a,b],roomQueue:[{id:"room",state:"sending",recipients:["a","b"],results:{a:"starting",b:"starting"},created:1},{id:"next",state:"pending",created:2}]};
+  finishQueuedRun(room,a,"success");
+  assert.equal(room.roomQueue[0].state,"sending");
+  finishQueuedRun(room,b,"unknown");
+  assert.equal(room.roomQueue[0].state,"unknown");
+  assert.equal(room.roomQueue[1].state,"pending");
+  assert.match(room.queuePaused,/未知/);
+});
+test("existing conversation drafts persist without mixing ephemeral new tabs", async()=>{
+  const {createDraftStore}=await import("./composer-input.js");
+  const data=new Map(),store={get length(){return data.size;},key:i=>[...data.keys()][i],getItem:k=>data.get(k),setItem:(k,v)=>data.set(k,v),removeItem:k=>data.delete(k)};
+  const drafts=createDraftStore(store);
+  drafts.set("group:bot","draft one");drafts.set("group:peer","draft two");drafts.set("new-tab","transient");
+  const reopened=createDraftStore(store);
+  assert.equal(reopened.get("group:bot"),"draft one");
+  assert.equal(reopened.get("group:peer"),"draft two");
+  assert.equal(reopened.get("new-tab"),undefined);
+  reopened.delete("group:bot");
+  assert.equal(createDraftStore(store).get("group:bot"),undefined);
+});

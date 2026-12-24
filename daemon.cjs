@@ -14,7 +14,8 @@ const runtime = require("./remote-daemon.cjs").runtimeFingerprint();
 const handles = new Map();
 const workerJobs = new Map();
 let ownsLock = false,
-  stopping = false;
+  stopping = false,
+  inboxTimer;
 const privateWrite = (p, data, flag = "w") =>
   fs.writeFileSync(p, JSON.stringify(data), { mode: 0o600, flag });
 function cleanup() {
@@ -35,6 +36,26 @@ function authorized(value) {
     timingSafeEqual(Buffer.from(value), Buffer.from(token))
   );
 }
+// Durable local inbox consumer. A recipient is claimed transactionally with
+// its task; polling is a reconciliation fallback even after a lost wake.
+function kickInbox() {
+  if (stopping) return;
+  try {
+    // Bound dispatch work per tick, independent recipients can run concurrently.
+    for (let i = 0; i < 4; i++) {
+      const q = service("inbox.next");
+      if (!q) return;
+      const handle = trackedRun(q, event => {
+        if (event.done) handles.delete(event.taskId);
+      }, runBot);
+      if (!handle.reused) handles.set(handle.id, handle);
+    }
+  } catch (error) {
+    // A concurrent user run or config edit may win the claim. No task was
+    // inserted in that case; a later tick re-reads authoritative state.
+    console.error("Inbox dispatch reconciliation:", error.message);
+  }
+}
 function action(method, data) {
   if (method === "status")
     return {
@@ -49,6 +70,7 @@ function action(method, data) {
     if (handles.size || workerJobs.size)
       throw Error("Daemon has active tasks; stop those explicitly first");
     stopping = true;
+    clearInterval(inboxTimer);
     return { stopped: true };
   }
   if (method === "worker.start") {
@@ -183,12 +205,15 @@ async function main() {
       "wx",
     );
     fs.renameSync(tmp, descriptor);
+    inboxTimer = setInterval(kickInbox, 500);
+    kickInbox();
   });
   // Unsolicited signals stop accepting new work; existing operations become unknown
   // if this process exits before confirmation. Never silently re-run them.
   for (const signal of ["SIGINT", "SIGTERM"])
     process.once(signal, () => {
       stopping = true;
+      clearInterval(inboxTimer);
       for (const handle of handles.values()) handle.kill();
       for (const job of workerJobs.values()) job.cancel();
       server.close();

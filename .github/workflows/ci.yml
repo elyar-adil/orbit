@@ -30,4 +30,7 @@ jobs:
       - run: xvfb-run -a node_modules/.bin/electron --no-sandbox checks/team.cjs
       - run: xvfb-run -a node_modules/.bin/electron --no-sandbox checks/memory-desktop.cjs
       - run: xvfb-run -a node checks/daemon-desktop.cjs
+      - run: xvfb-run -a node checks/composer-desktop.cjs
+      - run: xvfb-run -a node_modules/.bin/electron --no-sandbox checks/sidebar-desktop.cjs
+      - run: xvfb-run -a node_modules/.bin/electron --no-sandbox checks/inbox-desktop.cjs
       - run: python3 checks/stage-tauri.py && node checks/sidecar-smoke.cjs src-tauri/sidecar
