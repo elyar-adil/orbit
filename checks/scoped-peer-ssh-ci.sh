@@ -163,8 +163,10 @@ if [[ "${UWA_SCOPED_PEER_GUI:-0}" == 1 ]]; then
   npm run build
   export UWA_SCOPED_PEER_FIXTURE="$temp/desktop-fixture.json" UWA_FIXTURE_NODE="$(command -v node)"
   if [[ "${UWA_HEADLESS:-0}" == 1 ]]; then
+    if [[ "${UWA_MAINTENANCE_GUI:-0}" == 1 ]]; then node_modules/.bin/electron --no-sandbox --disable-gpu --headless --ozone-platform=headless --ozone-override-screen-size=1360,880 checks/maintenance-desktop.cjs; fi
     node_modules/.bin/electron --no-sandbox --disable-gpu --headless --ozone-platform=headless --ozone-override-screen-size=1360,880 checks/scoped-peer-desktop.cjs
   else
+    if [[ "${UWA_MAINTENANCE_GUI:-0}" == 1 ]]; then xvfb-run -a node_modules/.bin/electron --no-sandbox checks/maintenance-desktop.cjs; fi
     xvfb-run -a node_modules/.bin/electron --no-sandbox checks/scoped-peer-desktop.cjs
   fi
 fi

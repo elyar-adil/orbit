@@ -78,6 +78,18 @@ async function dispatch(method,data,node,runtime){
     return {nodeId:node,runtime,active:live.active,daemon:"running",admissionSealed:gate.admissionSealed,
       maintenanceEpoch:gate.admissionSealed?gate.epoch.id:null,upgradeSupported:false};
   }
+  if(method==="maintenance.status"||method==="maintenance.seal"||method==="maintenance.release"){
+    // Only this already-authenticated current-runtime channel can invoke a
+    // remote owner admission command. Never expose runtime replacement.
+    const fields=method==="maintenance.status"?[]:method==="maintenance.seal"?["nodeId","runtime","key","expectedLastEpoch"]:["nodeId","runtime","id"];
+    select(data,fields);
+    if(method!=="maintenance.status"&&(data.nodeId!==node||data.runtime!==runtime))
+      throw Error("Exact verified maintenance node and runtime required");
+    if(method==="maintenance.seal"&&(!Object.hasOwn(data,"expectedLastEpoch")||
+       (data.expectedLastEpoch!==null&&!/^[a-f0-9-]{36}$/.test(data.expectedLastEpoch))))
+      throw Error("Exact observed maintenance epoch required");
+    return service(method,data,{maintenanceOwner:true,expectedNode:node});
+  }
   if(method==="node.info"||method==="workspace.inspect"){
     select(data,method==="node.info"?[]:["root"]);
     const value=method==="node.info"?require("./nodes.cjs").nodeInfo():require("./nodes.cjs").workspaceInfo(data.root);

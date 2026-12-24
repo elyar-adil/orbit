@@ -1,0 +1,9 @@
+dialog.maintenance-dialog {width:min(480px,calc(100vw - 32px))}
+.maintenance-status {font-size:20px;font-weight:650;margin:16px 0 6px;letter-spacing:-.02em}
+.maintenance-status[data-sealed=true] {color:var(--danger,#b44b47)}
+.maintenance-dialog .peer-route-scope {margin-top:10px;max-height:90px}
+.maintenance-dialog .peer-route-actions {margin-top:14px}
+.maintenance-blockers {border-top:1px solid var(--line)}
+.maintenance-blocker {display:flex;align-items:center;justify-content:space-between;padding:8px 0;border-bottom:1px solid var(--line);font-size:13px}
+.maintenance-blocker strong {font-variant-numeric:tabular-nums}
+.maintenance-epoch {overflow-wrap:anywhere;user-select:text}

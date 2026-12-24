@@ -24,6 +24,8 @@ import "./style.css";
 import "./desktop-shell.css";
 import { openPeerRoutesUI } from "./peer-routes-ui.js";
 import "./peer-routes-ui.css";
+import {openMaintenanceUI} from "./maintenance-ui.js";
+import "./maintenance-ui.css";
 import "./art.js";
 import { createIcons, icons } from "lucide";
 import { Terminal } from "@xterm/xterm";
@@ -1820,6 +1822,7 @@ const remotePrimaryReady=p=>!!(p.target&&p.binding?.nodeId&&p.binding?.repoRoot&
 function remoteSnapshot(p){return {target:p.target,port:p.port,root:p.root,binding:{...p.binding},serverRequired:!!(p.serverRequired||p.serverSetupPending)};}
 const remoteServers=new Map();
 const serverEndpointKey=p=>JSON.stringify([p.target,String(p.port||""),p.binding?.nodeId||null,p.binding?.root||p.root,p.binding?.repoRoot,p.binding?.base,p.binding?.branch]);
+const serverSealed=p=>remoteServers.get(serverEndpointKey(p))?.state==="ready"&&remoteServers.get(serverEndpointKey(p))?.status?.admissionSealed===true;
 const serverSnapshot=p=>({target:p.target,port:p.port,root:p.root,binding:p.binding?{...p.binding}:null,serverRequired:!!p.serverRequired});
 function rememberServerRequired(p){
   if(p.serverRequired&&!p.serverSetupPending)return;
@@ -1903,28 +1906,43 @@ async function choosePreviousServer(p,enable){
   try{updateServer(p,id,await api(snapshot,enable?"remoteServerPreviousEnable":"remoteServerPreviousDisable",{authorized:true}));}
   catch(error){updateServer(p,id,{...state,busy:false,error:String(error.message||error)});}
 }
+function maintenancePanel(p){
+  const id=serverEndpointKey(p),snapshot=serverSnapshot(p),state=remoteServers.get(id);
+  if(state?.state!=="ready"||!state.pin||!state.status?.runtime||
+    !["maintenance.status","maintenance.seal","maintenance.release"].every(x=>state.capabilities?.includes(x)))return;
+  const identity={nodeId:state.pin.nodeId,fingerprint:state.pin.fingerprint,runtime:state.status.runtime};
+  void openMaintenanceUI({identity,invoke:(op,data)=>api(snapshot,op,data),
+    isCurrent:()=>{const latest=remoteServers.get(id);return current===p&&serverEndpointKey(p)===id&&
+      latest?.state==="ready"&&latest.pin?.fingerprint===identity.fingerprint&&latest.status?.runtime===identity.runtime;},
+    onChanged:()=>void checkRemoteServer(p)});
+}
 function remoteServerSection(p,box,control){
   const id=serverEndpointKey(p),state=remoteServers.get(id),panel=el("div",box);
   panel.className="remote-server-panel";
   panel.dataset.serverState=state?.busy?"checking":state?.state||"checking";
+  panel.dataset.admissionSealed=String(serverSealed(p));
   const top=row(panel,"remote-server-top");
   el("strong",top,"Uwa Server");
   const failure=String(state?.error||"");
   const degraded=/runtime|integrity|version/i.test(failure)?"版本不匹配":/disconnected|unavailable|timed out|not running/i.test(failure)?"离线 / 未确认":"身份或服务异常";
-  const label=state?.busy?"核对中":({setup:"未验证",upgrade:"需维护升级",incompatible:"不兼容版本",repair:"需重新验证",ready:"已验证 · 在线","previous-ready":"2.0.18 · 兼容模式",degraded}[state?.state]||"核对中");
+  const label=state?.busy?"核对中":({setup:"未验证",upgrade:"需维护升级",incompatible:"不兼容版本",repair:"需重新验证",ready:serverSealed(p)?"已验证 · 准入封锁":"已验证 · 在线","previous-ready":"2.0.18 · 兼容模式",degraded}[state?.state]||"核对中");
   el("small",top,label).className="remote-server-state";
   const desc=el("div",panel);desc.className="remote-server-description";
   if(state?.state==="previous-ready"){
     desc.textContent="已验证旧版加密连接 · 主会话/队列可用 · 跨节点路由禁用";
     desc.title="节点 "+state.pin.nodeId+"\n指纹 "+state.pin.fingerprint+"\n运行时 "+state.status.runtime;
   }else if(state?.state==="ready"){
-    desc.textContent="加密长连接 · 协议 "+state.protocol+" · "+state.capabilities.length+" 项能力";
+    desc.textContent=serverSealed(p)?"当前节点新准入已封锁 · 历史与回执仍可读取":"加密长连接 · 协议 "+state.protocol+" · "+state.capabilities.length+" 项能力";
     desc.title="节点 "+state.pin.nodeId+"\n指纹 "+state.pin.fingerprint+"\n运行时 "+state.status.runtime;
   }else desc.textContent=state?.error|| (state?.state==="upgrade"?"支持 2.0.17 明确维护升级；先结束旧客户端和任务。":state?.state==="incompatible"?"无法核验此旧 runtime；请保留原客户端和数据，不要覆盖。":(p.serverRequired||state?.required)?"需固定身份连接，旧传输已禁用。":"完成一次安装和独立指纹验证，启用驻留 Server。");
   const actions=row(panel,"remote-server-actions");
   const check=control(btn(actions,"refresh-cw","核对",()=>void checkRemoteServer(p)),id,"server-check");
   check.disabled=!!state?.busy;
   check.title="核对固定身份、兼容版本与远端服务状态";
+  if(state?.state==="ready"&&["maintenance.status","maintenance.seal","maintenance.release"].every(x=>state.capabilities?.includes(x))){
+    const maintenance=control(btn(actions,"shield-check","维护准入",()=>maintenancePanel(p)),id,"server-maintenance");
+    maintenance.disabled=!!state.busy;maintenance.title="明确管理整台节点的新准入，不升级";
+  }
   if(state?.state==="degraded"&&!state.previousSelected&&state.pin&&p.binding?.repoRoot){
     const old=control(btn(actions,"shield-check","使用 2.0.18 兼容模式",()=>void choosePreviousServer(p,true)),id,"server-previous-enable");
     old.disabled=!!state.busy;
@@ -1974,6 +1992,7 @@ async function createRemoteTask(p,bot){
   try{
     intent=JSON.parse(localStorage.getItem(storageKey)||"null");
     if(!intent){
+      if(serverSealed(p))return notice("节点维护准入已封锁，仅可核对原请求。");
       intent={key:"ssh-task:"+crypto.randomUUID(),binding:{...p.binding}};
       localStorage.setItem(storageKey,JSON.stringify(intent));
     }
@@ -2035,7 +2054,7 @@ function remotePrimarySection(p,box,control){
     const createKey=remoteCreateKey(p,bot);
     let pending=false;try{pending=!!localStorage.getItem(createKey)}catch{}
     const add=control(btn(head,pending?"rotate-cw":"plus","",()=>void createRemoteTask(p,bot)),bot.primaryId,"remote-task-create");
-    add.className="newThread";add.disabled=remoteCreates.has(createKey);
+    add.className="newThread";add.disabled=remoteCreates.has(createKey)||(serverSealed(p)&&!pending);
     add.title=pending?"核对同一任务创建请求":"新建远端独立任务";add.setAttribute("aria-label",bot.name+" · "+add.title);
     const threads=el("div",card);threads.className="card-threads";
     const line=row(threads,"threadLine primary-thread");
@@ -2107,8 +2126,9 @@ function openRemotePrimary(p,bot,sessionId=bot.primaryId){
   }
   function controls(){
     const currentBinding=remoteCatalogKey(t.p)===t.remoteIdentity&&(!t.p.serverSetupPending||remoteServers.get(serverEndpointKey(t.p))?.state==="ready");
+    const sealed=serverSealed(t.p)||queueView?.admissionSealed===true;
     input.disabled=!verified||!currentBinding;
-    send.disabled=!verified||!currentBinding||!storageOk||sending||!!persisted.intent||!!persisted.withdraw||!input.value.trim();
+    send.disabled=sealed||!verified||!currentBinding||!storageOk||sending||!!persisted.intent||!!persisted.withdraw||!input.value.trim();
     retry.hidden=!persisted.intent;
     retryWithdraw.hidden=!persisted.withdraw;
     retryWithdraw.disabled=!verified||!currentBinding||sending||!storageOk;
@@ -2116,6 +2136,7 @@ function openRemotePrimary(p,bot,sessionId=bot.primaryId){
     composerLabel.textContent=persisted.intent?"发送确认未完成；仅可核对同一请求，不会生成新的发送。":
       persisted.withdraw?"撤回结果未确认；核对原请求可恢复正文。":
       !verified||!currentBinding?"SSH "+label+"未验证，发送已禁用":
+      sealed?"节点新准入已封锁，可编辑草稿、查询历史和核对原请求。":
       "消息提交到此节点的持久队列；关闭窗口不会取消已接受的请求。";
     send.title=send.disabled?"先核对连接、草稿及上一次发送":"提交远端持久队列";
   }
@@ -2125,7 +2146,7 @@ function openRemotePrimary(p,bot,sessionId=bot.primaryId){
     if(!verified||remoteCatalogKey(t.p)!==t.remoteIdentity||t.p.serverSetupPending||!storageOk||sending||guard.active)return;
     let intent=persisted.intent;
     if(!reconcile){
-      if(intent||persisted.withdraw||!input.value.trim())return;
+      if(intent||persisted.withdraw||!input.value.trim()||serverSealed(t.p)||queueView?.admissionSealed===true)return;
       const text=input.value.trim();
       if(new TextEncoder().encode(text).length>16384)return notice("远端消息最多 16 KB");
       intent={key:"ssh-primary:"+crypto.randomUUID(),body:text,raw:input.value,binding:{...t.remoteSnapshot.binding}};

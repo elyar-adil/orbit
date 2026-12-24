@@ -192,9 +192,9 @@ SQLite write transaction also gates schema initialization: a sealed existing
 schema executes no DDL. The durable seal epoch has no automatic expiry;
 a stale request key or old release cannot affect a newer epoch. The owner
 may release only the exact epoch at the exact runtime/node, never by a
-timeout or PID snapshot. No remote typed mutation or generic UI action for
-seal/release is exposed; the verified channel can report the current
-admission status and epoch.
+timeout or PID snapshot. The current-runtime verified owner channel also exposes typed status, explicit
+seal and exact epoch release; no runtime replacement is exposed. The desktop
+requires owner confirmation for this node-wide operation.
 
 Every shared service transaction and internal tracked execution path meets
 the same SQLite `BEGIN IMMEDIATE` gate. While sealed non-maintenance
@@ -225,3 +225,38 @@ authorization, exclusion of all unsupported old executables, complete OS
 process/channel and filesystem quiescence, safe atomic staging and health/
 rollback. The published exact 2.0.18 runtime cannot be retrofitted by this
 new application gate; its explicit compatibility mode remains available.
+
+
+### Current-runtime owner maintenance UI
+
+The verified current-runtime remote Server card exposes “维护准入”. It shows
+node, exact runtime, pinned fingerprint, current admission state, last/current
+epoch, and the actual named blocker counts; it explicitly describes scope as
+the **entire node**, rather than the selected Git project. New seal requires
+confirmation against the observed last epoch, and the same authenticated
+pinned current channel rechecks identity and generation inside the SQLite
+transaction. A concurrent intervening seal/release is rejected rather than
+using a stale confirmation. Release is for the exact named epoch only.
+Both actions preserve durable intent locally before IPC, so a lost response,
+closing/reopening the panel or reconnecting cannot generate a new epoch or
+release another epoch by accident; same-key/tombstone lookup remains possible.
+If the durable node-scoped record cannot be derived, read or saved, status
+reads remain available but both mutation actions fail closed. A delayed
+reply only clears the exact matching live persisted intent; a closed
+dialog cannot clear another newer operation.
+
+A confirmed sealed node is marked in the Server card. New primary sends
+and independent task creation are disabled; typing/saving drafts, reading
+history, and reconciling previously submitted exact requests remain available.
+The old exact 2.0.18 compatibility path exposes no maintenance controls and
+rejects the new typed owner operations. None of these actions stop tasks,
+perform runtime exchange, install, package or upgrade a Server.
+
+Actual Electron test on two disposable OpenSSH nodes passed: busy task
+blocker count and disabled seal, stale generation rejection after a separate
+owner epoch, declined confirmations, lost real seal and release IPC replies
+recovered using the same intent after reopening, verified reconnect, other
+node unaffected, sealed draft retention, and explicit exact release. The
+original scoped cross-node Electron fixture then runs unchanged.
+Reproduce with
+`UWA_MAINTENANCE_FENCE=1 UWA_MAINTENANCE_GUI=1 UWA_SCOPED_PEER_GUI=1 UWA_HEADLESS=1 RUNNER_TEMP="$PWD" bash checks/scoped-peer-ssh-ci.sh`.

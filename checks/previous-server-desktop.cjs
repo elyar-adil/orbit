@@ -25,6 +25,8 @@ app.on("browser-window-created",(_,w)=>{
       await js("void(window.confirm=()=>Promise.resolve(true))");
       await click("使用 2.0.18");await state("previous-ready");
       assert(await js("document.querySelector('.remote-server-description').innerText.includes('跨节点路由禁用')"));
+      assert(!await js("[...document.querySelectorAll('.remote-server-actions button')].some(b=>b.innerText==='维护准入')"));
+      await assert.rejects(request("remoteMaintenanceStatus"),/predecessor maintenance disabled/);
       await js("document.querySelector('.remoteCatalogRead').click()");
       await wait("!!document.querySelector('.remote-primary-cards [data-remote-bot-id]')");
       assert.equal(await js("document.querySelector('.remote-primary-cards [data-remote-bot-id]').dataset.remotePrimaryId"),f.primaryId);

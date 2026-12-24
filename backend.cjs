@@ -205,7 +205,50 @@ async function remotePeer(q){
     throw error;
   }
 }
+const maintenanceOps={
+  remoteMaintenanceStatus:"maintenance.status",
+  remoteMaintenanceSeal:"maintenance.seal",
+  remoteMaintenanceRelease:"maintenance.release"
+};
+async function remoteMaintenanceOwner(q){
+  const method=maintenanceOps[q.op],write=method!=="maintenance.status";
+  const knownError=message=>Object.assign(Error(message),{known:true});
+  try{
+    if(!q.target||!q.binding?.nodeId||q.root!==q.binding.root)
+      throw knownError("Exact observed SSH node required");
+    let policy;
+    try{policy=serverPolicy({...q,serverRequired:true});}catch(e){e.known=true;throw e;}
+    if(!policy.pin||previousMode(q,policy.pin))throw knownError("Current independently verified Uwa Server required; predecessor maintenance disabled");
+    const pin=policy.pin,runtime=require("./remote-daemon.cjs").runtimeFingerprint();
+    if(q.expectedFingerprint!==pin.fingerprint||q.expectedRuntime!==runtime)
+      throw knownError("Verified Server fingerprint or exact runtime changed");
+    if(write&&q.authorized!==true)throw knownError("Explicit owner confirmation required");
+    const data=write?{nodeId:pin.nodeId,runtime}:{};
+    if(method==="maintenance.seal"){
+      if(typeof q.key!=="string"||!/^[\w.-]{1,160}$/.test(q.key)||
+        (q.expectedLastEpoch!==null&&!/^[a-f0-9-]{36}$/.test(q.expectedLastEpoch||"")))
+        throw knownError("Exact observed epoch and durable maintenance request key required");
+      data.key=q.key;data.expectedLastEpoch=q.expectedLastEpoch;
+    }
+    if(method==="maintenance.release"){
+      if(!/^[a-f0-9-]{36}$/.test(q.id||""))throw knownError("Exact maintenance epoch required");
+      data.id=q.id;
+    }
+    const value=await require("./remote-channel.cjs").request(pin,method,data);
+    if(value?.nodeId!==pin.nodeId||value.runtime!==runtime||value.upgradeSupported!==false||
+      value.quiescenceVerified!==false||typeof value.admissionSealed!=="boolean"||
+      !value.blockers||Object.values(value.blockers).some(n=>!Number.isSafeInteger(n)||n<0)||
+      (method==="maintenance.seal"&&value.epoch?.requestKey!==data.key)||
+      (method==="maintenance.release"&&value.epoch?.id!==data.id))
+      throw Error("Maintenance response identity/epoch mismatch");
+    return value;
+  }catch(error){
+    if(write)throw Error((error.known&&!error.uncertain?"REMOTE_REJECTED: ":"REMOTE_UNCONFIRMED: ")+error.message);
+    throw error;
+  }
+}
 function request(q) {
+  if(Object.hasOwn(maintenanceOps,q.op))return remoteMaintenanceOwner(q);
   if (["remoteServerStatus","remoteServerTrust","remoteServerInstall","remoteServerUpgrade","remoteServerPreviousEnable","remoteServerPreviousDisable"].includes(q.op))return setupServer(q);
   if (q.op === "service") return require("./service.cjs").service(q.method, q.data);
   if (Object.hasOwn(remotePeerOps,q.op)) return remotePeer(q);

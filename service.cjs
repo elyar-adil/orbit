@@ -1274,7 +1274,8 @@ function maintenanceService(db,method,data,context) {
   const node=epoch?db.prepare("SELECT value FROM service_meta WHERE key='nodeId'").get()?.value:nodeId(db);
   if(!node||(epoch&&epoch.nodeId!==node))throw Error("Sealed maintenance identity is invalid; refuse mutation");
   if(context.expectedNode&&context.expectedNode!==node)throw Error("Maintenance node identity mismatch");
-  const report=(row=epoch)=>({state:row?.state||"open",epoch:row||null,nodeId:node,runtime,
+  const lastEpoch=()=>db.prepare("SELECT id FROM maintenance_epochs ORDER BY rowid DESC LIMIT 1").get()?.id||null;
+  const report=(row=epoch)=>({state:row?.state||"open",epoch:row||null,lastEpochId:lastEpoch(),nodeId:node,runtime,
     blockers:maintenanceBlockers(db),admissionSealed:!!sealedEpoch(db),quiescenceVerified:false,upgradeSupported:false});
   if(method==="maintenance.peek")return {nodeId:node,runtime,epoch:epoch?{id:epoch.id}:null,admissionSealed:!!epoch,upgradeSupported:false};
   if(method==="maintenance.status")return report();
@@ -1286,6 +1287,8 @@ function maintenanceService(db,method,data,context) {
       if(prior.nodeId!==node||prior.runtime!==runtime)throw Error("Maintenance key belongs to another node/runtime");
       return report(prior);
     }
+    if(Object.hasOwn(data,"expectedLastEpoch")&&data.expectedLastEpoch!==lastEpoch())
+      throw Error("Maintenance epoch changed; refresh before explicit seal");
     if(epoch)throw Error("Another maintenance admission epoch already sealed");
     const blockers=maintenanceBlockers(db);
     if(Object.values(blockers).some(n=>n!==0))throw Error("Maintenance admission busy; reconcile without mutation: "+JSON.stringify(blockers));
@@ -1374,7 +1377,7 @@ function service(method, data = {}, context = {}) {
       case "primary.desktopCatalog":
         return desktopPrimaryCatalog(db,data);
       case "primary.desktopView":
-        return desktopPrimaryView(db,data);
+        return {...desktopPrimaryView(db,data),admissionSealed:!!fence};
       case "primary.ensure":
         return ensurePrimary(db,data.botId,data.root);
       case "primary.read":
