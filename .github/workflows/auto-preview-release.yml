@@ -16,6 +16,7 @@ jobs:
     outputs:
       tag: ${{ steps.release.outputs.tag }}
       version: ${{ steps.release.outputs.version }}
+      publish_mode: ${{ steps.release.outputs.publish_mode }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -33,6 +34,7 @@ jobs:
     uses: ./.github/workflows/tauri.yml
   publish:
     needs: [prepare, verify, build]
+    if: needs.prepare.outputs.publish_mode == 'auto'
     runs-on: ubuntu-latest
     permissions:
       contents: write

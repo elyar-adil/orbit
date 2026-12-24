@@ -22,6 +22,8 @@ def metadata(root):
     cargo = tomllib.loads((root / "src-tauri/Cargo.toml").read_text())
     if tauri["version"] != version or cargo["package"]["version"] != version:
         raise ValueError("Tauri, Cargo and release marker versions do not match")
+    if marker.get("publish_mode","auto") not in ("auto","manual"):
+        raise ValueError("Unknown preview publication mode")
     if not isinstance(marker["notes"], str) or not marker["notes"].strip():
         raise ValueError("Release notes are required")
     return marker
@@ -78,6 +80,7 @@ def main():
         )
     print(f"version={marker['version']}")
     print(f"tag={marker['tag']}")
+    print(f"publish_mode={marker.get('publish_mode','auto')}")
 
 
 if __name__ == "__main__":

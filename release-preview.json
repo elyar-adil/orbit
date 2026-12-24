@@ -1,5 +1,6 @@
 {
-  "version": "2.0.10",
-  "tag": "v2.0.10-preview.11",
-  "notes": "### Uwa 2.0.10 · Tauri Preview\n\n- 共享持久化 Service、Uwa CLI、Bot 身份、离线消息与自动任务委派。\n- 本机独立 Daemon，关闭桌面窗口后任务仍可继续，重新打开恢复同一任务与增量日志。\n- SSH Daemon 自动部署、主机密钥校验、版本检测、幂等远程任务与断线恢复。\n- 本地 A 自动委派远端 B：固定节点、远端 Git 工作区、基线与验证命令，隔离 clone，并回传实际 diff、SHA-256 和测试退出码。\n- 支持 macOS Apple Silicon、Windows x64、Linux x64 预览包；macOS 为临时签名，未经 Apple 公证。\n- 独立物理远端主机、两种真实模型协作及原生平台 UI 的完整验收仍待完成。"
+  "version": "2.0.11",
+  "tag": "v2.0.11-preview.12",
+  "publish_mode": "manual",
+  "notes": "### Uwa 2.0.11 · Tauri Preview\n\n- 节点资源查询 CLI：已绑定 SSH 节点的可达性、CPU、内存和 GPU 已知/未知状态。\n- 节点与工作区独立标识：本地和远程同名路径不混淆，Git 基线与工作区分别标识。\n- 固定远端节点、工作区与 Git 基线的只读文件和 Git 状态查询；拒绝过期基线、错误节点和越界符号链接。\n- 2.0.10 的 SSH Daemon、自动跨节点委派及持久任务能力继续保留。\n- 支持 macOS Apple Silicon、Windows x64、Linux x64 预览包；macOS 临时签名，未经 Apple 公证。\n- 桌面 PTY、文件写入与 Git 修改路径迁移、独立物理主机与真实双模型验收仍待完成。"
 }

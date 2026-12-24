@@ -296,3 +296,5 @@ artifacts from that exact failed release run. Set `release-recovery.json` to the
 run ID and its known tested source SHA. Recovery refuses mixed revisions,
 failed builds, or a conflicting tag and only resumes missing assets in a
 matching unpublished draft. Published assets are not overwritten.
+
+When the repository's Actions integration receives HTTP 403 for release creation, set the explicit marker's publish_mode to manual. All main verification and three native builds still run, but the publish job is skipped; publish the verified artifacts at the exact tested SHA using an authorized account. Return to auto only after release permissions are restored.
