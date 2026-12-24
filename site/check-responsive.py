@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
 """Smoke-test the built site in real Chromium at phone/tablet/desktop widths."""
 import argparse
+import json
+import time
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import shutil
 import subprocess
 import tempfile
-from threading import Thread
+from threading import Event, Thread
 
 # The fixture is served in memory and never uploaded to Pages. Each iframe uses
 # a genuine viewport width, a same-origin page, and the production stylesheet.
@@ -153,6 +155,14 @@ async function test(locale, width) {
   } catch (error) {
     document.documentElement.dataset.status = 'failed';
     result.textContent += '\\nFAIL ' + error.message;
+  } finally {
+    // Run Chrome with its normal clock. A synthetic virtual-time dump can
+    // freeze image.decode() and the compositor. Send the actual page result
+    // to the same-origin, loopback-only test server when checks finish.
+    await fetch('/__uwa_test_result__', {method:'POST',
+      headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({status:document.documentElement.dataset.status,text:result.textContent})
+    }).catch(()=>{});
   }
 })();
 </script></html>'''
@@ -169,6 +179,25 @@ class Handler(SimpleHTTPRequestHandler):
         else:
             super().do_GET()
 
+    def do_POST(self):
+        if self.path != '/__uwa_test_result__':
+            self.send_error(404)
+            return
+        try:
+            length = int(self.headers.get('Content-Length', '0'))
+            if not 0 < length <= 65536:
+                raise ValueError('invalid result length')
+            report = json.loads(self.rfile.read(length))
+            if report.get('status') not in ('passed', 'failed') or not isinstance(report.get('text'), str):
+                raise ValueError('invalid test result')
+        except (ValueError, AttributeError):
+            self.send_error(400)
+            return
+        self.send_response(204)
+        self.end_headers()
+        self.server.test_result = report
+        self.server.test_done.set()
+
     def log_message(self, fmt, *args):
         pass
 
@@ -181,20 +210,46 @@ def main():
     if not args.browser or not (args.site / 'index.html').is_file():
         parser.error('Chromium executable and built site are required')
     server = ThreadingHTTPServer(('127.0.0.1', 0), partial(Handler, directory=str(args.site.resolve())))
+    server.test_done = Event()
+    server.test_result = None
     Thread(target=server.serve_forever, daemon=True).start()
     try:
-        with tempfile.TemporaryDirectory(prefix='uwa-pages-chrome-') as profile:
-            proc = subprocess.run([
+        with tempfile.TemporaryDirectory(prefix='uwa-pages-chrome-') as profile, tempfile.TemporaryFile() as stderr:
+            # No --dump-dom or virtual-time budget: real decode, layout,
+            # intersection and animation scheduling are part of the test.
+            proc = subprocess.Popen([
                 args.browser, '--headless', '--disable-gpu', '--disable-dev-shm-usage',
                 '--no-sandbox', '--no-first-run', '--disable-background-networking',
-                f'--user-data-dir={profile}', '--window-size=1600,1000', '--dump-dom',
-                '--virtual-time-budget=25000',
+                f'--user-data-dir={profile}', '--window-size=1600,1000',
                 f'http://127.0.0.1:{server.server_port}/__uwa_responsive_test__',
-            ], text=True, capture_output=True, timeout=60, check=False)
-        if proc.returncode or 'data-status="passed"' not in proc.stdout:
-            raise SystemExit(f'Responsive test failed:\n{proc.stdout}\n{proc.stderr[-4000:]}')
-        result = proc.stdout.split('<pre id="result">', 1)[1].split('</pre>', 1)[0]
-        print(result)
+            ], stdout=subprocess.DEVNULL, stderr=stderr)
+            try:
+                deadline = time.monotonic() + 60
+                while not server.test_done.wait(.1):
+                    if proc.poll() is not None or time.monotonic() >= deadline:
+                        break
+                report = server.test_result
+                if not report or report['status'] != 'passed':
+                    stderr.seek(0)
+                    log = stderr.read().decode(errors='replace')[-4000:]
+                    reason = report['text'] if report else 'Browser exited or timed out without reporting.'
+                    raise SystemExit(f'Responsive test failed:\n{reason}\n{log}')
+                # Keep acceptance coverage explicit even if the browser
+                # process or its reporter changes in the future.
+                lines = report['text'].splitlines()
+                viewport_passes = [line for line in lines if line.startswith(('PASS en ', 'PASS zh-CN '))]
+                if len(viewport_passes) != 18 or 'PASS browser-language automatic selection' not in lines:
+                    raise SystemExit(f'Incomplete browser smoke report:\n{report["text"]}')
+                print(report['text'])
+            finally:
+                if proc.poll() is None:
+                    proc.terminate()
+                    try:
+                        proc.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
+                        proc.wait()
+
     finally:
         server.shutdown()
         server.server_close()
