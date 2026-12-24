@@ -27,20 +27,20 @@ def fixture(tag):
 
 class SiteTest(unittest.TestCase):
     def test_select_complete_public_release(self):
-        valid = fixture('v2.0.12-preview.13')
-        incomplete = fixture('v2.0.13-preview.14')
+        valid = fixture('v2.0.14-preview.15')
+        incomplete = fixture('v2.0.15-preview.16')
         incomplete['assets'].pop()
-        draft = fixture('v2.0.14-preview.15')
+        draft = fixture('v2.0.16-preview.17')
         draft['draft'] = True
         self.assertEqual(select_release([draft, incomplete, valid, fixture(FALLBACK)])['release_tag'], valid['tag_name'])
 
     def test_reject_wrong_asset_origin(self):
-        wrong = fixture('v2.0.12-preview.13')
+        wrong = fixture('v2.0.14-preview.15')
         wrong['assets'][0]['browser_download_url'] = wrong['assets'][0]['browser_download_url'].replace('github.com', 'example.test')
         self.assertEqual(select_release([wrong])['release_tag'], FALLBACK)
 
     def test_reject_unuploaded_assets(self):
-        wrong = fixture('v2.0.12-preview.13')
+        wrong = fixture('v2.0.14-preview.15')
         wrong['assets'][0]['state'] = 'new'
         self.assertEqual(select_release([wrong])['release_tag'], FALLBACK)
 
@@ -51,11 +51,15 @@ class SiteTest(unittest.TestCase):
     def test_both_languages_links_and_output(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            build(root, [fixture('v2.0.12-preview.13')])
+            build(root, [fixture('v2.0.14-preview.15')])
             for path in (root / 'index.html', root / 'zh/index.html'):
                 text = path.read_text(encoding='utf-8')
-                self.assertIn('v2.0.12-preview.13', text)
+                self.assertIn('v2.0.14-preview.15', text)
                 self.assertNotIn('$release_', text)
+                self.assertIn('width="1360" height="880"', text)
+                self.assertIn('data-demo-tabs', text)
+                self.assertIn('aria-controls="panel-review"', text)
+                self.assertIn('site.js', text)
                 parser = LinkParser()
                 parser.feed(text)
                 for href in parser.links:
@@ -70,6 +74,8 @@ class SiteTest(unittest.TestCase):
                     elif parts.fragment:
                         self.assertIn(parts.fragment, parser.ids)
             self.assertTrue((root / '.nojekyll').exists())
+            self.assertTrue((root / 'workspace.png').exists())
+            self.assertFalse((root / 'capture-workspace.cjs').exists())
 
 
 if __name__ == '__main__':

@@ -17,37 +17,78 @@ HARNESS = b'''<!doctype html><html data-status="pending"><meta charset="utf-8">
 const result = document.querySelector('#result');
 const records = [];
 function check(condition, details) { if (!condition) throw Error(details); }
+function loadFrame(frame, url) {
+  return new Promise((resolve, reject) => {
+    frame.onload = resolve;
+    frame.onerror = reject;
+    frame.src = url;
+  });
+}
+async function waitLocale(frame, locale) {
+  for(let attempts=0;attempts<120;attempts++) {
+    if(frame.contentDocument?.documentElement.lang===locale && frame.contentDocument.readyState==='complete') return;
+    await new Promise(resolve=>setTimeout(resolve,25));
+  }
+  throw Error('Language navigation timed out: ' + locale);
+}
 async function test(locale, width) {
   const frame = document.createElement('iframe');
   frame.style.cssText = `width:${width}px;height:900px;border:0;display:block`;
-  const load = new Promise((resolve, reject) => { frame.onload = resolve; frame.onerror = reject; });
-  frame.src = locale === 'en' ? '/' : '/zh/';
+  const initial = loadFrame(frame, locale === 'en' ? '/?lang=en' : '/zh/?lang=zh-CN');
   document.body.appendChild(frame);
-  await load;
+  await initial;
+  await waitLocale(frame, locale);
   const win = frame.contentWindow, doc = frame.contentDocument;
   const label = `${locale} ${width}px`;
+  const checkWidth = () => check(doc.documentElement.scrollWidth <= doc.documentElement.clientWidth,
+        `${label}: horizontal overflow ${doc.documentElement.scrollWidth} > ${doc.documentElement.clientWidth}`);
   check(win.innerWidth === width, `${label}: unexpected viewport ${win.innerWidth}`);
   check(doc.documentElement.lang === locale, `${label}: wrong language`);
-  check(doc.documentElement.scrollWidth <= doc.documentElement.clientWidth,
-        `${label}: horizontal overflow ${doc.documentElement.scrollWidth} > ${doc.documentElement.clientWidth}`);
+  checkWidth();
   check(doc.querySelector('h1')?.getBoundingClientRect().height > 0, `${label}: missing heading`);
-  check(win.getComputedStyle(doc.querySelector('.hero')).display === 'grid', `${label}: CSS missing`);
+  check(win.getComputedStyle(doc.querySelector('.hero-copy')).display === 'flex', `${label}: CSS missing`);
   check([...doc.images].every(img => img.complete && img.naturalWidth > 0), `${label}: image missing`);
+  check(doc.querySelector('.workspace-shot').naturalWidth===1360,`${label}: actual capture missing`);
   const downloads = [...doc.querySelectorAll('.download-button')];
-  check(downloads.length === 3 && downloads.every(a => a.href.startsWith('https://github.com/elyar-adil/uwa/releases/download/')), `${label}: invalid preview links`);
+  const tag = doc.querySelector('.release-line a').textContent.trim().split(' ')[0];
+  check(downloads.length===3 && downloads.every(a=>a.href.startsWith('https://github.com/elyar-adil/uwa/releases/download/'+tag+'/')),`${label}: invalid preview links`);
+  const tabs=[...doc.querySelectorAll('[data-demo-tabs] [role=tab]')];
+  for(const tab of tabs) {
+    tab.click();
+    const active=doc.getElementById(tab.getAttribute('aria-controls'));
+    check(tab.getAttribute('aria-selected')==='true' && !active.hidden && [...doc.querySelectorAll('[data-panel]')].filter(p=>!p.hidden).length===1,`${label}: demo selection failed`);
+    checkWidth();
+  }
+  tabs[2].dispatchEvent(new win.KeyboardEvent('keydown',{key:'ArrowRight',bubbles:true,cancelable:true}));
+  check(tabs[0].getAttribute('aria-selected')==='true',`${label}: keyboard tabs failed`);
+  check([...doc.styleSheets[0].cssRules].some(r=>r.conditionText==='(prefers-reduced-motion: reduce)'),`${label}: missing reduced motion support`);
   doc.querySelector('.hero-actions .primary').click();
   check(win.location.hash === '#download', `${label}: download CTA did not navigate`);
   const language = new Promise((resolve, reject) => { frame.onload = resolve; frame.onerror = reject; });
   doc.querySelector('.language').click();
   await language;
-  check(frame.contentDocument.documentElement.lang === (locale === 'en' ? 'zh-CN' : 'en'), `${label}: language link failed`);
-  records.push(`PASS ${label}: actual layout, loaded assets, download CTA and locale navigation`);
+  const opposite = locale === 'en' ? 'zh-CN' : 'en';
+  await waitLocale(frame, opposite);
+  check(frame.contentWindow.localStorage.getItem('uwa-site-language')===opposite,`${label}: language preference not saved`);
+  await loadFrame(frame,'/');
+  await waitLocale(frame,opposite);
+  records.push(`PASS ${label}: layout, capture, download CTA, demo mouse/keyboard, locale and persistence`);
   result.textContent = records.join('\\n');
   frame.remove();
 }
 (async () => {
   try {
     for (const locale of ['en', 'zh-CN']) for (const width of [320, 390, 768, 1440]) await test(locale, width);
+    // Fresh storage selects the browser language without changing an explicit locale page.
+    localStorage.removeItem('uwa-site-language');
+    const frame=document.createElement('iframe');
+    const loaded=loadFrame(frame,'/');
+    document.body.appendChild(frame);
+    await loaded;
+    await waitLocale(frame,navigator.language.toLowerCase().startsWith('zh')?'zh-CN':'en');
+    records.push('PASS browser-language automatic selection');
+    result.textContent=records.join('\\n');
+    frame.remove();
     document.documentElement.dataset.status = 'passed';
   } catch (error) {
     document.documentElement.dataset.status = 'failed';
@@ -87,7 +128,7 @@ def main():
                 args.browser, '--headless', '--disable-gpu', '--disable-dev-shm-usage',
                 '--no-sandbox', '--no-first-run', '--disable-background-networking',
                 f'--user-data-dir={profile}', '--window-size=1600,1000', '--dump-dom',
-                '--virtual-time-budget=15000',
+                '--virtual-time-budget=25000',
                 f'http://127.0.0.1:{server.server_port}/__uwa_responsive_test__',
             ], text=True, capture_output=True, timeout=60, check=False)
         if proc.returncode or 'data-status="passed"' not in proc.stdout:
