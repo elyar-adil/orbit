@@ -24,40 +24,20 @@
     url.searchParams.delete('lang');
     history.replaceState(null, '', url.href);
   }
-  // True perspective depth follows pointer position. No animation work on
-  // touch devices or when the user requests reduced motion.
-  const flight = document.querySelector('[data-flight]');
-  const motion = matchMedia('(hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference)');
-  if (flight) {
-    let frame = 0;
-    const reset = () => {
-      cancelAnimationFrame(frame);
-      flight.style.removeProperty('--pitch');
-      flight.style.removeProperty('--yaw');
-      flight.style.removeProperty('--light-x');
-      flight.style.removeProperty('--light-y');
-    };
-    flight.addEventListener('pointermove', (event) => {
-      if (!motion.matches) return;
-      const bounds = flight.getBoundingClientRect();
-      const x = Math.max(0, Math.min(1, (event.clientX - bounds.left) / bounds.width));
-      const y = Math.max(0, Math.min(1, (event.clientY - bounds.top) / bounds.height));
-      cancelAnimationFrame(frame);
-      frame = requestAnimationFrame(() => {
-        flight.style.setProperty('--pitch', `${(0.5 - y) * 11}deg`);
-        flight.style.setProperty('--yaw', `${(x - 0.5) * 11}deg`);
-        flight.style.setProperty('--light-x', `${x * 100}%`);
-        flight.style.setProperty('--light-y', `${y * 100}%`);
-      });
-    }, {passive: true});
-    flight.addEventListener('pointerleave', reset);
-    motion.addEventListener('change', reset);
-    if ('IntersectionObserver' in window) {
-      const visibility = new IntersectionObserver(([entry]) => {
-        flight.classList.toggle('flight-paused', !entry.isIntersecting);
-      });
-      visibility.observe(flight);
-    }
+  // Reveal compact story stages as they enter view; do not hide content
+  // or rely on scripting when IntersectionObserver is unavailable.
+  if ('IntersectionObserver' in window &&
+      !matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    doc.classList.add('js-reveal');
+    const reveal = new IntersectionObserver((entries, observer) => {
+      for (const entry of entries) {
+        if (entry.isIntersecting) {
+          entry.target.classList.add('in-view');
+          observer.unobserve(entry.target);
+        }
+      }
+    }, { threshold: 0.12 });
+    document.querySelectorAll('[data-reveal]').forEach(element => reveal.observe(element));
   }
   const tabs = [...document.querySelectorAll('[data-demo-tabs] [role="tab"]')];
   const panels = [...document.querySelectorAll('[data-panel]')];

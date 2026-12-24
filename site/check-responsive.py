@@ -48,17 +48,16 @@ async function test(locale, width) {
   check(doc.querySelector('h1')?.getBoundingClientRect().height > 0, `${label}: missing heading`);
   check(win.getComputedStyle(doc.querySelector('.hero-copy')).display === 'flex', `${label}: CSS missing`);
   check([...doc.images].every(img => img.complete && img.naturalWidth > 0), `${label}: image missing`);
-  check(doc.querySelector('.hero-art img').naturalWidth===1230,`${label}: brand artwork missing`);
-  const art=doc.querySelector('[data-flight]');
-  check(win.getComputedStyle(art).perspective!=='none',`${label}: perspective layer missing`);
-  const motion=win.matchMedia('(hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference)');
-  if(motion.matches) {
-    const rect=art.getBoundingClientRect();
-    art.dispatchEvent(new win.PointerEvent('pointermove',{clientX:rect.right-2,clientY:rect.top+2}));
-    await new Promise(resolve=>win.requestAnimationFrame(()=>win.requestAnimationFrame(resolve)));
-    check(art.style.getPropertyValue('--yaw').endsWith('deg'),`${label}: pointer perspective did not update`);
-    art.dispatchEvent(new win.PointerEvent('pointerleave'));
-    check(!art.style.getPropertyValue('--yaw'),`${label}: pointer perspective did not reset`);
+  check(doc.querySelector('.hero-art img').naturalWidth===(width<=760?1230:1672),`${label}: brand artwork missing`);
+  const stage=doc.querySelector('.stage');
+  check(win.getComputedStyle(stage).perspective!=='none',`${label}: perspective layer missing`);
+  const canvas=doc.querySelector('[data-orbit]');
+  check(canvas && (width<=760 ? win.getComputedStyle(canvas).display==='none' : win.getComputedStyle(canvas).display!=='none'),`${label}: orbit responsive fallback failed`);
+  if(width>760 && !win.matchMedia('(prefers-reduced-motion: reduce)').matches && !win.navigator.connection?.saveData) {
+    for(let i=0;i<40 && !canvas.dataset.frames;i++) {
+      await new Promise(resolve=>setTimeout(resolve,25));
+    }
+    check(Number(canvas.dataset.frames)>0,`${label}: orbit projection did not render`);
   }
   const notes=doc.querySelector('.release-notes details');
   check(!notes.open,`${label}: preview details default to expanded`);

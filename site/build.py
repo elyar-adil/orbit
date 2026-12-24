@@ -11,7 +11,7 @@ from string import Template
 ROOT = Path(__file__).resolve().parent
 REPOSITORY = 'https://github.com/elyar-adil/uwa'
 TAG = re.compile(r'v(\d+\.\d+\.\d+)-preview\.(\d+)\Z')
-FALLBACK = 'v2.0.13-preview.14'  # verified public release; never an unpublished version marker
+FALLBACK = 'v2.0.14-preview.15'  # verified public release; never an unpublished version marker
 
 
 def links(tag):
@@ -64,7 +64,7 @@ def build(output, release_data=None):
         variables = {**texts[locale], **selected, 'lang': locale, 'prefix': prefix}
         escaped = {key: html.escape(value, quote=True) for key, value in variables.items()}
         (folder / 'index.html').write_text(template.substitute(escaped), encoding='utf-8')
-    for asset in ('styles.css', 'site.js', 'flight.webp'):
+    for asset in ('styles.css', 'site.js', 'orbit.js', 'flight.webp', 'stage.webp'):
         shutil.copyfile(ROOT / asset, output / asset)
     shutil.copyfile(ROOT.parent / 'app-icon.svg', output / 'app-icon.svg')
     (output / '.nojekyll').touch()
