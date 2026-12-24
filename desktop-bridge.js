@@ -5,7 +5,7 @@ import { listen } from "@tauri-apps/api/event";
 if (!window.uwa && window.__TAURI_INTERNALS__) {
   const backend = (method, data = null) => invoke("backend", { method, data });
   const sessions = new Map();
-  let sequence = 0;
+  const nextKey = () => crypto.randomUUID();
   const output = listen("backend-output", ({ payload: { key, value } }) => {
     const session = sessions.get(key);
     if (value === null) sessions.delete(key);
@@ -35,10 +35,17 @@ if (!window.uwa && window.__TAURI_INTERNALS__) {
     },
     onAction() {},
     open(data, callback) {
-      const key = ++sequence;
+      const key = nextKey();
       const ready = output.then(() => backend("open", { key, data }));
       sessions.set(key, { callback, ready, bot: data.bot });
       ready.catch((error) => fail(key, error));
+      return key;
+    },
+    resume(id,cursor,callback) {
+      const key=nextKey();
+      const ready=output.then(()=>backend("resume",{key,id,cursor}));
+      sessions.set(key,{callback,ready,bot:true});
+      ready.catch(error=>fail(key,error));
       return key;
     },
     send(key, data) {

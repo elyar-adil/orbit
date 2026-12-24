@@ -253,6 +253,7 @@ app.on("browser-window-created", (_, w) => {
       await js("document.querySelector('#dispatch').click()");
       await wait("document.querySelector('#dispatch').dataset.icon==='arrow-up' && document.body.innerText.includes('已停止')");
       assert.equal(cli("task","list")[0].state,"cancelled");
+      cli("service","stop");
       clearTimeout(timeout);
       console.log(
         "PASS welcome, local, mentions, single agent, approval, parallel worktrees, synthesis, durable history, CLI ↔ GUI shared state, confirmed GUI cancellation",

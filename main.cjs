@@ -56,14 +56,15 @@ ipcMain.on("open", (e, id, q) => {
   };
   try {
     if (q.bot) {
-      const child = require("./service.cjs").trackedRun(q, (event) => {
+      const runner = q.target ? (data, output) => require("./service.cjs").trackedRun(data, output, require("./bots.cjs").runBot) : require("./daemon-client.cjs").open;
+      const child = runner(q, (event) => {
         if (sessions.get(id) !== child) return;
         send(event);
         if (event.done) {
           sessions.delete(id);
           send(null);
         }
-      }, require("./bots.cjs").runBot);
+      });
       sessions.set(id, child);
       return;
     }
@@ -80,6 +81,15 @@ ipcMain.on("open", (e, id, q) => {
     send(q.bot ? { done: true, error: err.message } : err.message);
     send(null);
   }
+});
+ipcMain.on("resume", (e,id,data)=>{
+  if(!trusted(e)||sessions.has(id))return;
+  const session=require("./daemon-client.cjs").attach(data.id,data.cursor,event=>{
+    if(sessions.get(id)!==session)return;
+    if(!e.sender.isDestroyed())e.sender.send("output",id,event);
+    if(event.done){sessions.delete(id);if(!e.sender.isDestroyed())e.sender.send("output",id,null);}
+  });
+  sessions.set(id,session);
 });
 ipcMain.on("input", (e, id, q) => {
   if (!trusted(e)) return;
@@ -126,10 +136,17 @@ function create() {
     return {action:"deny"};
   });
   win.webContents.on("will-navigate", (e) => e.preventDefault());
+  win.webContents.on("did-start-navigation",(_event,_url,inPlace,isMainFrame)=>{
+    if(!isMainFrame || inPlace)return;
+    for(const [id,session] of sessions){
+      if(session.detach)session.detach();else session.kill();
+      sessions.delete(id);
+    }
+  });
   win.webContents.on("will-prevent-unload", (e) => {
     if (
       dialog.showMessageBoxSync(win, {
-        message: "退出将结束终端并丢弃未保存的修改。",
+        message: "本地后台 Bot 将继续运行。终端及远程运行可能结束，未保存的编辑可能丢失。",
         buttons: ["取消", "退出"],
         cancelId: 0,
       }) === 1
@@ -137,7 +154,9 @@ function create() {
       e.preventDefault();
   });
   win.on("closed", () => {
-    for (const id of sessions.keys()) stop(id);
+    for (const [id,session] of sessions) {
+      if(session.detach){session.detach();sessions.delete(id);} else stop(id);
+    }
     win = null;
   });
   if (app.commandLine.hasSwitch("uwa-smoke-test")) {

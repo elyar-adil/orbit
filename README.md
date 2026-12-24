@@ -183,3 +183,20 @@ node checks/providers.cjs --parent codex --worker opencode --run-real
 ```
 
 The harness creates an isolated fixture and service DB, asks only A to coordinate a fix by B, verifies the actual diff, SHA and check exit code and that A reports the evidence, and leaves artifacts for inspection. It does not touch a real project or push. The test checks provider versions but does not assume authenticated status until a real run succeeds. Production provider sandbox access and OS isolation must be independently verified; do not disable a provider sandbox for the CLI.
+
+### Independent local service (ORB-085)
+
+```sh
+uwa service start
+uwa service status
+uwa bot start <BOT_ID> --root /absolute/project --prompt "Run tests" --background
+uwa task list
+uwa task events <TASK_ID> --after 0
+uwa task events <TASK_ID> --after <NEXT_CURSOR>
+uwa bot stop <TASK_ID>
+uwa service stop
+```
+
+The local background executor starts on demand (no boot autostart), binds only to 127.0.0.1 on an ephemeral port, and uses a private owner-authenticated descriptor. Normal desktop structured local Bot runs use this executor too. GUI exit/reload detaches the UI instead of cancelling the underlying task. On reopen, a saved conversation's task ID and event cursor reattach to the same execution and replay only missing output; the service task index remains independently queryable from CLI. Terminating the daemon itself is different from closing the GUI; active tasks must be stopped explicitly before `service stop`. A missing daemon or stale lock is reported, not force-restarted or blindly replayed. Interactive shells and remote SSH execution remain on their existing transport.
+
+Task events are stored in the private state database in cursor order; oversized records are explicitly marked truncated. This does not yet replace the old desktop history store, restart a crashed model session, or provide per-Bot OS-level isolation. Local daemon logs and state should be treated as private user data. GUI close/reopen is tested on Linux Electron; native macOS/Windows/Tauri visual interaction remains unverified.

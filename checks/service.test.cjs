@@ -746,3 +746,121 @@ test(
     assert.equal(fs.existsSync(path.join(repo, "edited")), false);
   },
 );
+
+test(
+  "headless daemon survives CLI exit and exposes durable cursor-based task logs",
+  { timeout: 20000 },
+  async (t) => {
+    if (process.platform === "win32") return;
+    const temp = fs.mkdtempSync(path.join(os.tmpdir(), "uwa-daemon-"));
+    const repo = path.join(temp, "repo"),
+      state = path.join(temp, "state");
+    fs.mkdirSync(repo);
+    const env = {
+      ...process.env,
+      UWA_STATE_DIR: state,
+      PATH: temp + path.delimiter + process.env.PATH,
+    };
+    const call = (args, status = 0) => {
+      const r = spawnSync(process.execPath, [cli, ...args], {
+        env,
+        encoding: "utf8",
+        timeout: 10000,
+      });
+      assert.equal(r.status, status, r.stderr + r.stdout);
+      return JSON.parse(r.stdout);
+    };
+    t.after(() => {
+      try {
+        call(["service", "stop"]);
+      } catch {}
+      fs.rmSync(temp, { recursive: true, force: true });
+    });
+    fs.writeFileSync(
+      path.join(temp, "opencode"),
+      `#!/usr/bin/env node
+process.stdin.resume();process.stdin.on("end",()=>{
+  console.log(JSON.stringify({type:"text",sessionID:"daemon-session",part:{text:"start"}}));
+  setTimeout(()=>{require("node:fs").writeFileSync("daemon-result","done");console.log(JSON.stringify({type:"text",part:{text:"finish"}}))},1200);
+});
+`,
+      { mode: 0o755 },
+    );
+    const first = call(["service", "start"]);
+    assert.equal(first.pid, call(["service", "start"]).pid);
+    assert.equal(call(["service", "status"]).active, 0);
+    const bot = call([
+      "bot",
+      "create",
+      "--name",
+      "DaemonBot",
+      "--engine",
+      "opencode",
+    ]);
+    const run = call([
+      "bot",
+      "start",
+      bot.id,
+      "--root",
+      repo,
+      "--prompt",
+      "Do work",
+      "--background",
+    ]);
+    assert.equal(run.state, "running");
+    assert.equal(call(["service", "status"]).active, 1);
+    assert.match(call(["service", "stop"], 1).error, /active tasks/);
+    const firstPage = call(["task", "events", run.id]);
+    assert.equal(firstPage.task.id, run.id);
+    let finished;
+    for (let i = 0; i < 50; i++) {
+      finished = call(["task", "get", run.id]);
+      if (finished.state === "completed") break;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    assert.equal(finished.state, "completed");
+    assert.equal(
+      fs.readFileSync(path.join(repo, "daemon-result"), "utf8"),
+      "done",
+    );
+    // Re-open after the original CLI process exited; query the same task and cursor.
+    const final = call([
+      "task",
+      "events",
+      run.id,
+      "--after",
+      String(firstPage.nextCursor),
+    ]);
+    const events = [...firstPage.events, ...final.events];
+    assert.equal(new Set(events.map((e) => e.seq)).size, events.length);
+    assert.ok(events.some((e) => e.event.text === "start"));
+    assert.ok(events.some((e) => e.event.text === "finish"));
+    assert.ok(events.some((e) => e.event.done === true));
+    const descriptor = JSON.parse(
+      fs.readFileSync(path.join(state, "daemon.json"), "utf8"),
+    );
+    const rejection = await new Promise((resolve, reject) => {
+      const socket = require("node:net").createConnection({
+        host: "127.0.0.1",
+        port: descriptor.port,
+      });
+      let data = "";
+      socket.setEncoding("utf8");
+      socket.on("connect", () =>
+        socket.write(JSON.stringify({ token: "bad", method: "status" }) + "\n"),
+      );
+      socket.on("data", (s) => (data += s));
+      socket.on("end", () => resolve(JSON.parse(data)));
+      socket.on("error", reject);
+    });
+    assert.match(rejection.error, /authentication denied/);
+    assert.equal(call(["service", "stop"]).stopped, true);
+    for (
+      let i = 0;
+      i < 20 && fs.existsSync(path.join(state, "daemon.json"));
+      i++
+    )
+      await new Promise((r) => setTimeout(r, 100));
+    assert.equal(fs.existsSync(path.join(state, "daemon.json")), false);
+  },
+);

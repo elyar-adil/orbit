@@ -21,11 +21,12 @@ function open(key, data) {
   };
   try {
     if (data.bot) {
-      const child = trackedRun(data, (event) => {
+      const runner=data.target ? (q,output)=>trackedRun(q,output,runBot) : require("./daemon-client.cjs").open;
+      const child = runner(data, (event) => {
         if (sessions.get(key) !== child) return;
         output(event);
         if (event.done) done();
-      }, runBot);
+      });
       sessions.set(key, child);
     } else {
       const terminal = launch(data, output);
@@ -47,6 +48,15 @@ const methods = {
   createProject: ({ folder, data }) => createProject(folder, data),
   open: ({ key, data }) => open(key, data),
   stop: ({ key }) => stop(key),
+  resume: ({key,id,cursor})=>{
+    if(sessions.has(key))throw Error("Session already exists");
+    const session=require("./daemon-client.cjs").attach(id,cursor,event=>{
+      if(sessions.get(key)!==session)return;
+      send({key,value:event});
+      if(event.done){sessions.delete(key);send({key,value:null});}
+    });
+    sessions.set(key,session);
+  },
   input: ({ key, data }) => {
     const terminal = sessions.get(key);
     if (typeof data.input === "string") terminal?.write?.(data.input);
@@ -65,7 +75,9 @@ readline.createInterface({ input: process.stdin }).on("line", async (line) => {
   }
 }).on("close", () => {
   closing=true;
-  for (const key of sessions.keys()) stop(key);
+  for (const [key,session] of sessions) {
+    if(session.detach){session.detach();sessions.delete(key);} else stop(key);
+  }
   const deadline=setTimeout(()=>process.exit(0),7000);
   const wait=setInterval(()=>{if(!sessions.size){clearTimeout(deadline);clearInterval(wait);process.exit(0);}},100);
 });

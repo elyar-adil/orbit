@@ -837,6 +837,7 @@ async function boot() {
   try {
     await syncProfiles(true);
     serviceReady = true;
+    restoreRuns();
   } catch (error) {
     notice("Service API 暂不可用：" + error.message);
   }
@@ -2341,19 +2342,30 @@ function history(b) {
     .join("\n")
     .slice(-14000);
 }
-function run(g, b, message, taskType = "chat", room) {
+function run(g, b, message, taskType = "chat", room, resume = false) {
   if (busy(b)) return Promise.resolve(false);
-  g.closed = false;
-  g.time = now();
-  groups.sort((a, b) => b.time - a.time);
+  if (!resume) {
+    g.closed = false;
+    g.time = now();
+    groups.sort((a, b) => b.time - a.time);
+    b.started = now();
+    b.retry = { message, taskType };
+    delete b.taskId;
+    b.eventCursor = 0;
+  }
   b.state = "运行中";
-  b.started = now();
-  b.retry = { message, taskType };
   const casual = room || g.mode === "solo";
-  const delegateProfile = profiles().find(p => p.id === g.profile?.id);
-  const allowDelegation = !g.p.target && g.mode === "solo" && delegateProfile?.delegateEnabled === true;
+  const delegateProfile = profiles().find((p) => p.id === g.profile?.id);
+  const allowDelegation =
+    !g.p.target &&
+    g.mode === "solo" &&
+    delegateProfile?.delegateEnabled === true;
   const prompt = [
-    allowDelegation ? "用户允许本地自主委派。使用 uwa bot discover 查找成员，uwa delegate create BOT_ID --body TASK --key UNIQUE --check-json 使用用户已授权的固定参数 " + JSON.stringify(delegateProfile.delegateCheck) + " 委派，并用 uwa delegate wait ID 等待真实结果，汇报 diff、SHA、验证命令和退出码。子任务仅操作独立 Git 快照，不自动合并或推送。" : null,
+    allowDelegation
+      ? "用户允许本地自主委派。使用 uwa bot discover 查找成员，uwa delegate create BOT_ID --body TASK --key UNIQUE --check-json 使用用户已授权的固定参数 " +
+        JSON.stringify(delegateProfile.delegateCheck) +
+        " 委派，并用 uwa delegate wait ID 等待真实结果，汇报 diff、SHA、验证命令和退出码。子任务仅操作独立 Git 快照，不自动合并或推送。"
+      : null,
     casual ? richGuide : null,
     "你的名字是" + b.name + "。",
     casual
@@ -2371,9 +2383,9 @@ function run(g, b, message, taskType = "chat", room) {
   ]
     .filter(Boolean)
     .join("\n\n");
-  if (room)
+  if (!resume && room)
     b.log.push({ kind: "user", time: now(), body: message, turn: room.turn });
-  else
+  else if (!resume)
     remember(
       g,
       b,
@@ -2386,9 +2398,17 @@ function run(g, b, message, taskType = "chat", room) {
     );
   return new Promise((resolve) => {
     const calls = new Map();
+    if (resume)
+      for (const entry of b.log.slice(
+        b.log.findLastIndex((x) => x.kind === "user") + 1,
+      )) {
+        if (entry.tool?.id) calls.set(entry.tool.id, entry);
+      }
     const token = {};
     runs.set(b.id, token);
-    let reply, update;
+    let reply =
+        resume && b.log.at(-1)?.kind === "reply" ? b.log.at(-1) : undefined,
+      update;
     const finish = (error, stop = false, unknown = false) => {
       if (runs.get(b.id) !== token) return;
       for (const m of calls.values())
@@ -2396,10 +2416,16 @@ function run(g, b, message, taskType = "chat", room) {
           m.tool.status = stop ? "stopped" : undefined;
       runs.delete(b.id);
       clearTimeout(update);
-      b.state = unknown ? "状态未知" : stop ? "已停止" : error ? "失败" : "已完成";
+      b.state = unknown
+        ? "状态未知"
+        : stop
+          ? "已停止"
+          : error
+            ? "失败"
+            : "已完成";
       b.duration = now() - b.started;
       if (error && !stop) remember(g, b, "error", String(error));
-      if (!error && !stop && !unknown && b.queued) {
+      if (!resume && !error && !stop && !unknown && b.queued) {
         const next = b.queued;
         b.queued = null;
         run(g, b, next).then(resolve);
@@ -2409,16 +2435,57 @@ function run(g, b, message, taskType = "chat", room) {
       resolve(!error && !stop && !unknown);
     };
     token.stop = () => {
-      if(token.stopping) return;
-      token.stopping=true;
-      b.state="取消中";
+      if (token.stopping) return;
+      token.stopping = true;
+      b.state = "取消中";
       if (token.channel) {
         window.uwa.cancel(token.channel);
         refresh(g);
       } else finish("", true);
     };
     refresh(g);
+    const onEvent = (e) => {
+      if (runs.get(b.id) !== token) return;
+      if (e?.taskId && b.taskId !== e.taskId) {
+        b.taskId = e.taskId;
+        b.eventCursor = 0;
+      }
+      if (e?.seq && e.seq <= b.eventCursor) return;
+      if (e?.seq) b.eventCursor = e.seq;
+
+      if (!e || e.done)
+        return finish(
+          e?.error || (!e ? "连接已断开" : ""),
+          e?.state === "cancelled",
+          !e || e?.state === "unknown",
+        );
+      if (e.session) b.session = e.session;
+      if (e.tokens) b.tokens = (b.tokens || 0) + e.tokens;
+      if (e.tool) recordTool(b.log, calls, e.tool);
+      if (e.text) {
+        if (!reply || b.log.at(-1) !== reply) {
+          reply = { kind: "reply", body: "", time: now() };
+          b.log.push(reply);
+        }
+        reply.body += e.text;
+      }
+      if (e?.taskId) saveGroup(g);
+      if (!update)
+        update = setTimeout(() => {
+          update = null;
+          saveGroup(g);
+          if (live(g)) g.mode === "room" ? roomLog(g) : renderLog(b);
+        }, 130);
+    };
     async function start() {
+      if (resume) {
+        token.channel = window.uwa.resume(
+          b.taskId,
+          b.eventCursor || 0,
+          onEvent,
+        );
+        return;
+      }
       if (g.isolate && !b.work) {
         b.work = await api(g.p, "worktree", { id: b.id });
         saveGroup(g);
@@ -2432,36 +2499,39 @@ function run(g, b, message, taskType = "chat", room) {
           botId: b.profileId || g.profile?.id,
           sessionId: g.id + ":" + b.id,
           allowDelegation,
-          delegationCheck: allowDelegation ? delegateProfile.delegateCheck : undefined,
+          delegationCheck: allowDelegation
+            ? delegateProfile.delegateCheck
+            : undefined,
           agent: b.agent,
           model: b.model,
           session: b.session,
           prompt,
         },
-        (e) => {
-          if (runs.get(b.id) !== token) return;
-          if (!e || e.done) return finish(e?.error || (!e ? "连接已断开" : ""), e?.state === "cancelled", !e || e?.state === "unknown");
-          if (e.session) b.session = e.session;
-          if (e.tokens) b.tokens = (b.tokens || 0) + e.tokens;
-          if (e.tool) recordTool(b.log, calls, e.tool);
-          if (e.text) {
-            if (!reply || b.log.at(-1) !== reply) {
-              reply = { kind: "reply", body: "", time: now() };
-              b.log.push(reply);
-            }
-            reply.body += e.text;
-          }
-          if (!update)
-            update = setTimeout(() => {
-              update = null;
-              saveGroup(g);
-              if (live(g)) room ? roomLog(g) : renderLog(b);
-            }, 130);
-        },
+        onEvent,
       );
     }
     start().catch((e) => finish(e.message));
   });
+}
+function restoreRuns() {
+  if (!window.uwa.resume) return;
+  for (const g of groups)
+    for (const b of g.bots) {
+      if (b.state !== "状态未知" || !b.taskId || busy(b)) continue;
+      serviceRequest("task.get", { id: b.taskId })
+        .then((task) => {
+          if (task.state === "unknown") return;
+          run(
+            g,
+            b,
+            b.retry?.message || "",
+            b.retry?.taskType || "chat",
+            null,
+            true,
+          );
+        })
+        .catch((error) => console.error("Restore run", error.message));
+    }
 }
 function handoff(b) {
   return (

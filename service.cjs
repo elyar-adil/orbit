@@ -98,6 +98,11 @@ function database() {
       state TEXT NOT NULL, started INTEGER NOT NULL, updated INTEGER NOT NULL,
       exitCode INTEGER, error TEXT
     );
+    CREATE TABLE IF NOT EXISTS task_events (
+      seq INTEGER PRIMARY KEY AUTOINCREMENT, taskId TEXT NOT NULL,
+      time INTEGER NOT NULL, event TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS task_event_cursor ON task_events(taskId,seq);
     CREATE TABLE IF NOT EXISTS messages (
       id TEXT PRIMARY KEY, senderId TEXT NOT NULL, recipientId TEXT NOT NULL,
       requestKey TEXT NOT NULL, body TEXT NOT NULL, state TEXT NOT NULL,
@@ -655,6 +660,51 @@ function abandonDelegations(parentId) {
     return changed + running + unresolved;
   });
 }
+function taskEvents(db, data, actor) {
+  const row = task(db, data.id);
+  if (actor && row.botId !== actor.botId) throw Error("Task access denied");
+  const after = data.after === undefined ? 0 : Number(data.after);
+  if (!Number.isSafeInteger(after) || after < 0)
+    throw Error("Invalid event cursor");
+  const page = db
+    .prepare(
+      "SELECT seq,time,event FROM task_events WHERE taskId=? AND seq>? ORDER BY seq LIMIT 201",
+    )
+    .all(row.id, after);
+  const events = [];
+  let bytes = 0;
+  for (const e of page.slice(0, 200)) {
+    const size = Buffer.byteLength(e.event);
+    if (events.length && bytes + size > 2 * 1024 * 1024) break;
+    bytes += size;
+    events.push({ ...e, event: JSON.parse(e.event) });
+  }
+  const hasMore = page.length > events.length;
+  return {
+    task: row,
+    events,
+    nextCursor: events.at(-1)?.seq || after,
+    hasMore,
+  };
+}
+function logEvent(id, event) {
+  return withDb((db) => {
+    const raw = JSON.stringify(event);
+    // Preserve explicit truncation rather than permitting an unbounded log row.
+    const stored =
+      Buffer.byteLength(raw) > 1024 * 1024
+        ? JSON.stringify({
+            truncated: true,
+            kind: event.done ? "done" : "output",
+            state: event.state || null,
+          })
+        : raw;
+    const r = db
+      .prepare("INSERT INTO task_events(taskId,time,event) VALUES (?,?,?)")
+      .run(id, Date.now(), stored);
+    return Number(r.lastInsertRowid);
+  });
+}
 function service(method, data = {}, context = {}) {
   return withDb((db) => {
     expire(db);
@@ -668,6 +718,7 @@ function service(method, data = {}, context = {}) {
       (!actor || data.senderId !== actor.botId)
     )
       throw Error("Sender identity mismatch");
+    if (method === "task.events") return taskEvents(db, data, actor);
     if (method.startsWith("message."))
       return messageService(db, method, data, actor);
     if (method.startsWith("delegate."))
@@ -900,7 +951,9 @@ function trackedRun(q, emit, runner) {
         providerSession: String(event.session),
       }));
     }
-    emit({ ...event, taskId: entry.id });
+    const logged = { ...event, taskId: entry.id };
+    const seq = logEvent(entry.id, logged);
+    emit({ ...logged, seq });
   }
   function kill() {
     if (done || cancelled) return;
@@ -969,4 +1022,4 @@ function trackedRun(q, emit, runner) {
     resize: (...args) => child?.resize?.(...args),
   };
 }
-module.exports = { service, trackedRun, waitEvent };
+module.exports = { service, trackedRun, waitEvent, serviceDir };

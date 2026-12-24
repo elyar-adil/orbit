@@ -24,7 +24,7 @@ with ThreadingHTTPServer(
     t.on("pageerror", lambda e: errors.append(e))
     t.set_default_timeout(3200)
     t.add_init_script(
-        """if(window===top)window.uwa={onAction(){},workspace:async()=>'/home/test/.uwa/workspace',mac:true,pick:async()=>{return '/demo'},open(q,cb){setTimeout(()=>{cb({text:'ok'});cb({done:true})},60)},request:async({op,root})=>op==='info'?{root,agents:['claude','codex']}:[]}"""
+        """if(window===top){const profiles=[];window.uwa={onAction(){},workspace:async()=>'/home/test/.uwa/workspace',mac:true,pick:async()=>{return '/demo'},open(q,cb){setTimeout(()=>{cb({text:'ok'});cb({done:true})},60)},request:async({op,root,method,data})=>{if(op==='info')return {root,agents:['claude','codex']};if(op==='service'){if(method==='bot.create'){profiles.push(data);return data;}if(method==='bot.import'||method==='bot.list')return profiles;}return [];}}}"""
     )
     t.goto("http://127.0.0.1:%d/" % server.server_port)
     t.wait_for_selector("#start")

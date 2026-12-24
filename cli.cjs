@@ -8,7 +8,7 @@ const botContext = Object.hasOwn(process.env, "UWA_BOT_TOKEN")
   : {};
 const request = (method, data) => service(method, data, botContext);
 const usage =
-  "uwa bot create --name NAME --engine ENGINE [--memory TEXT] [--role ROLE]\nuwa bot list | get ID | discover | whoami | start ID --root DIR --prompt TEXT [--allow-delegation --verify-json JSON_ARGV] | stop TASK_ID\nuwa task list | get ID\nuwa session list\nuwa message send BOT_ID --body TEXT --key UNIQUE_KEY | inbox | list | get ID | ack ID | fail ID --reason TEXT\nuwa delegate create BOT_ID --body TEXT --key KEY --check-json JSON | get ID | wait ID | events ID | waiters | cancel ID | retry ID --key KEY | list";
+  "uwa bot create --name NAME --engine ENGINE [--memory TEXT] [--role ROLE]\nuwa bot list | get ID | discover | whoami | start ID --root DIR --prompt TEXT [--background] [--allow-delegation --verify-json JSON_ARGV] | stop TASK_ID\nuwa service start | status | stop\nuwa task list | get ID | events ID --after CURSOR\nuwa session list\nuwa message send BOT_ID --body TEXT --key UNIQUE_KEY | inbox | list | get ID | ack ID | fail ID --reason TEXT\nuwa delegate create BOT_ID --body TEXT --key KEY --check-json JSON | get ID | wait ID | events ID | waiters | cancel ID | retry ID --key KEY | list";
 const print = (value) => process.stdout.write(JSON.stringify(value) + "\n");
 async function main() {
   const {
@@ -25,6 +25,8 @@ async function main() {
       key: { type: "string" },
       reason: { type: "string" },
       "allow-delegation": { type: "boolean" },
+      background: { type: "boolean" },
+      after: { type: "string" },
       "check-json": { type: "string" },
       "verify-json": { type: "string" },
       root: { type: "string" },
@@ -46,10 +48,21 @@ async function main() {
     "bot.get": [],
     "bot.discover": [],
     "bot.whoami": [],
-    "bot.start": ["root", "prompt", "model", "allow-delegation", "verify-json"],
+    "bot.start": [
+      "root",
+      "prompt",
+      "model",
+      "allow-delegation",
+      "verify-json",
+      "background",
+    ],
     "bot.stop": [],
     "task.list": [],
     "task.get": [],
+    "task.events": ["after"],
+    "service.start": [],
+    "service.status": [],
+    "service.stop": [],
     "session.list": [],
     "message.send": ["body", "key"],
     "message.inbox": [],
@@ -78,6 +91,7 @@ async function main() {
     "bot.start",
     "bot.stop",
     "task.get",
+    "task.events",
     "message.send",
     "message.get",
     "message.ack",
@@ -90,6 +104,18 @@ async function main() {
     "delegate.retry",
   ].includes(method);
   if (requiresId !== !!id) throw Error(usage);
+  if (method.startsWith("service.")) {
+    if (Object.hasOwn(botContext, "credential"))
+      throw Error("Bot credential cannot manage the daemon");
+    const daemon = require("./daemon-client.cjs");
+    return print(
+      method === "service.start"
+        ? await daemon.ensure()
+        : await daemon.request(verb),
+    );
+  }
+  if (method === "task.events")
+    return print(request(method, { id, after: values.after }));
   if (method === "delegate.create") {
     let checkArgv;
     try {
@@ -171,6 +197,19 @@ async function main() {
   ]
     .filter(Boolean)
     .join("\n\n");
+  if (values.background) {
+    const result = await require("./daemon-client.cjs").start({
+      botId: bot.id,
+      agent: bot.agent,
+      root,
+      prompt,
+      model: values.model,
+      origin: "cli",
+      allowDelegation: values["allow-delegation"] === true,
+      delegationCheck,
+    });
+    return print(service("task.get", result));
+  }
   const runner = require("./bots.cjs").runBot;
   await new Promise((resolve) => {
     let reply = "";
@@ -206,6 +245,14 @@ async function main() {
   });
 }
 main().catch((error) => {
-  print({ error: error.message });
+  print({
+    error: error.message,
+    ...(error.uncertain
+      ? {
+          state: "unknown",
+          note: "Check task list before retrying an unconfirmed start",
+        }
+      : {}),
+  });
   process.exitCode = 1;
 });
