@@ -2,6 +2,8 @@
 """Smoke-test the built site in real Chromium at phone/tablet/desktop widths."""
 import argparse
 import json
+import os
+import signal
 import time
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
@@ -202,6 +204,43 @@ class Handler(SimpleHTTPRequestHandler):
         pass
 
 
+def stop_browser(proc):
+    """Terminate the dedicated browser process group, including child helpers."""
+    if os.name == 'posix':
+        try:
+            os.killpg(proc.pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+    elif proc.poll() is None:
+        proc.terminate()
+    try:
+        proc.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.wait()
+    if os.name == 'posix':
+        # The browser parent can exit before a GPU/renderer/storage helper.
+        # Kill only its own new session, never unrelated browser processes.
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+
+
+def remove_profile(profile):
+    """Wait briefly for browser children to stop updating the private profile."""
+    for attempt in range(12):
+        try:
+            shutil.rmtree(profile)
+            return
+        except FileNotFoundError:
+            return
+        except OSError:
+            if attempt == 11:
+                raise
+            time.sleep(.2)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--site', type=Path, required=True)
@@ -214,41 +253,39 @@ def main():
     server.test_result = None
     Thread(target=server.serve_forever, daemon=True).start()
     try:
-        with tempfile.TemporaryDirectory(prefix='uwa-pages-chrome-') as profile, tempfile.TemporaryFile() as stderr:
-            # No --dump-dom or virtual-time budget: real decode, layout,
-            # intersection and animation scheduling are part of the test.
-            proc = subprocess.Popen([
-                args.browser, '--headless', '--disable-gpu', '--disable-dev-shm-usage',
-                '--no-sandbox', '--no-first-run', '--disable-background-networking',
-                f'--user-data-dir={profile}', '--window-size=1600,1000',
-                f'http://127.0.0.1:{server.server_port}/__uwa_responsive_test__',
-            ], stdout=subprocess.DEVNULL, stderr=stderr)
-            try:
-                deadline = time.monotonic() + 60
-                while not server.test_done.wait(.1):
-                    if proc.poll() is not None or time.monotonic() >= deadline:
-                        break
-                report = server.test_result
-                if not report or report['status'] != 'passed':
-                    stderr.seek(0)
-                    log = stderr.read().decode(errors='replace')[-4000:]
-                    reason = report['text'] if report else 'Browser exited or timed out without reporting.'
-                    raise SystemExit(f'Responsive test failed:\n{reason}\n{log}')
-                # Keep acceptance coverage explicit even if the browser
-                # process or its reporter changes in the future.
-                lines = report['text'].splitlines()
-                viewport_passes = [line for line in lines if line.startswith(('PASS en ', 'PASS zh-CN '))]
-                if len(viewport_passes) != 18 or 'PASS browser-language automatic selection' not in lines:
-                    raise SystemExit(f'Incomplete browser smoke report:\n{report["text"]}')
-                print(report['text'])
-            finally:
-                if proc.poll() is None:
-                    proc.terminate()
-                    try:
-                        proc.wait(timeout=5)
-                    except subprocess.TimeoutExpired:
-                        proc.kill()
-                        proc.wait()
+        profile = tempfile.mkdtemp(prefix='uwa-pages-chrome-')
+        try:
+            with tempfile.TemporaryFile() as stderr:
+                # No --dump-dom or virtual-time budget: real decode, layout,
+                # intersection and animation scheduling are part of the test.
+                proc = subprocess.Popen([
+                    args.browser, '--headless', '--disable-gpu', '--disable-dev-shm-usage',
+                    '--no-sandbox', '--no-first-run', '--disable-background-networking',
+                    f'--user-data-dir={profile}', '--window-size=1600,1000',
+                    f'http://127.0.0.1:{server.server_port}/__uwa_responsive_test__',
+                ], stdout=subprocess.DEVNULL, stderr=stderr, start_new_session=(os.name == 'posix'))
+                try:
+                    deadline = time.monotonic() + 60
+                    while not server.test_done.wait(.1):
+                        if proc.poll() is not None or time.monotonic() >= deadline:
+                            break
+                    report = server.test_result
+                    if not report or report['status'] != 'passed':
+                        stderr.seek(0)
+                        log = stderr.read().decode(errors='replace')[-4000:]
+                        reason = report['text'] if report else 'Browser exited or timed out without reporting.'
+                        raise SystemExit(f'Responsive test failed:\n{reason}\n{log}')
+                    # Keep acceptance coverage explicit even if the browser
+                    # process or its reporter changes in the future.
+                    lines = report['text'].splitlines()
+                    viewport_passes = [line for line in lines if line.startswith(('PASS en ', 'PASS zh-CN '))]
+                    if len(viewport_passes) != 18 or 'PASS browser-language automatic selection' not in lines:
+                        raise SystemExit(f'Incomplete browser smoke report:\n{report["text"]}')
+                    print(report['text'])
+                finally:
+                    stop_browser(proc)
+        finally:
+            remove_profile(profile)
 
     finally:
         server.shutdown()
