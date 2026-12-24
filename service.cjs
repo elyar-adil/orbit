@@ -107,6 +107,24 @@ function database() {
       state TEXT NOT NULL, started INTEGER NOT NULL, updated INTEGER NOT NULL,
       exitCode INTEGER, error TEXT
     );
+    -- A separate observed-state journal, not provider output or proof of side
+    -- effects. Additive triggers record only new local task admissions and
+    -- actual state transitions in the transaction that changes the task.
+    CREATE TABLE IF NOT EXISTS task_state_events (
+      seq INTEGER PRIMARY KEY AUTOINCREMENT, taskId TEXT NOT NULL REFERENCES tasks(id),
+      fromState TEXT, state TEXT NOT NULL, observedAt INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS task_state_cursor ON task_state_events(taskId,seq);
+    CREATE TRIGGER IF NOT EXISTS task_state_admitted AFTER INSERT ON tasks
+      WHEN NEW.target IS NULL BEGIN
+      INSERT INTO task_state_events(taskId,fromState,state,observedAt)
+        VALUES(NEW.id,NULL,NEW.state,CAST(unixepoch('subsec')*1000 AS INTEGER));
+    END;
+    CREATE TRIGGER IF NOT EXISTS task_state_changed AFTER UPDATE OF state ON tasks
+      WHEN NEW.target IS NULL AND OLD.state IS NOT NEW.state BEGIN
+      INSERT INTO task_state_events(taskId,fromState,state,observedAt)
+        VALUES(NEW.id,OLD.state,NEW.state,CAST(unixepoch('subsec')*1000 AS INTEGER));
+    END;
     CREATE TABLE IF NOT EXISTS primary_sessions (
       id TEXT PRIMARY KEY, nodeId TEXT NOT NULL, root TEXT NOT NULL, botId TEXT NOT NULL,
       created INTEGER NOT NULL, UNIQUE(nodeId,root,botId)
@@ -1141,6 +1159,30 @@ function taskEvents(db, data, actor) {
     hasMore,
   };
 }
+function taskStateHistory(db,data) {
+  // Local owner scope only. Compare stored identity, not today's filesystem:
+  // evidence remains readable even if the original workspace was removed.
+  if(typeof data.id!=="string"||!data.id||data.id.length>160||
+    !Object.hasOwn(data,"botId")||!Object.hasOwn(data,"sessionId")||typeof data.root!=="string")
+    throw Error("Invalid local task history scope");
+  const row=task(db,data.id);
+  if(row.target||row.botId!==data.botId||row.sessionId!==data.sessionId||row.root!==data.root)
+    throw Error("Local task history scope mismatch");
+  const limit=data.limit===undefined?20:data.limit,before=data.before===undefined?null:data.before;
+  if(!Number.isSafeInteger(limit)||limit<1||limit>50||
+    (before!==null&&(!Number.isSafeInteger(before)||before<1)))throw Error("Invalid task history cursor or limit");
+  // An older runtime may have sealed its database before this additive schema
+  // existed. Reads must not install triggers or invent an admission event.
+  const available=!!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='task_state_events'").get();
+  if(!available)return {taskId:row.id,currentState:row.state,available:false,completeHistory:false,events:[],hasEarlier:false,nextBefore:null};
+  const first=db.prepare("SELECT fromState FROM task_state_events WHERE taskId=? ORDER BY seq LIMIT 1").get(row.id);
+  const columns="SELECT seq,fromState,state,observedAt FROM task_state_events WHERE taskId=?";
+  const rows=before===null?db.prepare(columns+" ORDER BY seq DESC LIMIT ?").all(row.id,limit+1):
+    db.prepare(columns+" AND seq<? ORDER BY seq DESC LIMIT ?").all(row.id,before,limit+1);
+  const page=rows.slice(0,limit),hasEarlier=rows.length>limit;
+  return {taskId:row.id,currentState:row.state,available:true,completeHistory:!!first&&first.fromState===null,
+    events:page.reverse(),hasEarlier,nextBefore:hasEarlier?page[0].seq:null};
+}
 function logEvent(id, event) {
   return withDb((db) => {
     const raw = JSON.stringify(event);
@@ -1507,6 +1549,8 @@ function service(method, data = {}, context = {}) {
           .all();
       case "task.get":
         return task(db, data.id);
+      case "task.stateHistory":
+        return taskStateHistory(db,data);
       case "task.request": {
         // Local owner only: recover an already-admitted desktop queue request
         // from the same durable relation used for admission. A missing row is

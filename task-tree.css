@@ -37,3 +37,15 @@
 .execution-inbox.inbox .execution-tree .execution-action { width: fit-content; padding: 4px 6px; font-size: 12px; color: var(--danger); }
 
 .execution-inbox.inbox .execution-tree .execution-action[aria-disabled="true"] { opacity: .55; cursor: default; }
+/* Local observed history stays inside on-demand technical details. */
+.execution-tree .execution-history { margin-top: 4px; min-width: 0; }
+.execution-tree .execution-history-content { display: grid; gap: 4px; padding: 2px 0 4px 16px; min-width: 0; }
+.execution-tree .execution-history-note { white-space: normal; color: var(--muted); }
+.execution-tree .execution-history-row { display: flex; justify-content: space-between; gap: 8px; align-items: baseline; min-width: 0; padding: 4px 0; font-size: 12px; border-bottom: 1px solid var(--line); }
+.execution-tree .execution-history-row:last-of-type { border-bottom: none; }
+.execution-tree .execution-history-label { display: block; min-width: 0; overflow-wrap: anywhere; }
+.execution-tree .execution-history-row[data-state="unknown"] .execution-history-label { color: var(--warning, #ffd4a3); }
+.execution-tree .execution-history-row time { color: var(--muted); font-size: 11px; flex-shrink: 0; }
+.execution-tree .execution-history-controls { display: flex; gap: 6px; }
+.execution-inbox.inbox .execution-tree .execution-history-button { width: fit-content; padding: 4px 6px; font-size: 12px; color: var(--muted); }
+.execution-tree .execution-history-button:focus-visible { outline: 2px solid var(--focus-ring, var(--link)); outline-offset: 1px; }

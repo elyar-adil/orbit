@@ -88,10 +88,75 @@ function metadata(parent, id, open) {
 function workspaceName(root) {
   return String(root || "").split(/[\\/]/).filter(Boolean).at(-1) || "";
 }
+function stateHistory(info, task, open, readHistory, historyPages) {
+  if (!task || task.target || typeof readHistory !== "function") return;
+  const id = `history:${task.id}`;
+  const { details, summary } = toggle(info, id, open, "执行状态记录", { technical: true });
+  details.classList.add("execution-history");
+  details.dataset.taskStateHistory = task.id;
+  const content = el(details, "div", null, "execution-history-content");
+  let loading = false, loaded = false;
+  const ancestors=[];
+  for(let parent=details.parentElement?.closest("details");parent;parent=parent.parentElement?.closest("details"))ancestors.push(parent);
+  const visible=()=>details.isConnected&&details.open&&ancestors.every(parent=>parent.open);
+  const button=(host, key, label, fn)=>{
+    const node=el(host,"button",label,"execution-history-button");
+    node.type="button";node.dataset.executionFocus=`${id}:${key}`;node.onclick=fn;
+    return node;
+  };
+  async function load(before=historyPages.get(task.id)??null) {
+    if(loading||!visible())return;
+    loading=true;
+    const focused=content.contains(document.activeElement)?document.activeElement.dataset.executionFocus:null;
+    content.replaceChildren();el(content,"small","读取中…");
+    try {
+      const receipt=await readHistory(task,before);
+      if(!details.isConnected)return;
+      if(receipt?.taskId!==task.id||!Array.isArray(receipt.events))throw Error("Task history identity mismatch");
+      historyPages.set(task.id,before);loaded=true;
+      content.replaceChildren();
+      el(content,"small","仅记录 Uwa 观察到的执行状态，不验证外部副作用。", "execution-history-note");
+      if(!receipt.available)el(content,"small","此运行环境尚无状态记录。");
+      else if(!receipt.completeHistory)el(content,"small","早期记录可能缺失，不推断未记录的状态。");
+      if(!receipt.events.length)el(content,"small","此页没有状态变化记录。");
+      for(const observed of receipt.events){
+        const row=el(content,"div",null,"execution-history-row");
+        row.dataset.sequence=String(observed.seq);
+        row.dataset.state=observed.state;
+        const label=observed.fromState===null?`已接收 · ${stateLabel(observed.state)}`:
+          `${stateLabel(observed.fromState)} → ${stateLabel(observed.state)}`;
+        el(row,"span",label,"execution-history-label");
+        const at=new Date(observed.observedAt);
+        if(!Number.isNaN(at.getTime())){
+          const time=el(row,"time",at.toLocaleString());time.dateTime=at.toISOString();
+        }
+      }
+      const controls=el(content,"div",null,"execution-history-controls");
+      if(receipt.hasEarlier)button(controls,"earlier","更早",()=>void load(receipt.nextBefore));
+      button(controls,"latest",before===null?"刷新":"最新",()=>void load(null));
+    }catch(error){
+      if(!details.isConnected)return;
+      content.replaceChildren();el(content,"small","状态记录暂不可用。");
+      button(content,"latest","重试读取",()=>void load(before));
+    }finally{
+      loading=false;
+      if(focused&&details.isConnected&&(document.activeElement===document.body||content.contains(document.activeElement))){
+        const target=[...content.querySelectorAll("[data-execution-focus]")].find(node=>node.dataset.executionFocus===focused);
+        (target||summary).focus({preventScroll:true});
+      }
+    }
+  }
+  const maybeLoad=()=>{if(visible()&&!loaded)void load();};
+  const onToggle=details.ontoggle;
+  details.ontoggle=()=>{onToggle();if(details.open&&visible())void load();};
+  for(const parent of ancestors)parent.addEventListener("toggle",maybeLoad);
+  // Restoring an open disclosure on a live tree refresh only reads its page.
+  queueMicrotask(maybeLoad);
+}
 function preserveFocus(host, render) {
   const previous = document.activeElement;
   const key = host.contains(previous) ? previous.dataset.executionFocus : null;
-  const fallback = key && previous.closest(".execution-disclosure")
+  const fallback = key && previous.closest(".execution-technical,.execution-disclosure")
     ?.querySelector(":scope > summary")?.dataset.executionFocus;
   render();
   if (key) {
@@ -101,7 +166,7 @@ function preserveFocus(host, render) {
       controls.find(node => node.dataset.executionFocus === fallback && usable(node)))?.focus({preventScroll: true});
   }
 }
-export function renderExecutionTree(host, roots, names, open, { stop, cancel }) {
+export function renderExecutionTree(host, roots, names, open, { stop, cancel, readHistory, historyPages = new Map() }) {
   preserveFocus(host, () => {
     host.replaceChildren();
     const name = id => names.get(id) || id;
@@ -166,6 +231,7 @@ export function renderExecutionTree(host, roots, names, open, { stop, cancel }) 
             field(info, "结果 SHA", r.result.head);
             field(info, "Diff SHA-256", r.result.diffSha256);
           }
+          if(child&&!r.remoteBinding)stateHistory(info,child,open,readHistory,historyPages);
           if (["queued", "running"].includes(r.state)) action(controls, childId, "取消委派", () => cancel(r));
         }
       }
@@ -179,6 +245,7 @@ export function renderExecutionTree(host, roots, names, open, { stop, cancel }) 
         field(info, "会话 ID", task.sessionId);
         field(info, "退出码", task.exitCode);
         field(info, "错误", task.error);
+        stateHistory(info,task,open,readHistory,historyPages);
         if (task.state === "running") action(controls, id, "停止任务", () => stop(task));
       }
     }

@@ -94,6 +94,15 @@ app.on("browser-window-created",(_,window)=>{
    await wait(`${childDetails(done.id)}.open`);
    assert(await js(`${entry(done.id)}.innerText.includes(${JSON.stringify(done.childTaskId)})`));
    assert(await js(`${entry(done.id)}.innerText.includes(${JSON.stringify(done.result.diffSha256)})`));
+   const history=(receiptId,taskId)=>`${entry(receiptId)}.querySelector('[data-task-state-history="${taskId}"]')`;
+   const observed=(receiptId,taskId)=>`[...${history(receiptId,taskId)}.querySelectorAll('.execution-history-row')].map(e=>e.dataset.state).join(',')`;
+   assert(!await js(`${history(done.id,done.childTaskId)}.open`));
+   assert.equal(await js(`${history(done.id,done.childTaskId)}.querySelectorAll('.execution-history-row').length`),0);
+   await js(`${history(done.id,done.childTaskId)}.querySelector('summary').click()`);
+   await wait(`${observed(done.id,done.childTaskId)}==='running,completed'`);
+   assert(await js(`${history(done.id,done.childTaskId)}.innerText.includes('不验证外部副作用')`));
+   await shot("task-tree-state-history");
+   await js(`${history(done.id,done.childTaskId)}.querySelector('summary').click()`);
    await js(`${rootDetails}.querySelector('summary').click()`);
    assert(await js(`${rootDetails}.innerText.includes(${JSON.stringify(run.id)})`));
    await js(`${rootDetails}.querySelector('summary').click();${childDetails(done.id)}.querySelector('summary').click()`);
@@ -114,17 +123,20 @@ app.on("browser-window-created",(_,window)=>{
    assert.equal(cli("delegate","get",queued.id).state,"cancelled");
    assert(await js(`${parentRow}.open && ${entry(done.id)}.open && ${entry(queued.id)}.open`));
    assert(await js(`document.activeElement===${childDetails(done.id)}.querySelector('summary')`));
-   await js(`${entry(slow.id)}.querySelector('summary').click(); ${entry(slow.id)}.querySelector('button').focus(); ${entry(slow.id)}.querySelector('button').click()`);
+   await js(`${entry(slow.id)}.querySelector('summary').click(); ${childDetails(slow.id)}.querySelector('summary').click(); ${history(slow.id,slow.childTaskId)}.querySelector('summary').click()`);
+   await wait(`${observed(slow.id,slow.childTaskId)}==='running'`);
+   await js(`${entry(slow.id)}.querySelector('.execution-action').focus(); ${entry(slow.id)}.querySelector('.execution-action').click()`);
    await wait(`${state(slow.id)}==='cancelled'`);
    assert.equal(cli("delegate","get",slow.id).state,"cancelled");
    assert.equal(cli("task","get",slow.childTaskId).state,"cancelled");
+   await wait(`${observed(slow.id,slow.childTaskId)}==='running,cancelling,cancelled'`);
    assert(await js(`document.activeElement===${entry(slow.id)}.querySelector('summary')`));
    await js(`const q=document.querySelector('.inbox input');q.value=${JSON.stringify(done.id)};q.dispatchEvent(new Event('input'))`);
    await wait(`${tree}.querySelectorAll('[data-task-id]').length===1 && !!${parentRow}`);
    assert(await js(`${entry(done.id)}.open`));
    await js("document.querySelector('.inbox').close()");
    await pause(150);
-   console.log("PASS Electron owner tree links actual parent/worker IDs; queued count, verified result, disclosure persistence, denied/approved queued and active cancellation, exact receipt search, keyboard disclosures, hidden metadata and live focus preservation");finish(0);
+   console.log("PASS Electron owner tree links actual parent/worker IDs; queued count, verified result, disclosure persistence, denied/approved queued and active cancellation, exact receipt search, keyboard disclosures, hidden metadata, live focus preservation and exact observed state history");finish(0);
   }catch(e){finish(1,e)}
  });
 });

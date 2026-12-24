@@ -4409,6 +4409,7 @@ $("#inbox").onclick = () => {
   const box = el("div", d);
   const serviceBox = el("div", d);
   const expandedExecutions = new Map();
+  const historyPages = new Map();
   let treeSignature, requestGeneration = 0;
   async function drawService() {
     const generation = ++requestGeneration;
@@ -4425,6 +4426,9 @@ $("#inbox").onclick = () => {
       if (signature !== treeSignature) {
         treeSignature = signature;
         renderExecutionTree(treeBox, roots, names, expandedExecutions, {
+          historyPages,
+          readHistory: (task,before) => serviceRequest("task.stateHistory",{id:task.id,botId:task.botId,
+            sessionId:task.sessionId,root:task.root,before}),
           stop: async task => {
             try {
               if (!await confirmOwner("停止此任务？")) return;

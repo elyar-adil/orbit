@@ -116,6 +116,24 @@ process.stdin.setEncoding("utf8").on("data",s=>text+=s).on("end",()=>{
     assert.equal(JSON.parse(output).state, "cancelled");
     assert.equal(service("task.get", { id: running.id }).state, "cancelled");
     assert.equal(call(["task", "list"]).length, 3);
+    const scope=row=>({id:row.id,botId:row.botId,sessionId:row.sessionId,root:row.root});
+    for(const [row,states] of [[result,["running","completed"]],[failed,["running","failed"]],[running,["running","cancelling","cancelled"]]]){
+      const history=await desktop("task.stateHistory",scope(row));
+      assert.equal(history.taskId,row.id);assert.equal(history.currentState,states.at(-1));
+      assert.equal(history.available,true);assert.equal(history.completeHistory,true);
+      assert.deepEqual(history.events.map(e=>e.state),states);
+      assert.deepEqual(history.events.map(e=>e.fromState),[null,...states.slice(0,-1)]);
+      assert(history.events.every(e=>Number.isSafeInteger(e.observedAt)&&e.observedAt>0));
+      assert.deepEqual(await desktop("task.stateHistory",scope(row)),history);
+      const latest=await desktop("task.stateHistory",{...scope(row),limit:1});
+      assert.equal(latest.hasEarlier,true);assert.equal(latest.events[0].state,states.at(-1));
+      const older=await desktop("task.stateHistory",{...scope(row),before:latest.nextBefore,limit:50});
+      assert.deepEqual([...older.events,...latest.events],history.events);
+    }
+    for(const extra of [{botId:"old-id"},{sessionId:"not-this-session"},{root:temp}])
+      assert.throws(()=>service("task.stateHistory",{...scope(result),...extra}),/scope mismatch/);
+    for(const extra of [{limit:51},{limit:0},{limit:"20"},{before:0},{before:-1}])
+      assert.throws(()=>service("task.stateHistory",{...scope(result),...extra}),/cursor or limit/);
   },
 );
 
@@ -200,6 +218,7 @@ test(
     );
     assert.equal(service("task.list", {}, credential).length, 1);
     assert.throws(()=>service("task.request",{requestKey:"chat-queue:fixture",botId:a.id,sessionId:a.id,root:temp},credential),/owner operation/);
+    assert.throws(()=>service("task.stateHistory",{id:handle.id,botId:a.id,sessionId:handle.id,root:temp},credential),/owner operation/);
     finishPeer({ done: true, exitCode: 0 });
     for (const args of [
       ["bot", "get", b.id],
@@ -695,8 +714,66 @@ test(
     assert.equal(call(["delegate", "get", queued.id]).state, "unknown");
     finish({ done: true, exitCode: 0 });
     assert.equal(call(["task", "get", parent.id]).state, "failed");
+    const history=service("task.stateHistory",{id:parent.id,botId:a.id,sessionId:scope.sessionId,root:temp});
+    assert.deepEqual(history.events.map(e=>e.state),["running","unknown","running","failed"]);
+    assert.deepEqual(history.events.map(e=>e.fromState),[null,"running","unknown","running"]);
+    assert.equal(launchCount,1);assert.equal(history.completeHistory,true);
   },
 );
+
+test("task state history is additive, paginated and does not fabricate legacy admission",(t)=>{
+  const {DatabaseSync}=require("node:sqlite");
+  const temp=fs.mkdtempSync(path.join(os.tmpdir(),"uwa-audit-legacy-"));
+  const prior=process.env.UWA_STATE_DIR;
+  function legacyDb(folder,sealed){
+    fs.mkdirSync(folder,{mode:0o700});
+    const file=path.join(folder,"state.sqlite");fs.closeSync(fs.openSync(file,"wx",0o600));
+    const db=new DatabaseSync(file);
+    db.exec(`CREATE TABLE tasks (id TEXT PRIMARY KEY, botId TEXT, agent TEXT NOT NULL, origin TEXT NOT NULL,
+      root TEXT NOT NULL, target TEXT, sessionId TEXT, providerSession TEXT,
+      state TEXT NOT NULL, started INTEGER NOT NULL, updated INTEGER NOT NULL, exitCode INTEGER,error TEXT);
+      CREATE TABLE delegation_events(seq INTEGER PRIMARY KEY AUTOINCREMENT, delegationId TEXT NOT NULL, parentTaskId TEXT NOT NULL,
+        state TEXT NOT NULL, childTaskId TEXT, time INTEGER NOT NULL);`);
+    const at=Date.now();db.prepare("INSERT INTO tasks(id,botId,agent,origin,root,sessionId,state,started,updated) VALUES(?,?,?,?,?,?,?,?,?)")
+      .run("legacy-task","legacy-bot","opencode","desktop",temp,"legacy-session","running",at,at);
+    if(sealed)db.exec(`CREATE TABLE maintenance_epochs(id TEXT PRIMARY KEY,state TEXT NOT NULL);INSERT INTO maintenance_epochs VALUES('old-seal','sealed')`);
+    db.close();return file;
+  }
+  t.after(()=>{if(prior===undefined)delete process.env.UWA_STATE_DIR;else process.env.UWA_STATE_DIR=prior;fs.rmSync(temp,{recursive:true,force:true});});
+  const scope={id:"legacy-task",botId:"legacy-bot",sessionId:"legacy-session",root:temp};
+  const sealed=path.join(temp,"sealed");const oldSealed=legacyDb(sealed,true);process.env.UWA_STATE_DIR=sealed;
+  const sealedView=service("task.stateHistory",scope);
+  assert.equal(sealedView.available,false);assert.equal(sealedView.completeHistory,false);assert.deepEqual(sealedView.events,[]);
+  const readOnly=new DatabaseSync(oldSealed,{readOnly:true});
+  assert.equal(readOnly.prepare("SELECT 1 AS found FROM sqlite_master WHERE name='task_state_events'").get(),undefined);readOnly.close();
+  const open=path.join(temp,"open");const old=legacyDb(open,false);process.env.UWA_STATE_DIR=open;
+  const history=()=>service("task.stateHistory",scope);
+  assert.equal(history().available,true);assert.equal(history().completeHistory,false);assert.deepEqual(history().events,[]);
+  const db=new DatabaseSync(old);
+  db.prepare("INSERT INTO tasks(id,botId,agent,origin,root,target,sessionId,state,started,updated) VALUES(?,?,?,?,?,?,?,?,?,?)")
+    .run("remote-fixture",scope.botId,"opencode","desktop",temp,"ssh-fixture",scope.sessionId,"completed",Date.now(),Date.now());
+  assert.throws(()=>service("task.stateHistory",{...scope,id:"remote-fixture"}),/scope mismatch/);
+  assert.equal(db.prepare("SELECT COUNT(*) n FROM task_state_events WHERE taskId='remote-fixture'").get().n,0);
+  db.exec("BEGIN IMMEDIATE;UPDATE tasks SET state='unknown' WHERE id='legacy-task';ROLLBACK;");
+  assert.deepEqual(history().events,[]);assert.equal(history().currentState,"running");
+  // A heartbeat write alone is not a state transition. Expiry is an actual
+  // observation by the service; the unknown event remains after later changes.
+  db.exec("UPDATE tasks SET updated=0 WHERE id='legacy-task'");
+  const expired=history();assert.equal(expired.currentState,"unknown");assert.equal(expired.completeHistory,false);
+  assert.deepEqual(expired.events.map(e=>[e.fromState,e.state]),[["running","unknown"]]);
+  // Pagination stress of actual SQLite transitions in this disposable record,
+  // not fabricated production history or provider/side-effect evidence.
+  const change=db.prepare("UPDATE tasks SET state=?,updated=? WHERE id='legacy-task'");
+  db.exec("BEGIN IMMEDIATE");for(let i=0;i<55;i++)change.run(i%2?"unknown":"running",Date.now());db.exec("COMMIT");db.close();
+  const latest=service("task.stateHistory",{...scope,limit:50});
+  assert.equal(latest.events.length,50);assert.equal(latest.hasEarlier,true);
+  const earlier=service("task.stateHistory",{...scope,limit:50,before:latest.nextBefore});
+  assert.equal(earlier.events.length,6);assert.equal(earlier.hasEarlier,false);
+  const all=[...earlier.events,...latest.events];assert.equal(all.length,56);
+  assert(all.every((e,i)=>i===0||e.seq>all[i-1].seq));
+  assert.deepEqual(service("task.stateHistory",{...scope,limit:50}),latest);
+  assert.equal(latest.completeHistory,false);assert.equal(all[0].fromState,"running");
+});
 
 test(
   "delegation budget and verification timeout cannot be reported as verified",
