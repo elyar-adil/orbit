@@ -1,5 +1,6 @@
 // Persist this state with its conversation. Each non-room Bot owns its FIFO;
 // room messages own a turn-level FIFO, so shared context has stable ordering.
+export const queueRequestKey = (g, b, entryId) => "chat-queue:"+g.id+":"+b.id+":"+entryId;
 export const queue = (g, b) => b
   ? (b.messageQueue ||= [])
   : (g.roomQueue ||= []);

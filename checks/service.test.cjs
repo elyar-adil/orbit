@@ -199,6 +199,7 @@ test(
       /access denied/,
     );
     assert.equal(service("task.list", {}, credential).length, 1);
+    assert.throws(()=>service("task.request",{requestKey:"chat-queue:fixture",botId:a.id,sessionId:a.id,root:temp},credential),/owner operation/);
     finishPeer({ done: true, exitCode: 0 });
     for (const args of [
       ["bot", "get", b.id],
@@ -602,6 +603,8 @@ test(
         botId: a.id,
         agent: a.agent,
         root: temp,
+        sessionId:"stale-attempt-session",
+        requestKey:"chat-queue:stale-attempt",
         allowDelegation: true,
         delegationCheck: checkArgv,
       },
@@ -672,6 +675,13 @@ test(
       return JSON.parse(r.stdout);
     };
     assert.equal(call(["delegate", "get", queued.id]).state, "unknown");
+    const scope={requestKey:"chat-queue:stale-attempt",botId:a.id,sessionId:"stale-attempt-session",root:temp};
+    for(let i=0;i<2;i++){
+      const receipt=service("task.request",scope);
+      assert.equal(receipt.task.id,parent.id);assert.equal(receipt.task.state,"unknown");
+    }
+    assert.throws(()=>service("task.request",{...scope,botId:b.id}),/scope mismatch/);
+    assert.equal(launchCount,1);
     const events = call(["delegate", "events", queued.id]);
     assert.deepEqual(
       events.map((e) => e.state),

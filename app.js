@@ -7,7 +7,7 @@ import { contacts, addContact } from "./contacts.js";
 import { showChatMenu } from "./chat-menu.js";
 import { roomRecipients } from "./room.js";
 import { imeGuard, createDraftStore } from "./composer-input.js";
-import { queue, queueOwners, queueRows, recoverQueues, finishQueuedRun } from "./chat-queue.js";
+import { queue, queueOwners, queueRows, recoverQueues, finishQueuedRun, queueRequestKey } from "./chat-queue.js";
 import "./composer-queue.css";
 import {
   preferences,
@@ -3298,8 +3298,8 @@ function refresh(g) {
 function last(b) {
   return b.log.filter((x) => x.kind === "reply").at(-1)?.body || "";
 }
-function remember(g, b, kind, body) {
-  b.log.push({ kind, body, time: now() });
+function remember(g, b, kind, body, metadata = {}) {
+  b.log.push({ kind, body, time: now(), ...metadata });
   saveGroup(g);
 }
 function history(b) {
@@ -3366,6 +3366,7 @@ function run(g, b, message, taskType = "chat", room, resume = false) {
         : taskType === "summary"
           ? "汇总各成员的执行报告"
           : message,
+      b.pendingRun ? {queueId:b.pendingRun.id} : {},
     );
   return new Promise((resolve) => {
     const calls = new Map();
@@ -3434,7 +3435,7 @@ function run(g, b, message, taskType = "chat", room, resume = false) {
     const onEvent = (e) => {
       if (runs.get(b.id) !== token) return;
       if (e?.taskId && b.taskId !== e.taskId) {
-        if(g.primary&&!resume&&b.log[userLogIndex]?.kind==="user")b.log[userLogIndex].taskId=e.taskId;
+        if((g.primary||b.pendingRun)&&!resume&&b.log[userLogIndex]?.kind==="user")b.log[userLogIndex].taskId=e.taskId;
         b.taskId = e.taskId;
         b.eventCursor = 0;
         if(live(g)){renderQueue(g);paint();}
@@ -3488,7 +3489,7 @@ function run(g, b, message, taskType = "chat", room, resume = false) {
           botId: b.profileId || g.profile?.id,
           sessionId: g.primary ? g.id : g.id + ":" + b.id,
           ...(g.primary?{primary:true,primaryInput:message}:{}),
-          ...(b.pendingRun?{requestKey:"chat-queue:"+g.id+":"+b.id+":"+b.pendingRun.id}:{}),
+          ...(b.pendingRun?{requestKey:queueRequestKey(g,b,b.pendingRun.id)}:{}),
           allowDelegation,
           delegationCheck: allowDelegation
             ? delegateProfile.delegateCheck
@@ -3504,11 +3505,61 @@ function run(g, b, message, taskType = "chat", room, resume = false) {
     start().catch((e) => finish(e.message));
   });
 }
+function localUnknownQueue(g,b,entry) {
+  return !!(g.mode==="solo"&&!g.p.target&&b&&entry?.state==="unknown"&&b.pendingRun?.id===entry.id&&
+    !b.pendingRun.room&&b.state==="状态未知");
+}
+async function reconcileQueueRequest(g,b,entry,interactive=false) {
+  if(!window.uwa.resume||!localUnknownQueue(g,b,entry)||busy(b)||admissions.has(g.id))return;
+  const original=b.pendingRun;
+  const scope={requestKey:queueRequestKey(g,b,entry.id),botId:b.profileId||g.profile?.id,
+    sessionId:g.primary?g.id:g.id+":"+b.id,root:b.work?.root||g.p.root};
+  // No call to open/start; resolving a missing or unconfirmed admission only
+  // reads the service receipt. Hold withdrawal/new admission while checking.
+  admissions.add(g.id);
+  if(interactive)refresh(g);
+  try {
+    const result=await serviceRequest("task.request",scope);
+    if(!groups.includes(g)||!localUnknownQueue(g,b,entry)||b.pendingRun!==original||busy(b))return;
+    if(result?.requestKey!==scope.requestKey)throw Error("原请求回执不匹配");
+    const task=result.task;
+    if(!task){if(interactive)notice("尚无原请求的接收回执，不能确认未执行；保持暂停，不会重发。");return;}
+    if(typeof task.id!=="string"||!task.id||task.botId!==scope.botId||task.sessionId!==scope.sessionId||task.target||task.origin!=="desktop"||
+       (b.taskId&&b.taskId!==task.id))throw Error("原请求任务身份不匹配，保持暂停");
+    if(task.state==="unknown"){if(interactive)notice("原任务结果仍未知，请先核对实际工作区；不会重发。");return;}
+    if(!["running","cancelling","completed","failed","cancelled"].includes(task.state))throw Error("原任务状态未确认");
+    const before={taskId:b.taskId,eventCursor:b.eventCursor,started:b.started,retry:b.retry,state:entry.state,
+      paused:b.queuePaused,logLength:b.log.length};
+    const logged=b.log.find(item=>item.kind==="user"&&item.queueId===entry.id);
+    if(logged?.taskId&&logged.taskId!==task.id)throw Error("原请求聊天记录身份不匹配，保持暂停");
+    const previousLogTaskId=logged?.taskId;
+    if(logged)logged.taskId=task.id;
+    // New runs record queueId before their durable admission. If the log write
+    // itself was lost, recover that exact input; legacy entries with an existing
+    // task ID keep their existing transcript unchanged.
+    if(!logged&&!b.taskId)b.log.push({kind:"user",body:entry.text,time:task.started,queueId:entry.id,taskId:task.id,recovered:true});
+    b.eventCursor=b.taskId===task.id?b.eventCursor||0:0;
+    b.taskId=task.id;b.started=task.started;b.retry={message:entry.text,taskType:"chat"};entry.state="sending";
+    if(queue(g,b).some(item=>item!==entry&&item.state==="pending"))b.queuePaused||="原请求已找到，后续消息需确认后继续";
+    try{await persistGroup(g);}catch(error){
+      b.taskId=before.taskId;b.eventCursor=before.eventCursor;b.started=before.started;b.retry=before.retry;
+      entry.state=before.state;b.queuePaused=before.paused;b.log.splice(before.logLength);
+      if(logged){if(previousLogTaskId===undefined)delete logged.taskId;else logged.taskId=previousLogTaskId;}throw error;
+    }
+    // Reattach only to the exact existing task/event cursor. A terminal task
+    // replays recorded events; a live task waits for its original outcome.
+    void run(g,b,entry.text,"chat",null,true);
+  }catch(error){if(interactive)notice(error.message||error);else console.error("Reconcile original queue admission",error.message);}
+  finally{admissions.delete(g.id);refresh(g);}
+}
 function restoreRuns() {
   if (!window.uwa.resume) return;
   for (const g of groups)
     for (const b of g.bots) {
-      if (b.state !== "状态未知" || !b.taskId || busy(b)) continue;
+      if (b.state !== "状态未知" || busy(b)) continue;
+      const entry=g.mode==="solo"?queue(g,b).find(item=>localUnknownQueue(g,b,item)):null;
+      if(entry){void reconcileQueueRequest(g,b,entry);continue;}
+      if(!b.taskId)continue;
       serviceRequest("task.get", { id: b.taskId })
         .then((task) => {
           if (task.state === "unknown") return;
@@ -4256,6 +4307,11 @@ function renderQueue(g) {
     el("div",content,entry.text).className="queueText";
     small(item,entry.state==="sending"?"发送中":entry.state==="unknown"?"待核对":owner.queuePaused?"已暂停":"待发送").className="queueStatus";
     item.title=entry.text;
+    if(localUnknownQueue(g,b,entry)){
+      const check=btn(item,"rotate-cw","核对",()=>void reconcileQueueRequest(g,b,entry,true));
+      check.title="核对原请求（不会重发）";check.setAttribute("aria-label",check.title+" "+entry.text.slice(0,40));
+      check.dataset.reconcileRequest="true";check.disabled=!!admissions.has(g.id)||busy(b);
+    }
     if(entry.state!=="sending"){
       const remove=btn(item,"x","",()=>void withdraw(g,b,entry));
       remove.title=entry.state==="unknown"?"核对后移除":"撤回到草稿";

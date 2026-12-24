@@ -1507,6 +1507,19 @@ function service(method, data = {}, context = {}) {
           .all();
       case "task.get":
         return task(db, data.id);
+      case "task.request": {
+        // Local owner only: recover an already-admitted desktop queue request
+        // from the same durable relation used for admission. A missing row is
+        // not evidence that a delayed admission cannot still occur.
+        if(typeof data.requestKey!=="string"||!/^chat-queue:[a-zA-Z0-9_.:-]{1,149}$/.test(data.requestKey)||
+          typeof data.botId!=="string"||!data.botId||typeof data.sessionId!=="string"||!data.sessionId)
+          throw Error("Invalid local desktop request scope");
+        const root=canonicalInboxRoot(data.root);
+        const row=db.prepare("SELECT tasks.* FROM daemon_requests JOIN tasks ON tasks.id=daemon_requests.taskId WHERE daemon_requests.requestKey=?").get(data.requestKey);
+        if(row&&(row.botId!==data.botId||row.sessionId!==data.sessionId||row.root!==root||row.target||row.origin!=="desktop"))
+          throw Error("Local desktop request scope mismatch");
+        return {requestKey:data.requestKey,task:row||null};
+      }
       case "session.list":
         return db
           .prepare(
