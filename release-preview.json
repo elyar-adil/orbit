@@ -1,6 +1,6 @@
 {
-  "version": "2.0.12",
-  "tag": "v2.0.12-preview.13",
+  "version": "2.0.13",
+  "tag": "v2.0.13-preview.14",
   "publish_mode": "manual",
-  "notes": "### Uwa 2.0.12 · Tauri Preview\n\n- 桌面 SSH 项目接入固定 Uwa 节点身份、规范工作区和 Git 工作树路径、分支及 HEAD；在文件/Git 操作与 PTY/Provider 启动的同一 SSH 连接验证，拒绝错误节点与过期基线。\n- 同节点的 SSH 别名共享项目历史，不同节点的同名路径独立。外部 Git 基线变更需明确确认；旧编辑器和 Bot 会话不自动迁移。\n- 未初始化 Uwa 节点的历史 SSH 连接仍可使用，并清晰标注未绑定；身份出现后需重新连接。\n- 两个独立 OpenSSH 监听器的真实 SSH 文件/Git、启动守卫，以及 Linux Electron GUI 通过测试。远端实际 PTY 分配、独立物理节点和真实双模型仍待验收。\n- 支持 macOS Apple Silicon、Windows x64、Linux x64 预览包；macOS 临时签名，未经 Apple 公证。"
+  "notes": "### Uwa 2.0.13 · Tauri Preview\n\n- Uwa 结构化私有 Memory：与 Bot 身份、引擎独立的个人、项目、会话和任务四种范围，按节点和实际任务凭据隔离。\n- 支持检索、同范围去重、来源及版本/记录身份校验；Bot 不能越权修改用户记录，删除由用户控制。\n- Bot 设置新增个人记忆管理与手动检索、显式自动注入、关闭访问策略；不读取或覆盖外部引擎原生记忆。\n- CLI、Daemon、真实 SSH 和 Linux Electron 验证同 Bot 切换引擎后记忆保留，同路径/同 Bot ID 不同节点仍隔离。旧 daemon 不再被静默复用。\n- 团队共享 ACL、外部引擎专有记忆策略与真实模型/物理节点验收仍待完成。\n- macOS Apple Silicon、Windows x64、Linux x64 预览包；macOS 临时签名，未经 Apple 公证。"
 }

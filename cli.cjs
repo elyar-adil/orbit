@@ -8,7 +8,7 @@ const botContext = Object.hasOwn(process.env, "UWA_BOT_TOKEN")
   : {};
 const request = (method, data) => service(method, data, botContext);
 const usage =
-  "uwa bot create --name NAME --engine ENGINE [--memory TEXT] [--role ROLE]\nuwa node list [--probe] | info [--ssh HOST --node ID]\nuwa workspace list | inspect --root DIR | read --root DIR --base SHA --path REL | status --root DIR --base SHA [--ssh HOST --node ID]\nuwa bot bind REMOTE_BOT_ID --ssh HOST --name NAME --root REMOTE_GIT_ROOT --base SHA\nuwa bot list | get ID | discover | whoami | start ID --root DIR --prompt TEXT [--background --key UNIQUE_KEY] [--ssh HOST --port PORT] [--allow-delegation --verify-json JSON_ARGV] | stop TASK_ID\nuwa service start | status | stop [--ssh HOST --port PORT]\nuwa task list | get ID | events ID --after CURSOR\nuwa worker get | cancel JOB_ID --ssh HOST --node NODE_ID\nuwa session list\nuwa message send BOT_ID --body TEXT --key UNIQUE_KEY | inbox | list | get ID | ack ID | fail ID --reason TEXT\nuwa delegate create BOT_ID --body TEXT --key KEY --check-json JSON | get ID | wait ID | events ID | waiters | cancel ID | retry ID --key KEY | list";
+  "uwa bot create --name NAME --engine ENGINE [--memory TEXT] [--role ROLE]\nuwa node list [--probe] | info [--ssh HOST --node ID]\nuwa workspace list | inspect --root DIR | read --root DIR --base SHA --path REL | status --root DIR --base SHA [--ssh HOST --node ID]\nuwa bot bind REMOTE_BOT_ID --ssh HOST --name NAME --root REMOTE_GIT_ROOT --base SHA\nuwa bot list | get ID | discover | whoami | start ID --root DIR --prompt TEXT [--background --key UNIQUE_KEY] [--ssh HOST --port PORT] [--allow-delegation --verify-json JSON_ARGV] | stop TASK_ID\nuwa service start | status | stop [--ssh HOST --port PORT]\nuwa bot update ID [--engine ENGINE] [--memory-policy manual|inject|off]\nuwa memory list|search --scope personal|project|session|task [--bot ID --root DIR --task ID --query TEXT]\nuwa memory put --scope SCOPE --key KEY --body TEXT [--source LABEL --record ID --version N --bot ID --root DIR --task ID]\nuwa memory get|delete MEMORY_ID [--bot ID --version N]\nuwa worker get | cancel JOB_ID --ssh HOST --node NODE_ID\nuwa session list\nuwa message send BOT_ID --body TEXT --key UNIQUE_KEY | inbox | list | get ID | ack ID | fail ID --reason TEXT\nuwa delegate create BOT_ID --body TEXT --key KEY --check-json JSON | get ID | wait ID | events ID | waiters | cancel ID | retry ID --key KEY | list";
 const print = (value) => process.stdout.write(JSON.stringify(value) + "\n");
 async function main() {
   const argv =
@@ -25,6 +25,14 @@ async function main() {
       name: { type: "string" },
       engine: { type: "string" },
       memory: { type: "string" },
+      "memory-policy": { type: "string" },
+      bot: { type: "string" },
+      scope: { type: "string" },
+      source: { type: "string" },
+      query: { type: "string" },
+      version: { type: "string" },
+      record: { type: "string" },
+      task: { type: "string" },
       role: { type: "string" },
       body: { type: "string" },
       key: { type: "string" },
@@ -66,7 +74,13 @@ async function main() {
     "worker.inspect": ["root"],
     "worker.get": ["ssh", "port", "node"],
     "worker.cancel": ["ssh", "port", "node"],
-    "bot.create": ["name", "engine", "memory", "role", "ssh", "port"],
+    "bot.create": ["name", "engine", "memory", "memory-policy", "role", "ssh", "port"],
+    "bot.update": ["name", "engine", "memory", "memory-policy", "role", "ssh", "port", "node"],
+    "memory.list": ["bot","scope","root","task","query","ssh","port","node"],
+    "memory.search": ["bot","scope","root","task","query","ssh","port","node"],
+    "memory.put": ["bot","scope","root","task","key","body","source","record","version","ssh","port","node"],
+    "memory.get": ["bot","ssh","port","node"],
+    "memory.delete": ["bot","version","ssh","port","node"],
     "bot.list": ["ssh", "port"],
     "bot.get": ["ssh", "port"],
     "bot.discover": [],
@@ -117,6 +131,9 @@ async function main() {
     "worker.get",
     "worker.cancel",
     "bot.get",
+    "bot.update",
+    "memory.get",
+    "memory.delete",
     "bot.start",
     "bot.stop",
     "task.get",
@@ -136,6 +153,34 @@ async function main() {
   if (Object.hasOwn(values, "ssh") && !values.ssh)
     throw Error("--ssh requires a nonempty host");
   if (values.port && !values.ssh) throw Error("--port requires --ssh");
+  if (method.startsWith("memory.") || method === "bot.update") {
+    if (values.ssh) {
+      if (Object.hasOwn(botContext,"credential"))
+        throw Error("Bot credential cannot administer remote nodes");
+      if (!values.node) throw Error("Remote memory/profile access requires pinned --node ID");
+      const args=[noun,verb,...(id?[id]:[])];
+      for(const [key,value] of Object.entries(values))
+        if(!["ssh","port","node","json"].includes(key) && typeof value==="string")
+          args.push("--"+key+"="+value);
+      return print(await require("./remote-daemon.cjs").remoteRpc(values.ssh,values.port,args,values.node));
+    }
+    if(values.node) throw Error("--node requires --ssh");
+    if(method==="bot.update"){
+      const data={id};
+      for(const [option,field] of [["name","name"],["engine","agent"],["memory","memory"],["memory-policy","memoryPolicy"],["role","role"]])
+        if(values[option]!==undefined)data[field]=values[option];
+      if(Object.keys(data).length===1) throw Error("At least one Bot setting is required");
+      return print(request(method,data));
+    }
+    let version;
+    if(values.version!==undefined){
+      if(!/^[1-9]\d*$/.test(values.version)||!Number.isSafeInteger(Number(values.version)))
+        throw Error("--version must be a positive integer");
+      version=Number(values.version);
+    }
+    if(method==="memory.search"&&!values.query?.trim())throw Error("--query is required");
+    return print(request(method,{id,botId:values.bot,scope:values.scope,root:values.root,taskId:values.task,key:values.key,body:values.body,source:values.source,query:values.query,recordId:values.record,version}));
+  }
   if (method.startsWith("node.") || method.startsWith("workspace.")) {
     if (Object.hasOwn(botContext, "credential"))
       throw Error("Bot credential cannot administer node workspaces");
@@ -344,6 +389,7 @@ async function main() {
         name: values.name,
         agent: values.engine,
         memory: values.memory,
+        memoryPolicy: values["memory-policy"],
         role: values.role,
       }),
     );

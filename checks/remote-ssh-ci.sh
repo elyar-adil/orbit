@@ -124,6 +124,7 @@ let prompt="";
 process.stdin.setEncoding("utf8").on("data",s=>prompt+=s);
 process.stdin.on("end",()=>{
   fs.appendFileSync("executions","one\n");
+  fs.writeFileSync("memory-prompt",prompt);
   console.log(JSON.stringify({type:"text",sessionID:"remote-fixture",part:{text:"start"}}));
   setTimeout(()=>{
     fs.writeFileSync("result","done");
@@ -134,6 +135,33 @@ EOF
 chmod 700 "$temp/bin/opencode"
 node cli.cjs bot create --name RemoteFixture --engine opencode --ssh uwa-ci > "$temp/bot"
 bot=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["result"]["id"])' "$temp/bot")
+remote_node=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["nodeId"])' "$temp/bot")
+# Explicitly pinned owner remote memory operations; local and remote databases
+# intentionally contain the same Bot id but must not share records.
+UWA_STATE_DIR="$temp/memory-local-state" node -e 'require("./service.cjs").service("bot.import",{profiles:[{id:process.argv[1],name:"LocalMemoryFixture",agent:"opencode"}]})' "$bot"
+UWA_STATE_DIR="$temp/memory-local-state" node cli.cjs memory put --bot "$bot" --key preference --body LOCAL_NODE_ONLY > "$temp/local-memory"
+node cli.cjs memory put --bot "$bot" --key preference --body REMOTE_NODE_ONLY --source 'SSH fixture owner' --ssh uwa-ci --node "$remote_node" > "$temp/remote-memory"
+node cli.cjs memory list --bot "$bot" --ssh uwa-ci --node "$remote_node" > "$temp/remote-memory-list"
+UWA_STATE_DIR="$temp/memory-local-state" node cli.cjs memory list --bot "$bot" > "$temp/local-memory-list"
+if node cli.cjs memory put --bot "$bot" --key intrude --body MUST_NOT_WRITE --ssh uwa-ci --node wrong-node > "$temp/memory-denied"; then
+  echo "Wrong node unexpectedly accepted memory mutation"; exit 1
+fi
+grep -q 'identity mismatch' "$temp/memory-denied"
+node cli.cjs bot update "$bot" --memory-policy inject --ssh uwa-ci --node "$remote_node" > "$temp/remote-policy"
+python3 - "$temp" "$remote_node" <<'PYCODE'
+import json,sys
+from pathlib import Path
+p=Path(sys.argv[1])
+def read(name):return json.loads((p/name).read_text())
+local=read("local-memory-list")
+remote=read("remote-memory-list")["result"]
+assert len(local)==len(remote)==1
+assert local[0]["botId"]==remote[0]["botId"]
+assert local[0]["nodeId"]!=remote[0]["nodeId"]==sys.argv[2]
+assert local[0]["body"]=="LOCAL_NODE_ONLY" and remote[0]["body"]=="REMOTE_NODE_ONLY"
+assert remote[0]["source"]=="SSH fixture owner"
+assert read("remote-policy")["result"]["memoryPolicy"]=="inject"
+PYCODE
 node cli.cjs bot start "$bot" --root "$temp/home/test workspace" --prompt 'Run test' --background --key fixture-1 --ssh uwa-ci > "$temp/task"
 task=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["result"]["id"])' "$temp/task")
 node cli.cjs task events "$task" --ssh uwa-ci > "$temp/page1"
@@ -166,7 +194,10 @@ assert len(set(v['seq'] for v in events))==len(events)
 assert [v['event']['text'] for v in events if 'text' in v['event']]==['start','finish']
 assert (p/'home/test workspace/executions').read_text()=='one\n'
 assert (p/'home/test workspace/result').read_text()=='done'
+prompt=(p/'home/test workspace/memory-prompt').read_text()
+assert 'REMOTE_NODE_ONLY' in prompt and 'LOCAL_NODE_ONLY' not in prompt
 PYCODE
+echo "PASS: pinned SSH memory owner operations, distinct node DBs and remote runtime context isolation"
 # Idempotency survives daemon restart, not just a live process cache.
 node cli.cjs service stop --ssh uwa-ci
 node cli.cjs service start --ssh uwa-ci > "$temp/restart"

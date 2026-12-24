@@ -65,11 +65,19 @@ function request(method, data = {}) {
     });
   });
 }
+function compatible(status) {
+  if (status?.runtime !== require("./remote-daemon.cjs").runtimeFingerprint())
+    throw Error("Local daemon runtime version changed. Reconcile active tasks, then use uwa service stop/start before new runs; no process was restarted.");
+  return status;
+}
 async function ensure() {
   service("bot.list");
-  try {
-    return await request("status");
-  } catch {}
+  let status;
+  try { status=await request("status"); } catch {}
+  // Never silently use a running pre-upgrade daemon that ignores new memory
+  // policy or executes a different runtime. Existing subscriptions are still
+  // readable; the owner stops/restarts only after active tasks reconcile.
+  if(status)return compatible(status);
   // Competing starters are rejected by the exclusive daemon lock. Never remove
   // a lock or kill an unknown PID as part of an automatic retry.
   const env = { ...process.env, ELECTRON_RUN_AS_NODE: "1" };
@@ -88,9 +96,9 @@ async function ensure() {
   }
   for (let i = 0; i < 50; i++) {
     await new Promise((r) => setTimeout(r, 100));
-    try {
-      return await request("status");
-    } catch {}
+    let status;
+    try { status=await request("status"); } catch {}
+    if(status)return compatible(status);
   }
   throw Error(
     "Daemon not reachable. Inspect the private daemon log and reconcile any stale lock; no process was force-restarted.",

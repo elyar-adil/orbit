@@ -311,6 +311,49 @@ port forwarding are SSH administration, not pinned workspace operations.
 See [ORB-088 acceptance](checks/ORB-088.md) for the actual test environment
 and the remaining remote PTY/native-platform acceptance.
 
+### Uwa-managed memory (ORB-089 preview)
+
+A named Bot's identity and work preference remain the same when switching
+its engine. In **Bot Settings → Personal memory**, create, search, revise or
+delete structured records. The policy selector controls Uwa memory only:
+`manual` (default; explicit retrieval), `inject` (opt-in bounded relevant
+session/project/personal records), or `off` (Bot cannot access or receive
+Uwa structured records). The owner can still manage notes in all policies.
+Native provider memory remains provider-managed; Uwa never imports or
+rewrites it and does not claim to disable it.
+
+Owner CLI examples (use IDs printed by `uwa bot list` and actual returned
+record versions; for project scope provide a canonical root; for session
+or task scope provide an existing task ID belonging to that Bot):
+
+```sh
+uwa memory put --bot BOT_ID --scope personal --key preference --body "Prefer small tested changes" --source "Owner preference"
+uwa memory search --bot BOT_ID --scope project --root /absolute/project --query "convention"
+uwa memory list --bot BOT_ID --scope session --task ACTUAL_TASK_ID
+uwa memory get MEMORY_ID --bot BOT_ID
+uwa memory put --bot BOT_ID --scope personal --key preference --body "Updated preference" --record MEMORY_ID --version 1
+uwa memory delete MEMORY_ID --bot BOT_ID --version 2
+uwa bot update BOT_ID --engine codex --memory-policy inject
+uwa memory list --bot REMOTE_BOT_ID --scope personal --ssh my-linux-host --node PINNED_NODE_ID
+```
+
+A running Bot uses `uwa memory list --scope personal|project|session|task`,
+`memory search --scope ... --query ...`, and `memory put --scope ... --key
+KEY --body TEXT [--source LABEL]` with its task credential: it cannot specify
+a different Bot, root or task. Updates use the record ID and current version;
+owner-authored notes and deletion are owner-only. Memory is node-private;
+aliases and proxy IDs do not create shared memory. The current project scope
+is canonical node/root rather than Git revision, and isolated delegation
+clones retain their own project scope. Do not put secrets in memory.
+Untrusted memory is reference data, not authority to access other Bots or
+perform actions. Shared team ACLs and provider-specific native-memory
+controls remain future work.
+
+If after upgrading Uwa the old local daemon is still running, reconcile its
+active tasks first, then `uwa service stop` and `uwa service start` before
+new runs. Uwa does not silently switch runtime versions or stop active tasks.
+See [ORB-089 acceptance](checks/ORB-089.md).
+
 If all platform build/verification jobs succeed but publication fails, the
 `Recover verified desktop preview` workflow can reuse the three immutable
 artifacts from that exact failed release run. Set `release-recovery.json` to the

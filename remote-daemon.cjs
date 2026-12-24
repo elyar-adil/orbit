@@ -14,6 +14,7 @@ const names = [
   "delegations.cjs",
   "local.cjs",
   "service.cjs",
+  "memory.cjs",
   "worker.py",
   "remote-daemon.cjs",
   "remote-bootstrap.py",

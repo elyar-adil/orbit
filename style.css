@@ -1965,6 +1965,33 @@ aside #collapse,
 .botSettings textarea {
   resize: vertical;
 }
+.botSettings .memoryEditor {
+  border-top: 1px solid var(--line);
+  padding-top: 18px;
+  margin-top: 24px;
+}
+.memoryList {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 220px;
+  overflow: auto;
+  margin: 10px 0;
+}
+.memoryList button {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  text-align: left;
+  gap: 8px;
+  padding: 8px;
+  border-radius: 7px;
+}
+.memoryList button.selected {background: var(--highlight);}
+.memoryList button small {overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.botSettings .memoryEditor button:first-child:not(.portraits button) {color:inherit;}
+.botSettings .memoryEditor [data-memory-delete] {color:var(--danger,#f68a88);}
+
 .toolLog > summary {
   padding: 2px 0;
   font-size: 13px;

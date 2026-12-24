@@ -5,6 +5,7 @@ const os = require("node:os");
 const path = require("node:path");
 const { randomUUID, randomBytes, createHash } = require("node:crypto");
 const { DatabaseSync } = require("node:sqlite");
+const memory = require("./memory.cjs");
 const engines = ["codex", "claude", "gemini", "opencode"];
 const active = ["running", "cancelling"];
 const expiry = 30000;
@@ -146,6 +147,7 @@ function database() {
       UPDATE delegation_waiters SET state='ready',updated=NEW.updated
         WHERE delegationId=NEW.id AND state='waiting' AND NEW.state NOT IN ('queued','running','cancelling');
     END;`);
+  db.exec(memory.schema);
   return db;
 }
 function withDb(fn) {
@@ -187,6 +189,7 @@ function profile(input) {
     name,
     agent: input.agent,
     memory: String(input.memory || ""),
+    memoryPolicy: memory.policy(input.memoryPolicy),
   };
   if (input.role !== undefined) result.role = String(input.role).trim();
   if (input.delegateEnabled !== undefined)
@@ -860,6 +863,7 @@ function service(method, data = {}, context = {}) {
     )
       throw Error("Sender identity mismatch");
     if (method === "task.events") return taskEvents(db, data, actor);
+    if (method.startsWith("memory.")) return memory.service(db,method,data,actor,{getProfile,task,nodeId});
     if (method.startsWith("message."))
       return messageService(db, method, data, actor);
     if (method.startsWith("delegate.")) {
@@ -951,7 +955,7 @@ function service(method, data = {}, context = {}) {
           throw Error("Create a new proxy to change its pinned remote binding");
         if (!previous.remote && data.remote)
           throw Error("Create a separate remote worker proxy instead");
-        const bot = profile({ ...data, remote: previous.remote });
+        const bot = profile({ ...previous, ...data, remote: previous.remote });
         db.prepare("UPDATE profiles SET name=?,data=? WHERE id=?").run(
           bot.name,
           JSON.stringify(bot),
@@ -977,6 +981,7 @@ function service(method, data = {}, context = {}) {
             .get(data.id)
         )
           throw Error("Bot has an active or unconfirmed delegation");
+        db.prepare("DELETE FROM memories WHERE botId=?").run(data.id);
         db.prepare("DELETE FROM profiles WHERE id=?").run(data.id);
         db.prepare(
           "UPDATE messages SET state='failed',updated=?,error='Recipient deleted' WHERE recipientId=? AND state='pending'",
@@ -1206,6 +1211,10 @@ function trackedRun(q, emit, runner) {
     }
   }
   try {
+    if (credential && typeof q.prompt === "string") {
+      const context = withDb(db=>memory.managedContext(db,identity(db,credential),{getProfile,task,nodeId}));
+      if (context) q = {...q,prompt: q.prompt+"\n\n"+context};
+    }
     child = runner({ ...q, serviceCredential: credential }, finish);
     if (!done && q.allowDelegation && credential) {
       watcher = watchEvents(kick);

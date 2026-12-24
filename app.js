@@ -477,9 +477,10 @@ function task(label, symbol) {
   let t = { node, bar, label, icon: symbol, p: current, surface };
   tasks.push(t);
   t.close = () => {
+    if(t.memoryBusy)return notice("正在保存记忆，请稍候");
     if (
-      (t.dirty || t.running) &&
-      !confirm(t.dirty ? "放弃未保存的修改？" : "结束正在运行的进程？")
+      (t.dirty || t.memoryDirty || t.running) &&
+      !confirm(t.dirty || t.memoryDirty ? "放弃未保存的修改？" : "结束正在运行的进程？")
     )
       return;
     t.dispose?.();
@@ -838,7 +839,7 @@ window.onkeydown = (e) => {
   }
 };
 window.onbeforeunload = (e) => {
-  if (runs.size || tasks.some((t) => t.running || t.dirty)) {
+  if (runs.size || tasks.some((t) => t.running || t.dirty || t.memoryDirty || t.memoryBusy)) {
     e.preventDefault();
     e.returnValue = true;
   }
@@ -1037,7 +1038,7 @@ function drawTabs(p) {
     const wrap = el("div", strip);
     wrap.className = "tabItem" + (selected ? " current" : "");
     const title = t.node
-      ? (t.dirty ? "● " : "") + t.label
+      ? (t.dirty || t.memoryDirty ? "● " : "") + t.label
       : t.group?.title ||
         (t.mode === "solo"
           ? (t.profile?.name || legacyNames[t.agent]) + " · " + draftTitle(t)
@@ -1111,7 +1112,7 @@ function editBot(profile) {
   const hint = el(
     "div",
     form,
-    "所有项目共享。引擎和工作偏好的变更用于新会话。",
+    "Bot 身份与个人记忆独立于引擎。工作偏好和策略的变更用于之后的任务。",
   );
   hint.className = "hint";
   function dirty() {
@@ -1140,7 +1141,17 @@ function editBot(profile) {
     profile.agent,
     dirty,
   );
-  const memory = field("工作偏好", "textarea", profile.memory);
+  engine.name="bot-engine";
+  const memory = field("身份 · 工作偏好", "textarea", profile.memory);
+  const memoryPolicy = choice(
+    el("label",form,"Uwa 结构化记忆策略"),
+    [["manual","手动检索（默认）"],["inject","自动附带相关记忆"],["off","关闭 Bot 的记忆访问"]],
+    profile.memoryPolicy || "manual",
+    dirty
+  );
+  memoryPolicy.name="memory-policy";
+  memoryPolicy.disabled=!!profile.remote;
+  small(form,"只控制 Uwa 记录的访问/注入，不读取、不覆盖外部引擎原生记忆。");
   const role = field("角色", "input", profile.role || "");
   memory.rows = 4;
   const delegateLabel = el("label", form, "允许此 Bot 自主委派本地任务（独立 Git 快照，不自动合并）");
@@ -1160,6 +1171,8 @@ function editBot(profile) {
     t.save();
   };
   t.save = async () => {
+    if (document.activeElement?.closest(".memoryEditor") && t.saveMemory)
+      return t.saveMemory();
     let approvedCheck;
     if(delegateEnabled.checked) {
       try { approvedCheck=JSON.parse(delegateCheck.value); }
@@ -1170,6 +1183,7 @@ function editBot(profile) {
       name: name.value.trim(),
       agent: engine.value,
       memory: memory.value.trim(),
+      memoryPolicy: memoryPolicy.value,
       role: role.value.trim(),
       delegateEnabled: delegateEnabled.checked,
       delegateCheck: approvedCheck,
@@ -1210,12 +1224,110 @@ function editBot(profile) {
     show(t.p, t);
     notice("Bot 设置已保存");
   };
+  if (!profile.remote) mountBotMemory(t,profile.id);
+  else small(form,"远端代理的记忆保存在实际节点，请使用固定节点 ID 的 Uwa CLI 管理。");
   paint();
+}
+function mountBotMemory(t,botId) {
+  const form=el("form",t.surface);
+  form.className="memoryEditor";
+  el("h2",form,"个人记忆");
+  small(form,"用户及此 Bot 可见。项目、任务与会话记忆可通过 CLI 按范围查询，个人记忆不会自动同步到其他节点。");
+  const search=el("input",form);
+  search.placeholder="搜索标题、记录或来源";
+  search.name="memory-search";
+  const list=el("div",form);
+  list.className="memoryList";
+  const summary=small(form,"");
+  summary.setAttribute("aria-live","polite");
+  const label=(title,tag,name)=>{
+    const input=el(tag,el("label",form,title));
+    input.name=name;return input;
+  };
+  const key=label("记忆名称","input","memory-key");
+  const body=label("记忆内容","textarea","memory-body");
+  const source=label("来源备注（可选）","input","memory-source");
+  body.rows=4;
+  key.maxLength=128;
+  body.maxLength=4096;
+  source.maxLength=512;
+  key.required=body.required=true;
+  let selected=null,seq=0,busy=false;
+  function unsaved(){return t.memoryDirty && !confirm("放弃未保存的记忆修改？");}
+  const actions=row(form);
+  const add=btn(actions,"plus","新记忆",()=>{if(!busy&&!unsaved()) select(null);});
+  add.type="button";
+  const remove=btn(actions,"trash-2","删除记忆",async()=>{
+    if(!selected||busy||!confirm("删除这条个人记忆？")) return;
+    setBusy(true);
+    try{
+      await serviceRequest("memory.delete",{botId,id:selected.id,version:selected.version});
+      select(null);
+      await refresh();
+    }catch(e){notice(e);}
+    finally{setBusy(false);}
+  });
+  remove.type="button";remove.dataset.memoryDelete="";
+  el("b",actions);
+  const save=btn(actions,"check","保存记忆",null);
+  save.type="submit";save.dataset.memorySave="";save.className="primary";
+  function setBusy(value){
+    busy=t.memoryBusy=value;
+    for(const input of [key,body,source])input.disabled=value;
+    add.disabled=save.disabled=value;
+    remove.disabled=value||!selected;
+  }
+  function select(item) {
+    selected=item;
+    key.value=item?.key||"";key.readOnly=!!item;
+    body.value=item?.body||"";
+    source.value=item?.source||"";
+    remove.disabled=busy||!item;
+    summary.textContent=item ? "版本 "+item.version+" · "+(item.updatedBy==="owner"?"用户":"Bot")+(item.updatedTaskId?" · 任务 "+item.updatedTaskId:"") : "新记忆";
+    t.memoryDirty=false;
+    sidebar();
+    for(const button of list.querySelectorAll("button"))button.classList.toggle("selected",button.dataset.memoryId===item?.id);
+  }
+  async function refresh() {
+    const id=++seq;
+    try {
+      const records=await serviceRequest("memory.list",{botId,scope:"personal",query:search.value});
+      if(id!==seq)return;
+      list.replaceChildren();
+      if(!records.length)small(list,"没有找到个人记忆");
+      for(const record of records){
+        const button=btn(list,"book-open",record.key,()=>{if(!busy&&!unsaved())select(record);});
+        button.type="button";button.dataset.memoryId=record.id;
+        if(record.id===selected?.id)button.classList.add("selected");
+        small(button,record.source||record.body.slice(0,80));
+        button.title="版本 "+record.version+" · "+record.updatedBy;
+      }
+      paint();
+    }catch(e){if(id===seq)notice(e);}
+  }
+  for(const input of [key,body,source])input.oninput=()=>{if(!t.memoryDirty){t.memoryDirty=true;sidebar();}};
+  let debounce;
+  search.oninput=()=>{clearTimeout(debounce);debounce=setTimeout(()=>void refresh(),150);};
+  search.onkeydown=e=>{if(e.key==="Enter"){e.preventDefault();clearTimeout(debounce);void refresh();}};
+  t.dispose=()=>{clearTimeout(debounce);seq++;};
+  t.saveMemory=async()=>{
+    if(busy||!form.reportValidity())return;
+    setBusy(true);
+    try {
+      const result=await serviceRequest("memory.put",{botId,scope:"personal",key:key.value,body:body.value,source:source.value,...(selected?{version:selected.version,recordId:selected.id}:{})});
+      select(result);
+      await refresh();
+      notice(result.deduplicated?"记忆已存在，未重复创建":"个人记忆已保存");
+    }catch(e){notice(e);}
+    finally{setBusy(false);}
+  };
+  form.onsubmit=e=>{e.preventDefault();void t.saveMemory();};
+  select(null);void refresh();
 }
 function deleteBot(profile) {
   const id = profile.id;
   const owns = (g) => g?.mode === "solo" && g.profile?.id === id;
-  modal("删除 Bot？", [], async () => {
+  modal("删除 Bot 及其 Uwa 私有记忆？", [], async () => {
     if (
       groups.some((g) =>
         g.bots.some((b) => busy(b) && (owns(g) || b.profileId === id)),
