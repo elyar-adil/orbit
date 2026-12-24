@@ -22,6 +22,25 @@ async function test() {
   const timeout = setTimeout(() => child.kill(), 15000);
   const send = (id, method, data) => child.stdin.write(JSON.stringify({ id, method, data }) + "\n");
   try {
+    // Actual desktop boot imports even an empty catalog. A fixture with
+    // public service-directory permissions must fail explicitly; the same
+    // sidecar must succeed as soon as its disposable state is private.
+    const boot = {op:"service",method:"bot.import",data:{profiles:[]}};
+    if (process.platform !== "win32") {
+      fs.mkdirSync(env.UWA_STATE_DIR, {mode:0o755});
+      fs.chmodSync(env.UWA_STATE_DIR,0o755);
+      send(90,"request",boot);
+      const denied=JSON.parse((await messages.next()).value);
+      assert.equal(denied.id,90);
+      assert.match(denied.error,/Uwa service directory must be private and owned/);
+      assert(!fs.existsSync(path.join(env.UWA_STATE_DIR,"state.sqlite")));
+      fs.chmodSync(env.UWA_STATE_DIR,0o700);
+    }
+    send(91,"request",boot);
+    const ready=JSON.parse((await messages.next()).value);
+    assert.deepEqual(ready,{id:91,value:[]});
+    if(process.platform!=="win32")
+      assert.equal(fs.statSync(path.join(env.UWA_STATE_DIR,"state.sqlite")).mode&0o777,0o600);
     send(1, "request", { op: "info", root: process.cwd() });
     let message = JSON.parse((await messages.next()).value);
     assert.equal(message.id, 1);

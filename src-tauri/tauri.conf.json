@@ -4,7 +4,7 @@
   "identifier": "studio.orbit.desktop",
   "build": { "beforeBuildCommand": "npm run build", "frontendDist": "../dist" },
   "app": {
-    "windows": [{ "label": "main", "title": "Uwa", "width": 1360, "height": 880, "minWidth": 920, "minHeight": 600, "titleBarStyle": "Overlay", "hiddenTitle": true, "trafficLightPosition": {"x": 16, "y": 38} }],
+    "windows": [{ "label": "main", "title": "Uwa", "width": 1360, "height": 880, "minWidth": 920, "minHeight": 600, "titleBarStyle": "Overlay", "hiddenTitle": true, "trafficLightPosition": {"x": 16, "y": 28} }],
     "security": { "csp": "default-src 'self'; script-src 'self' blob: 'sha256-FRK1+AKF0aoXHPr4+yEBGTgJXn91aQrN7WDzIFKyJQw='; frame-src 'none'; font-src 'self' data:; object-src 'none'; base-uri 'none'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src ipc: http://ipc.localhost" }
   },
   "bundle": { "active": true, "resources": {"sidecar/": "sidecar/"}, "icon": ["icons/icon.png", "icons/icon.ico", "icons/icon.icns"] }

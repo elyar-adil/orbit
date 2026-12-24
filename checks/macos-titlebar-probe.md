@@ -1,9 +1,10 @@
-# Optional native Tauri titlebar diagnostic
+# Native Tauri titlebar and Service acceptance
 
 This diagnostic consumes the already signed `Uwa-tauri-mac-arm64.zip` on the
 same disposable GitHub-hosted Mac as the normal Tauri build. It never recompiles
-the product or signs another candidate, never mutates a tag/release, and does
-not change the packaging gate. The optional step runs **after** uploading the
+the product or signs another candidate, never mutates a tag/release, and does not rebuild or modify the candidate package. A failed or unavailable
+native acceptance now fails the native build job; uploading the ZIP for
+diagnosis alone is not authority to publish. The required acceptance runs **after** uploading the
 canonical `mac-arm64` artifact; its separate `diagnostics-mac-titlebar` artifact
 contains only window captures, measured JSON and an isolated fixture log.
 
@@ -60,16 +61,17 @@ WindowServer, AX/input or native SDK limit blocked proof; it is not PASS.
 `status: failed` (exit 1) means actual capture or test failed. No Screen
 Recording or Accessibility prompts are issued; no full-display screenshot is
 taken. A partial successful expanded alignment is recorded as such, never
-promoted to full success. Optional CI `continue-on-error` preserves ordinary
-package release checks, not a claim that the native UI was verified.
+promoted to full success. The canonical macOS package workflow now requires exit 0; a separate manual
+artifact diagnostic does not grant publication authority.
 
 Local preflight on Linux: `python checks/macos-titlebar-probe.test.py` tests
 synthetic RGB pixels at 1×/2×/3× in light/dark, including prior misaligned lights,
 missing lights, drifting toggle, bad wordmark and no visible collapse. Actual
 Linux Electron Mac-platform-class screenshots were used to calibrate only the
 renderer glyph regions. Neither preflight proves Apple native visual behavior.
-The Swift helper requires the actual macOS SDK and is intentionally not a
-mandatory release gate before first native execution.
+The Swift helper requires the actual macOS SDK; the first actual Mac run
+compiled and captured a genuine WindowServer image. The corrected candidate
+must pass the required native evidence before release.
 
 ## Preview 17 retry (2.0.16; no rebuild)
 
@@ -96,3 +98,23 @@ No release action or recompilation is performed.
 
 A successful `native_launch` is a separate recorded result from actual
 alignment/interaction, and screen/AX unavailability never claims geometry.
+
+## Measured correction and required GUI boot proof
+
+The exact Preview 17 retry normally launched the signed bundle on macOS 26.7.3
+with a stable actual bundled Node child. Real screenshot: traffic lights
+(x23,46,69) all y36, toggle y26.5, swallow and wordmark y26.0. Consequently
+the Tauri y configuration is reduced from 38 to 28, leaving Electron y19 and
+the CSS 52pt centerline unchanged. The next candidate must prove all six
+centers match in expanded, collapsed and restored WindowServer images.
+
+The retry screenshot also exposed the fresh fixture's service error toast;
+its state directory had been precreated with default mode 0755. The service
+correctly requires 0700 and a 0600 owner-only database. The diagnostic now
+creates exactly 0700 and waits for the actual GUI boot to initialize its own
+0600 DB, reads schema and empty profiles in read-only mode, verifies AX
+welcome/Bots content and absence of backend error toast, then reads the same
+state through the packaged Bot CLI. Only after actual GUI boot is proved does
+it execute the separate signed bundled Node/PTY/IPC smoke and verify alignment.
+Welcome does not start the detached daemon; absent daemon.json is recorded
+as not-started, not a false cleanup failure.

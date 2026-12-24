@@ -79,6 +79,38 @@ if args[1] == "inspect" {
     }
     emit(["status": "unavailable", "reason": "no single onscreen isolated Uwa window"])
 }
+// Inspect only the launched fixture's native accessibility tree. The
+// initial boot uses bot.import; the Python verifier first checks that actual
+// GUI-created private DB exists before running any standalone CLI request.
+if args[1] == "health" && args.count == 4 {
+    guard AXIsProcessTrusted() else {
+        emit(["status": "unavailable", "reason": "Accessibility permission unavailable (not requested)"])
+    }
+    guard let id = UInt32(args[3]), let window = windowInfo(pid), window["id"] as? UInt32 == id else {
+        emit(["status": "failed", "reason": "original native window not available for AX health check"])
+    }
+    let root = AXUIElementCreateApplication(pid)
+    _ = AXUIElementSetMessagingTimeout(root, 1.0)
+    var nodes = [root], cursor = 0
+    var welcome = false, bots = false, errors: [String] = []
+    while cursor < nodes.count && cursor < 280 {
+        let item = nodes[cursor]
+        cursor += 1
+        let texts = [kAXTitleAttribute as String, kAXDescriptionAttribute as String, kAXValueAttribute as String]
+            .compactMap { attribute(item, $0) as? String }
+        for value in texts {
+            if value.contains("从哪里开始") { welcome = true }
+            if value == "Bots" || value.contains("Bots 工作台") || value.contains("还没有 Bots") { bots = true }
+            for problem in ["Service API 暂不可用", "桌面后台已断开"] where value.contains(problem) {
+                if !errors.contains(problem) { errors.append(problem) }
+            }
+        }
+        if let children = attribute(item, kAXChildrenAttribute as String) as? [AXUIElement] {
+            nodes.append(contentsOf: children.prefix(max(0, 280 - nodes.count)))
+        }
+    }
+    emit(["status": "available", "welcome": welcome, "bots": bots, "errors": errors, "examined": cursor])
+}
 // Action uses the measured icon center, not an unverified coordinate chosen at
 // runtime. Validate the same window ID, hit target and explicit prior label.
 guard args[1] == "toggle", args.count == 7,

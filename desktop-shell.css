@@ -95,8 +95,8 @@ body.leftOff > aside {display: none}
 /* Persistent native-chrome accessory strip. It is positioned relative to the
  * window, rather than whichever pane happens to occupy the left edge.
  * Native AppKit traffic lights are independent of this DOM and are never drawn
- * here. In the 52pt header they are centered at y=26 (Tauri y=38 container
- * inset, Electron y=19 top inset). A 92pt leading safe zone clears all lights. */
+ * here. In the 52pt header they are centered at y=26 (Tauri y=28 empirically calibrated
+ * container inset, Electron y=19 top inset). A 92pt leading safe zone clears all lights. */
 body.mac {--chrome-leading: max(92px, env(titlebar-area-x, 92px))}
 body > header.window-chrome {
   position: absolute;

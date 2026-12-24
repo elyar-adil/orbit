@@ -365,3 +365,39 @@ test("existing conversation drafts persist without mixing ephemeral new tabs", a
   reopened.delete("group:bot");
   assert.equal(createDraftStore(store).get("group:bot"),undefined);
 });
+
+
+test("Tauri desktop bridge preserves successful replies and normalizes Rust string errors", async () => {
+  const previous = globalThis.window;
+  const failure = "Uwa service directory must be private and owned by the current user";
+  const existing = new Error("existing error");
+  let outcome = [];
+  globalThis.window = {
+    uwa: {},
+    __TAURI_INTERNALS__: {
+      async invoke(command, args) {
+        assert.equal(command, "backend");
+        assert.equal(args.method, "request");
+        assert.equal(args.data.method, "bot.import");
+        if (Array.isArray(outcome)) return outcome;
+        throw outcome;
+      },
+    },
+  };
+  try {
+    const { invoke } = await import("./desktop-bridge.js");
+    const args = { method: "request", data: {op: "service", method: "bot.import", data: {profiles: []}} };
+    assert.deepEqual(await invoke("backend", args), []);
+    outcome = failure;
+    await assert.rejects(invoke("backend", args), error => error instanceof Error && error.message === failure);
+    outcome = existing;
+    await assert.rejects(invoke("backend", args), error => error === existing);
+    outcome = {message: "structured error"};
+    await assert.rejects(invoke("backend", args), /structured error/);
+    outcome = undefined;
+    await assert.rejects(invoke("backend", args), /桌面调用失败/);
+  } finally {
+    if (previous === undefined) delete globalThis.window;
+    else globalThis.window = previous;
+  }
+});

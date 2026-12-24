@@ -1,4 +1,4 @@
-"""Optional Mac-hosted diagnostic, never a mandatory package gate.
+"""Mac-hosted native package acceptance and artifact diagnostic.
 
 Measures native WindowServer pixels from the extracted preview ZIP. Does not
 request permissions, modify native UI, or run on a developer's local Mac.
@@ -13,6 +13,8 @@ from pathlib import Path
 import plistlib
 import re
 import signal
+import sqlite3
+import stat
 import struct
 import subprocess
 import sys
@@ -367,7 +369,7 @@ def native_probe(archive, source, output, report):
         report["signature_verified"] = True
         helper = work / "window-probe"
         try:
-            run("swiftc", Path(__file__).with_name("macos-titlebar-window.swift"), "-o", helper,
+            run("swiftc", Path(__file__).resolve().with_name("macos-titlebar-window.swift"), "-o", helper,
                 timeout=45, capture_output=True)
         except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as err:
             detail = getattr(err, "stderr", b"") or b""
@@ -378,7 +380,8 @@ def native_probe(archive, source, output, report):
         # LaunchServices/AppKit/WebKit normal paths are not fabricated. Isolate
         # Uwa daemon state in a temp dir and never forward credential variables.
         state = work / "state"
-        state.mkdir()
+        state.mkdir(mode=0o700)
+        require(stat.S_IMODE(state.stat().st_mode) == 0o700, "fixture state directory must be mode 0700")
         env = {k: os.environ[k] for k in ("PATH", "LANG", "LC_ALL", "USER", "LOGNAME", "TMPDIR", "SHELL") if k in os.environ}
         env.update(HOME=str(runner_home), UWA_STATE_DIR=str(state), RUST_BACKTRACE="1")
         started = time.time()
@@ -412,6 +415,48 @@ def native_probe(archive, source, output, report):
             window = discovery["window"]
             report["window_server"] = discovery
             window_id = window["id"]
+            # Do not create this DB via CLI before verifying the actual
+            # welcome UI's bot.import IPC. The fixture's fresh state directory
+            # was empty and private; only the launched GUI could create it.
+            db = state / "state.sqlite"
+            deadline = time.monotonic() + 12
+            while not db.is_file() and time.monotonic() < deadline:
+                require(child.poll() is None, "app exited before initial service import")
+                time.sleep(0.3)
+            require(db.is_file() and not db.is_symlink(), "actual GUI boot did not initialize private service DB")
+            require(stat.S_IMODE(db.stat().st_mode) == 0o600 and db.stat().st_uid == os.getuid(),
+                    "GUI-created service database must be mode 0600 and owned by fixture account")
+            with sqlite3.connect(db.as_uri() + "?mode=ro", uri=True, timeout=5) as connection:
+                tables = {row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+                require({"profiles", "service_meta", "primary_sessions"} <= tables, "GUI-created DB lacks expected service schema")
+                require(connection.execute("SELECT COUNT(*) FROM profiles").fetchone()[0] == 0,
+                        "isolated GUI fixture unexpectedly contains profiles")
+            health = helper_call("health", child.pid, window_id)
+            report["native_accessibility_health"] = health
+            if health.get("status") == "unavailable":
+                raise ProbeUnavailable(health["reason"])
+            require(health.get("status") == "available" and health.get("welcome") and health.get("bots") and not health.get("errors"),
+                    f"actual native welcome/Service API unready: {health}")
+            report["initial_gui_service_import"] = {"status": "passed", "state_mode": "0700", "db_mode": "0600",
+                "schema": sorted({"profiles", "service_meta", "primary_sessions"}), "profiles": 0, "welcome_visible": True}
+            # Now and only now prove the identical packaged Node can read
+            # this GUI-created state through its real CLI service route.
+            cli = subprocess.run([str(resources / "sidecar/node"), str(resources / "sidecar/cli.cjs"), "bot", "list"],
+                                 env=env, cwd=work, timeout=12, capture_output=True, text=True)
+            (output / "bundled-bot-list.log").write_text(cli.stdout + "\n" + cli.stderr)
+            require(cli.returncode == 0, f"same GUI state service read failed: {cli.stderr[-1500:]}")
+            require(json.loads(cli.stdout) == [], "same GUI state has unexpected Bot list")
+            report["same_gui_state_service_read"] = "passed"
+            # Separate sidecar fixture checks the actual signed bundle's
+            # request protocol, SQLite, Node native PTY round trip (not an
+            # unbundled build-stage substitute), in its own isolated state.
+            smoke = subprocess.run([str(resources / "sidecar/node"), str(Path(__file__).resolve().with_name("sidecar-smoke.cjs")),
+                                    str(resources / "sidecar")], env=env, cwd=work, timeout=30,
+                                   capture_output=True, text=True)
+            (output / "bundled-sidecar-smoke.log").write_text(smoke.stdout + "\n" + smoke.stderr)
+            require(smoke.returncode == 0 and "Uwa backend and terminal passed" in smoke.stdout,
+                    f"packaged sidecar smoke failed: {smoke.stderr[-1500:]}")
+            report["packaged_sidecar_ipc_pty"] = "passed"
             def screenshot(label, expected_sidebar):
                 path = output / (label + ".png")
                 deadline = time.monotonic() + 15
@@ -471,11 +516,18 @@ def native_probe(archive, source, output, report):
                 time.sleep(3)
                 focused_crash_reports(runner_home, executable, started, child.pid if child else report.get("launched_pid"), output, report)
             sidecar = app / "Contents/Resources/sidecar"
-            try:
-                run(sidecar / "node", sidecar / "cli.cjs", "service", "stop",
-                    env=env, cwd=work, timeout=8, capture_output=True)
-            except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError) as err:
-                report["fixture_daemon_cleanup"] = str(err)
+            if not (state / "daemon.json").exists():
+                report["fixture_daemon_cleanup"] = "not-started"
+            else:
+                try:
+                    run(sidecar / "node", sidecar / "cli.cjs", "service", "stop",
+                        env=env, cwd=work, timeout=8, capture_output=True)
+                    report["fixture_daemon_cleanup"] = "stopped"
+                except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError) as err:
+                    detail = getattr(err, "stderr", b"") or b""
+                    if isinstance(detail, bytes):
+                        detail = detail.decode(errors="replace")
+                    report["fixture_daemon_cleanup"] = f"{err}; {detail[-2000:]}"
 
 
 def main():
@@ -496,7 +548,7 @@ def main():
     (args.output / "result.json").write_text(json.dumps(report, indent=2) + "\n")
     print(json.dumps(report, indent=2))
     # Only actual measured success exits zero. Unavailable has its own
-    # distinct code; optional continue-on-error never converts it into PASS.
+    # distinct code. The canonical desktop build treats both nonzero exits as failure.
     return {"passed": 0, "failed": 1, "unavailable": 2}[report["status"]]
 
 

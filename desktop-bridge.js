@@ -1,6 +1,17 @@
-import { invoke } from "@tauri-apps/api/core";
+import { invoke as tauriInvoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { listen } from "@tauri-apps/api/event";
+
+// Rust Result<Value, String> rejects with the string itself in Tauri.
+// Match Electron's Error contract without hiding the underlying failure.
+export async function invoke(command, args) {
+  try {
+    return await tauriInvoke(command, args);
+  } catch (error) {
+    if (error instanceof Error) throw error;
+    throw new Error(typeof error?.message === "string" ? error.message : String(error ?? "桌面调用失败"));
+  }
+}
 
 if (!window.uwa && window.__TAURI_INTERNALS__) {
   const backend = (method, data = null) => invoke("backend", { method, data });
