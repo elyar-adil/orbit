@@ -60,95 +60,128 @@ function field(parent, label, value) {
   el(line, "span", label);
   el(line, "span", value);
 }
-function toggle(parent, id, open, title) {
-  const details = el(parent, "details", null, "execution-disclosure");
-  details.open = open.has(id);
+function toggle(parent, id, open, title, { defaultOpen = false, technical = false } = {}) {
+  const details = el(parent, "details", null, technical ? "execution-technical" : "execution-disclosure");
+  details.open = open.has(id) ? open.get(id) : defaultOpen;
   details.ontoggle = () => {
-    if (details.isConnected) {
-      if (details.open) open.add(id); else open.delete(id);
-    }
+    if (details.isConnected) open.set(id, details.open);
   };
-  const summary = el(details, "summary", null, "execution-summary");
+  const summary = el(details, "summary", null, technical ? "execution-detail-toggle" : "execution-summary");
+  summary.dataset.executionFocus = id;
   el(summary, "span", title, "execution-title");
   return { details, summary };
 }
-function action(parent, label, onClick) {
+function action(parent, id, label, onClick) {
   const button = el(parent, "button", label, "execution-action");
+  button.dataset.executionFocus = `${id}:action`;
   button.type = "button";
   button.onclick = async () => {
-    button.disabled = true;
-    try { await onClick(); } finally { if (button.isConnected) button.disabled = false; }
+    if (button.getAttribute("aria-disabled") === "true") return;
+    button.setAttribute("aria-disabled", "true");
+    try { await onClick(); } finally { if (button.isConnected) button.removeAttribute("aria-disabled"); }
   };
 }
-export function renderExecutionTree(host, roots, names, open, { stop, cancel }) {
-  host.replaceChildren();
-  const name = id => names.get(id) || id;
-  const count = roots.reduce((n, parent) => n + parent.children.length, 0);
-  el(host, "label", `执行记录 · ${roots.length} 个根任务 · ${count} 次委派`);
-  if (!roots.length) el(host, "small", "没有匹配的执行记录");
-  for (const parent of roots.slice(0, 100)) {
-    const task = parent.task;
-    const { details, summary } = toggle(host, `task:${parent.id}`, open,
-      task ? name(task.botId) || task.agent : "父任务记录不可用");
-    details.dataset.taskId = parent.id;
-    summary.title = [parent.id, task?.root, task?.target].filter(Boolean).join(" · ");
-    if (task) el(summary, "span", `${origins[task.origin] || task.origin} · ${parent.id.slice(0, 8)}`, "execution-count");
-    if (parent.children.length) {
-      const waiting = parent.children.filter(c => c.receipt.state === "queued").length;
-      el(summary, "span", `${parent.children.length} 次委派${waiting ? ` · ${waiting} 排队` : ""}`, "execution-count");
-    }
-    status(summary, task?.state);
-    const info = el(details, "div", null, "execution-info");
-    field(info, "任务 ID", parent.id);
-    if (task) {
-      field(info, "来源", origins[task.origin] || task.origin);
-      field(info, "执行位置", task.target || "本机");
-      field(info, "工作区", task.root);
-      field(info, "会话 ID", task.sessionId);
-      field(info, "退出码", task.exitCode);
-      field(info, "错误", task.error);
-      if (task.state === "running") action(info, "停止任务", () => stop(task));
-    }
-    if (!parent.children.length) continue;
-    const branch = el(details, "div", null, "execution-children");
-    for (const { receipt: r, task: child } of parent.children) {
-      const { details: entry, summary: head } = toggle(branch, `delegation:${r.id}`, open, name(r.recipientId));
-      entry.dataset.delegationId = r.id;
-      head.title = r.id;
-      el(head, "span", r.body, "execution-preview");
-      el(head, "span", r.remoteBinding ? "SSH" : "本机", "execution-count");
-      status(head, r.state);
-      const body = el(entry, "div", null, "execution-info");
-      field(body, "委派来源", name(r.senderId));
-      field(body, "委派 ID", r.id);
-      field(body, "父任务 ID", r.parentTaskId);
-      field(body, "子任务 ID", r.childTaskId || r.result?.childTaskId || "尚无确认的运行 ID");
-      if (r.remoteBinding) {
-        field(body, "节点 ID", r.remoteBinding.nodeId);
-        field(body, "远端 Bot ID", r.remoteBinding.botId);
-        field(body, "远端工作区", r.remoteBinding.root);
-        field(body, "远端 Job ID", r.id);
-      } else if (child) {
-        field(body, "子任务状态", stateLabel(child.state));
-        field(body, "独立工作区", child.root);
-      }
-      field(body, "重试自", r.retryOf);
-      field(body, "验证命令", JSON.stringify(r.checkArgv));
-      field(body, "输入", r.body);
-      field(body, "错误", r.error);
-      if (r.result) {
-        field(body, "结果", r.result.workerReply);
-        field(body, "验证输出", r.result.checkOutput);
-        field(body, "执行退出码", r.result.workerExitCode);
-        field(body, "验证退出码", r.result.checkExitCode);
-        field(body, "基线 SHA", r.result.base);
-        field(body, "结果 SHA", r.result.head);
-        field(body, "Diff SHA-256", r.result.diffSha256);
-      }
-      if (["queued", "running"].includes(r.state)) action(body, "取消委派", () => cancel(r));
-      if (["cancelled", "failed"].includes(r.state)) el(body, "small", "重试只能由原父任务发起。");
-      if (r.state === "unknown") el(body, "small", "执行结果未确认，先核对再重试。");
-    }
+function metadata(parent, id, open) {
+  const { details } = toggle(parent, `${id}:details`, open, "详细信息", { technical: true });
+  return el(details, "div", null, "execution-info execution-technical-fields");
+}
+function workspaceName(root) {
+  return String(root || "").split(/[\\/]/).filter(Boolean).at(-1) || "";
+}
+function preserveFocus(host, render) {
+  const previous = document.activeElement;
+  const key = host.contains(previous) ? previous.dataset.executionFocus : null;
+  const fallback = key && previous.closest(".execution-disclosure")
+    ?.querySelector(":scope > summary")?.dataset.executionFocus;
+  render();
+  if (key) {
+    const controls = [...host.querySelectorAll("[data-execution-focus]")];
+    const usable = node => !node.disabled && node.getClientRects().length;
+    (controls.find(node => node.dataset.executionFocus === key && usable(node)) ||
+      controls.find(node => node.dataset.executionFocus === fallback && usable(node)))?.focus({preventScroll: true});
   }
-  if (roots.length > 100) el(host, "small", "最多显示 100 个根任务，待处理任务优先，可搜索其余记录。");
+}
+export function renderExecutionTree(host, roots, names, open, { stop, cancel }) {
+  preserveFocus(host, () => {
+    host.replaceChildren();
+    const name = id => names.get(id) || id;
+    const count = roots.reduce((n, parent) => n + parent.children.length, 0);
+    const header = el(host, "div", null, "execution-header");
+    el(header, "h3", "执行记录");
+    el(header, "span", `${roots.length} 个根任务 · ${count} 次委派`, "execution-count");
+    if (!roots.length) el(host, "small", "没有匹配的执行记录");
+    let firstWithChildren = true;
+    for (const parent of roots.slice(0, 100)) {
+      const task = parent.task;
+      const id = `task:${parent.id}`;
+      const pending = parent.children.filter(c => c.receipt.state === "queued").length;
+      const liveChildren = parent.children.some(c => ["queued", "running", "cancelling", "unknown"].includes(c.receipt.state));
+      const defaultOpen = !!parent.children.length && (firstWithChildren || liveChildren ||
+        ["running", "cancelling", "unknown"].includes(task?.state));
+      if (parent.children.length) firstWithChildren = false;
+      const { details, summary } = toggle(host, id, open,
+        task ? name(task.botId) || task.agent : "父任务记录不可用", { defaultOpen });
+      details.dataset.taskId = parent.id;
+      const workspace = workspaceName(task?.root);
+      if (workspace) el(summary, "span", workspace, "execution-preview");
+      if (parent.children.length) el(summary, "span", `${parent.children.length} 次委派${pending ? ` · ${pending} 排队` : ""}`, "execution-count");
+      status(summary, task?.state);
+      if (parent.children.length) {
+        const branch = el(details, "div", null, "execution-children");
+        for (const { receipt: r, task: child } of parent.children) {
+          const childId = `delegation:${r.id}`;
+          const { details: entry, summary: head } = toggle(branch, childId, open, name(r.recipientId));
+          entry.dataset.delegationId = r.id;
+          el(head, "span", r.body, "execution-preview");
+          el(head, "span", r.remoteBinding ? "SSH" : "本机", "execution-count");
+          status(head, r.state);
+          const body = el(entry, "div", null, "execution-info execution-body");
+          field(body, "输入", r.body);
+          field(body, "结果", r.result?.workerReply);
+          field(body, "错误", r.error);
+          if (["cancelled", "failed"].includes(r.state)) el(body, "small", "重试只能由原父任务发起。");
+          if (r.state === "unknown") el(body, "small", "执行结果未确认，先核对再重试。");
+          const controls = el(body, "div", null, "execution-controls");
+          const info = metadata(controls, childId, open);
+          field(info, "委派来源", name(r.senderId));
+          field(info, "委派 ID", r.id);
+          field(info, "父任务 ID", r.parentTaskId);
+          field(info, "子任务 ID", r.childTaskId || r.result?.childTaskId || "尚无确认的运行 ID");
+          if (r.remoteBinding) {
+            field(info, "节点 ID", r.remoteBinding.nodeId);
+            field(info, "远端 Bot ID", r.remoteBinding.botId);
+            field(info, "远端工作区", r.remoteBinding.root);
+            field(info, "远端 Job ID", r.id);
+          } else if (child) {
+            field(info, "子任务状态", stateLabel(child.state));
+            field(info, "独立工作区", child.root);
+          }
+          field(info, "重试自", r.retryOf);
+          field(info, "验证命令", JSON.stringify(r.checkArgv));
+          if (r.result) {
+            field(info, "验证输出", r.result.checkOutput);
+            field(info, "执行退出码", r.result.workerExitCode);
+            field(info, "验证退出码", r.result.checkExitCode);
+            field(info, "基线 SHA", r.result.base);
+            field(info, "结果 SHA", r.result.head);
+            field(info, "Diff SHA-256", r.result.diffSha256);
+          }
+          if (["queued", "running"].includes(r.state)) action(controls, childId, "取消委派", () => cancel(r));
+        }
+      }
+      const controls = el(details, "div", null, "execution-controls execution-parent-controls");
+      const info = metadata(controls, id, open);
+      field(info, "任务 ID", parent.id);
+      if (task) {
+        field(info, "来源", origins[task.origin] || task.origin);
+        field(info, "执行位置", task.target || "本机");
+        field(info, "工作区", task.root);
+        field(info, "会话 ID", task.sessionId);
+        field(info, "退出码", task.exitCode);
+        field(info, "错误", task.error);
+        if (task.state === "running") action(controls, id, "停止任务", () => stop(task));
+      }
+    }
+    if (roots.length > 100) el(host, "small", "最多显示 100 个根任务，待处理任务优先，可搜索其余记录。");
+  });
 }

@@ -1,19 +1,39 @@
-.execution-tree { min-width: 0; margin: 16px 0; }
-.execution-tree .execution-disclosure { border: 0; border-bottom: 1px solid var(--line, #d9dee6); padding: 5px 0; }
-.execution-tree .execution-summary { display: flex; align-items: center; gap: 8px; padding: 5px 2px; min-width: 0; cursor: pointer; font-size: 13px; list-style: none; }
-.execution-tree .execution-summary::-webkit-details-marker { display: none; }
-.execution-tree .execution-summary::before { content: '›'; width: 10px; flex: 0 0 10px; color: var(--muted, #7b8592); text-align: center; }
-.execution-tree .execution-disclosure[open] > .execution-summary::before { transform: rotate(90deg); }
-.execution-tree .execution-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
-.execution-tree .execution-children .execution-title { flex: 0 1 auto; max-width: 32%; }
-.execution-tree .execution-preview { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted, #7b8592); font-size: 12px; }
-.execution-tree .execution-count, .execution-tree .execution-state { color: var(--muted, #7b8592); font-size: 12px; flex-shrink: 0; }
-.execution-tree .execution-state[data-state="running"], .execution-tree .execution-state[data-state="completed"] { color: var(--success, #268464); }
-.execution-tree .execution-state[data-state="failed"], .execution-tree .execution-state[data-state="unknown"] { color: var(--warning, #b46b28); }
-.execution-tree .execution-info { padding: 4px 0 8px 18px; display: grid; gap: 5px; min-width: 0; }
-.execution-tree .execution-field { display: grid; grid-template-columns: minmax(70px, 96px) minmax(0, 1fr); gap: 8px; font-size: 12px; }
-.execution-tree .execution-field > span:first-child { color: var(--muted, #7b8592); }
-.execution-tree .execution-field > span:last-child { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 12em; overflow-y: auto; }
+/* Scoped to the cross-project inbox, not the main sidebar/chat UI. */
+.execution-inbox.inbox { width: min(660px, 88vw); padding: 20px 24px; }
+.execution-inbox-header h2 { margin: 0; font-size: 18px; font-weight: 600; }
+.execution-inbox.inbox > input { margin: 14px 0 12px; padding: 9px 11px; }
+.execution-inbox.inbox > div > label { margin: 12px 0 5px; }
+.execution-tree { min-width: 0; margin: 0 0 12px; }
+.execution-tree .execution-header { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; padding: 4px 0 6px; }
+.execution-header h3 { margin: 0; font-size: 13px; font-weight: 600; color: var(--ink); }
+.execution-tree .execution-disclosure { border: 0; border-bottom: 1px solid var(--line); padding: 1px 0; }
+.execution-tree .execution-summary { display: flex; align-items: center; gap: 8px; padding: 7px 2px; min-width: 0; cursor: pointer; font-size: 13px; list-style: none; border-radius: 5px; }
+.execution-tree .execution-summary:hover, .execution-tree .execution-detail-toggle:hover { background: var(--hover); }
+.execution-tree :is(.execution-summary, .execution-detail-toggle)::-webkit-details-marker { display: none; }
+.execution-tree :is(.execution-summary, .execution-detail-toggle)::before { content: '›'; width: 10px; flex: 0 0 10px; color: var(--muted); text-align: center; }
+.execution-tree .execution-disclosure[open] > .execution-summary::before,
+.execution-tree .execution-technical[open] > .execution-detail-toggle::before { transform: rotate(90deg); }
+.execution-tree :is(.execution-summary, .execution-detail-toggle, .execution-action):focus-visible { outline: 2px solid var(--focus-ring, var(--link)); outline-offset: 1px; }
+.execution-tree .execution-title { display: block; flex: 0 1 auto; max-width: 32%; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
+.execution-tree .execution-preview { display: block; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-size: 12px; }
+.execution-tree .execution-count, .execution-tree .execution-state { color: var(--muted); font-size: 12px; flex-shrink: 0; }
+.execution-tree .execution-state { margin-left: auto; white-space: nowrap; }
+.execution-tree .execution-state[data-state="running"], .execution-tree .execution-state[data-state="completed"] { color: var(--success); }
+.execution-tree .execution-state[data-state="failed"], .execution-tree .execution-state[data-state="unknown"] { color: var(--warning, #ffd4a3); }
+.execution-tree .execution-info { display: grid; gap: 5px; min-width: 0; }
+.execution-tree .execution-body { padding: 2px 0 6px 18px; }
+.execution-tree .execution-field { display: grid; grid-template-columns: minmax(64px, 90px) minmax(0, 1fr); gap: 8px; font-size: 12px; align-items: baseline; }
+.execution-tree .execution-field > span:first-child { color: var(--muted); }
+.execution-tree .execution-field > span:last-child { display: block; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 12em; overflow-y: auto; }
 .execution-tree .execution-children { margin-left: 18px; }
 .execution-tree .execution-disclosure:last-child { border-bottom: 0; }
-.inbox .execution-tree .execution-action { width: fit-content; font-size: 12px; color: var(--danger, #ac3131); }
+.execution-tree .execution-controls { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: 6px; margin-top: 3px; }
+.execution-tree .execution-parent-controls { margin: 2px 0 4px 18px; }
+.execution-tree .execution-technical { min-width: 0; }
+.execution-tree .execution-detail-toggle { display: flex; align-items: center; list-style: none; gap: 6px; padding: 4px 2px; cursor: pointer; color: var(--muted); font-size: 12px; border-radius: 4px; width: fit-content; }
+.execution-tree .execution-detail-toggle .execution-title { max-width: none; }
+.execution-tree .execution-technical-fields { padding: 5px 0 5px 16px; }
+.execution-tree .execution-technical[open] { grid-column: 1 / -1; }
+.execution-inbox.inbox .execution-tree .execution-action { width: fit-content; padding: 4px 6px; font-size: 12px; color: var(--danger); }
+
+.execution-inbox.inbox .execution-tree .execution-action[aria-disabled="true"] { opacity: .55; cursor: default; }

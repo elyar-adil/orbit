@@ -4339,18 +4339,20 @@ brief.onkeydown=(e)=>{
 const drafts=createDraftStore(localStorage,()=>notice("本机草稿保存失败，草稿暂留内存，请勿直接退出"));
 $("#inbox").onclick = () => {
   const d = el("dialog", document.body);
-  d.className = "inbox";
-  const head = row(d);
+  d.className = "inbox execution-inbox";
+  const head = row(d, "execution-inbox-header");
   el("h2", head, "跨项目任务");
   el("b", head);
-  btn(head, "x", "", () => d.close());
+  const close = btn(head, "x", "", () => d.close());
+  close.setAttribute("aria-label", "关闭跨项目任务");
   const search = el("input", d);
   search.placeholder = "搜索项目、主机、任务或 Bot";
+  search.setAttribute("aria-label", search.placeholder);
   const treeBox = el("div", d);
   treeBox.className = "execution-tree";
   const box = el("div", d);
   const serviceBox = el("div", d);
-  const expandedExecutions = new Set();
+  const expandedExecutions = new Map();
   let treeSignature, requestGeneration = 0;
   async function drawService() {
     const generation = ++requestGeneration;
