@@ -137,7 +137,7 @@ uwa message get <MESSAGE_ID>
 uwa message wait <MESSAGE_ID>
 ```
 
-同一发送者的同一 key 重试返回原消息，key 冲突（目标、正文或工作区不同）明确报错。桌面中新建、引擎已检测到的本地 Bot 默认绑定当前工作区接收自动消息，可在 Bot 设置关闭或重新绑定；旧 Bot 仅在其工作区可唯一确定时自动绑定，CLI 可由所有者明确执行 `uwa bot update ID --inbox-root DIR`（`off` 关闭）。同节点、同授权工作区的接收 Bot 空闲时由后台执行器自动启动，忙碌时按接收顺序排队；发送 Bot 使用 `message wait ID` 取得真实执行回执和报告。桌面「跨项目任务」也显示消息、排队、执行、失败和不可达状态。手动 `ack` 只确认送达，不代表任务执行或验证通过。异常中断变为待核对，不自动重复执行；不明来源的旧消息保留但不能自动执行，可由原 Bot 在当前工作区使用新 key 重发，或由所有者关闭。远程代理、其他工作区与节点不支持这种自动消息执行；有明确授权的独立开发任务仍使用 delegate 流程。
+同一发送者的同一 key 重试返回原消息，key 冲突（目标、正文或工作区不同）明确报错。桌面中新建、引擎已检测到的本地 Bot 默认绑定当前工作区接收自动消息，可在 Bot 设置关闭或重新绑定；旧 Bot 仅在其工作区可唯一确定时自动绑定，CLI 可由所有者明确执行 `uwa bot update ID --inbox-root DIR`（`off` 关闭）。同节点、同授权工作区的接收 Bot 空闲时由后台执行器自动启动，忙碌时按接收顺序排队；发送 Bot 使用 `message wait ID` 取得真实执行回执和报告。桌面「跨项目任务」也显示消息、排队、执行、失败和不可达状态。手动 `ack` 只确认送达，不代表任务执行或验证通过。异常中断变为待核对，不自动重复执行；不明来源的旧消息保留但不能自动执行，可由原 Bot 在当前工作区使用新 key 重发，或由所有者关闭。远程代理、其他工作区与跨节点不支持这种自动消息执行；同一 SSH 节点上由其自身 daemon 启动且已授权相同规范工作区的实际注册 Bot 可执行本节点收件箱，有明确授权的独立开发任务仍使用 delegate 流程。
 
 ### Main conversation and isolated task contexts
 
@@ -151,7 +151,21 @@ uwa bot start BOT_ID --root /absolute/workspace --primary --prompt "Continue in 
 uwa bot start BOT_ID --root /absolute/workspace --prompt "Independent task"
 ```
 
-`--primary` 是显式主会话入口，普通 CLI start 仍是隔离任务；主会话查询为所有者操作，Bot 凭据不能读取他人的历史。远程代理/旧 SSH 项目仍保留独立任务路径，未实现固定节点主会话同步或远程自动收件，不冒充本地主会话。
+`--primary` 是显式主会话入口，普通 CLI start 仍是隔离任务；主会话查询为所有者操作，Bot 凭据不能读取他人的历史。固定节点 SSH CLI 可以查询/使用远端自身 Service 中的主会话，必须先通过明确配置的 SSH 主机取得节点 ID，再用远端实际注册的 Bot ID 查询主会话；启动时同时携带观察到的主会话 ID 与持久 key。远端主会话生命周期和同节点自动收件不依赖本地 GUI；本地主会话和任何远程主会话不合并。远程代理仍仅委派，旧 SSH 桌面会话仍是独立任务路径。已提交且固定 Git 基线的 SSH 项目可在侧栏「SSH Bots」显式读取该节点真实已注册主会话，查看最近用户记录、Bot 来信及回执；本地 Bot 和远端目录分离，失败不会继续显示旧历史为实时数据。目前远端主会话桌面只读，尚未启用 GUI 发送/任务创建、自动同步或跨节点 Bot 消息，不冒充本地主会话。
+
+```sh
+# 远端须已通过兼容版本 service start 初始化；先观察准确节点身份。
+uwa bot whoami --ssh HOST
+uwa bot list --ssh HOST --node NODE_ID
+uwa session primary REMOTE_BOT_ID --root /remote/workspace --ssh HOST --node NODE_ID
+# 从上一步 result.id 取得 PRIMARY_ID；不要猜测或用本地代理 ID。
+uwa bot start REMOTE_BOT_ID --primary --primary-id PRIMARY_ID --root /remote/workspace --prompt "Continue in main" --background --key DURABLE_KEY --ssh HOST --node NODE_ID
+uwa task get TASK_ID --ssh HOST --node NODE_ID
+uwa task events TASK_ID --after CURSOR --ssh HOST --node NODE_ID
+uwa bot stop TASK_ID --ssh HOST --node NODE_ID
+```
+
+远端启动仅在本机核对的 SSH 主机/节点以及已观察到的主会话身份和规范根目录吻合时接受；SSH 返回不确定时使用同一 key 核对，不能换 key 重放。该显式 CLI 入口固定节点与规范根路径，不替代桌面文件/Git 工作区的分支基线保护。远端 GUI 目录和读取在远端 Service 事务内核对 Git worktree/root/HEAD/branch。发送接入仍需在实际远端 daemon admission 中核对 Git revision、持久队列/草稿、断线恢复及完整验收。两个节点同路径、同 Bot ID 仍有独立主会话。
 
 ### Local delegation preview (ORB-081)
 

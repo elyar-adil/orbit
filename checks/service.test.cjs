@@ -1141,6 +1141,9 @@ test("primary sessions use immutable node/workspace/Bot scope and authoritative 
   const a=service("bot.create",{name:"A",agent:"opencode",inboxRoot:root});
   const b=service("bot.create",{name:"B",agent:"opencode"});
   const primary=service("primary.ensure",{botId:a.id,root});
+  assert.deepEqual(service("primary.verify",{id:primary.id,botId:a.id,root},{expectedNode:primary.nodeId}),primary);
+  assert.throws(()=>service("primary.read",{botId:a.id,root},{expectedNode:"wrong-node"}),/node identity mismatch/);
+  assert.throws(()=>service("primary.verify",{id:primary.id,botId:a.id,root:other},{expectedNode:primary.nodeId}),/identity mismatch/);
   if(process.platform!=="win32"){
     const alias=path.join(temp,"alias");fs.symlinkSync(root,alias);
     assert.equal(service("primary.ensure",{botId:a.id,root:alias}).id,primary.id);
@@ -1151,6 +1154,7 @@ test("primary sessions use immutable node/workspace/Bot scope and authoritative 
   assert.notEqual(service("primary.ensure",{botId:a.id,root:other}).id,primary.id);
   const q={botId:a.id,root,agent:a.agent,sessionId:primary.id,primary:true,prompt:"primary owner prompt"};
   assert.throws(()=>trackedRun({...q,botId:b.id},()=>{},()=>{throw Error("must not run")}),/identity mismatch/);
+  assert.throws(()=>trackedRun({...q,expectedNode:"wrong-node"},()=>{},()=>{throw Error("must not run")}),/node identity mismatch/);
   assert.throws(()=>trackedRun({...q,root:other},()=>{},()=>{throw Error("must not run")}),/identity mismatch/);
   assert.throws(()=>trackedRun({...q,sessionId:"missing"},()=>{},()=>{throw Error("must not run")}),/not registered/);
   let finish,credential;

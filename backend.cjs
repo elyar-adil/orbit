@@ -65,6 +65,24 @@ function command({ target, root, port, binding }, interactive = false, args = []
 
 function request(q) {
   if (q.op === "service") return require("./service.cjs").service(q.method, q.data);
+  if (q.op === "remotePrimaryCatalog" || q.op === "remotePrimaryView") {
+    const binding=q.binding;
+    if(!q.target || !binding || q.root!==binding.root || !binding.nodeId || !binding.repoRoot ||
+       !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(binding.base||""))
+      throw Error("Verified committed SSH workspace required; reconnect before reading remote primary");
+    if(q.op==="remotePrimaryView" && (typeof q.primaryId!=="string"||typeof q.botId!=="string"))
+      throw Error("Observed remote Bot and primary identity required");
+    const args=q.op==="remotePrimaryCatalog"?["session","catalog"]:["session","view",q.primaryId,"--bot="+q.botId];
+    args.push("--binding-json="+JSON.stringify(binding));
+    return require("./remote-daemon.cjs").remoteRpc(q.target,q.port,args,binding.nodeId).then(response=>{
+      const view=response.result;
+      if(response.nodeId!==binding.nodeId || !view?.binding ||
+         ["nodeId","root","repoRoot","base","branch"].some(field=>view.binding[field]!==binding[field]) ||
+         (q.op==="remotePrimaryView" && (view.id!==q.primaryId||view.botId!==q.botId)))
+        throw Error("Remote primary identity mismatch");
+      return view;
+    });
+  }
   if (q.op === "opencodeModels") {
     const [bin, args] = command(q, true, ["opencode", "models"]);
     if (q.target) args[args.indexOf("-tt")] = "-T";

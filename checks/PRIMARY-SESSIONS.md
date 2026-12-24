@@ -16,7 +16,7 @@ xvfb-run -a node checks/composer-desktop.cjs
 xvfb-run -a node_modules/.bin/electron --no-sandbox checks/memory-desktop.cjs
 ```
 
-Linux headless uses Electron flags `--headless --ozone-platform=headless`, plus `--ozone-override-screen-size=1600,1000` for the sidebar fixture; the Node fixtures use `UWA_HEADLESS=1`. Fixture engines are deterministic local executables, not actual paid models. Remote auto inbox and fixed-node remote primary synchronization remain unsupported; existing SSH task pathways are independent. Physical macOS/Windows, real model/provider resume, clear/archive policy, and cross-device synchronization still need acceptance.
+Linux headless uses Electron flags `--headless --ozone-platform=headless`, plus `--ozone-override-screen-size=1600,1000` for the sidebar fixture; the Node fixtures use `UWA_HEADLESS=1`. Fixture engines are deterministic local executables, not actual paid models. See [REMOTE-PRIMARY.md](REMOTE-PRIMARY.md) for verified owner-pinned SSH CLI primary capability; remote GUI synchronization and cross-node automatic messages remain unsupported. Existing SSH desktop task pathways are independent. Physical macOS/Windows, real model/provider resume, clear/archive policy, and cross-device synchronization still need acceptance.
 
 ## Recorded result
 

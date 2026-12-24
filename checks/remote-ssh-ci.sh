@@ -30,6 +30,7 @@ cleanup() {
     fi
     UWA_SSH_CONFIG="$temp/client" node cli.cjs service stop --ssh uwa-ci >/dev/null 2>&1 || true
   fi
+  if [[ -n "$pid2" ]]; then UWA_SSH_CONFIG="$temp/client" node cli.cjs service stop --ssh uwa-ci-2 >/dev/null 2>&1 || true; fi
   if [[ -n "$pid2" ]]; then kill "$pid2" 2>/dev/null || true; wait "$pid2" 2>/dev/null || true; fi
   if [[ -n "$pid" ]]; then kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; fi
   rm -rf "$temp"
@@ -276,6 +277,196 @@ if [[ "${UWA_PINNED_GUI:-0}" == 1 ]]; then
     xvfb-run -a node_modules/.bin/electron --no-sandbox checks/workspace-desktop.cjs
   fi
 fi
+# Verified remote primary identity, actual peer routing on its own node.
+# The second listener intentionally registers the same immutable Bot ID and
+# sees the same absolute root, but must never expose the first node's history.
+primary_root="$temp/home/primary workspace"
+mkdir "$primary_root"
+git -C "$primary_root" init -q --initial-branch=main
+git -C "$primary_root" -c user.name=Fixture -c user.email=fixture@example.invalid commit --allow-empty -qm primary-base
+node cli.cjs bot update "$bot" --inbox-root "$primary_root" --ssh uwa-ci --node "$remote_node" > "$temp/primary-bound"
+node cli.cjs bot create --name RemoteSender --engine opencode --inbox-root "$primary_root" --ssh uwa-ci --node "$remote_node" > "$temp/primary-sender"
+primary_sender=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["result"]["id"])' "$temp/primary-sender")
+node cli.cjs session primary "$bot" --root "$primary_root" --ssh uwa-ci --node "$remote_node" > "$temp/primary-first"
+primary_id=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["result"]["id"])' "$temp/primary-first")
+node cli.cjs session primary "$bot" --root "$primary_root" --ssh uwa-ci-alias --node "$remote_node" > "$temp/primary-alias"
+node cli.cjs session primary "$primary_sender" --root "$primary_root" --ssh uwa-ci --node "$remote_node" > "$temp/primary-sender-main"
+sender_primary=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["result"]["id"])' "$temp/primary-sender-main")
+if node cli.cjs session primary "$bot" --root "$primary_root" --ssh uwa-ci > "$temp/unpinned-primary"; then
+  echo "Unpinned primary unexpectedly allowed"; exit 1
+fi
+if node cli.cjs session primary "$bot" --root "$primary_root" --ssh uwa-ci --node wrong-node > "$temp/wrong-node-primary"; then
+  echo "Wrong-node primary unexpectedly allowed"; exit 1
+fi
+if node cli.cjs bot start "$bot" --primary --primary-id "$sender_primary" --root "$primary_root" --prompt wrong --background --key bad-primary --ssh uwa-ci --node "$remote_node" > "$temp/wrong-primary"; then
+  echo "Foreign primary unexpectedly allowed"; exit 1
+fi
+grep -q 'identity mismatch' "$temp/wrong-primary"
+if node cli.cjs bot start "$bot" --primary --primary-id "$primary_id" --root "$temp/home/test workspace" --prompt wrong --background --key bad-root --ssh uwa-ci --node "$remote_node" > "$temp/wrong-root-primary"; then
+  echo "Foreign root unexpectedly allowed"; exit 1
+fi
+if UWA_BOT_TOKEN=unbound node cli.cjs session primary "$bot" --root "$primary_root" --ssh uwa-ci --node "$remote_node" > "$temp/denied-primary"; then
+  echo "Bot credential unexpectedly allowed remote primary owner query"; exit 1
+fi
+# Same ID in separate node database (fixture setup only).
+HOME="$temp/home2" node -e 'require("./service.cjs").service("bot.import",{profiles:[{id:process.argv[1],name:"RemoteFixture",agent:"opencode"}]})' "$bot"
+node cli.cjs service start --ssh uwa-ci-2 >/dev/null
+remote_node2=$(node cli.cjs bot whoami --ssh uwa-ci-2 | python3 -c 'import json,sys;print(json.load(sys.stdin)["nodeId"])')
+node cli.cjs session primary "$bot" --root "$primary_root" --ssh uwa-ci-2 --node "$remote_node2" > "$temp/primary-node2"
+if node cli.cjs session primary "$bot" --root "$primary_root" --ssh uwa-ci-2 --node "$remote_node" > "$temp/primary-rebound"; then
+  echo "Rebound alias exposed primary history"; exit 1
+fi
+UWA_STATE_DIR="$temp/memory-local-state" node cli.cjs session primary "$bot" --root "$primary_root" > "$temp/primary-local"
+cat > "$temp/bin/opencode" <<'EOF'
+#!/usr/bin/env node
+const fs=require("node:fs"),cp=require("node:child_process");
+let prompt="";
+const reply=text=>console.log(JSON.stringify({type:"text",sessionID:"remote-primary-provider",part:{text}}));
+process.stdin.setEncoding("utf8").on("data",v=>prompt+=v).on("end",()=>{
+  const uwa=(...args)=>JSON.parse(cp.execFileSync("uwa",args,{encoding:"utf8"}));
+  if(prompt.includes("PRIMARY_BUSY")){
+    fs.appendFileSync("primary-order","busy-start\n");
+    setTimeout(()=>{fs.appendFileSync("primary-order","busy-end\n");reply("BUSY_DONE");},10000);
+  }else if(prompt.includes("PRIMARY_SEND")){
+    const peer=uwa("bot","discover").find(x=>x.name==="RemoteFixture");
+    const m=uwa("message","send",peer.id,"--body","PEER_FIRST","--key","remote-peer-first");
+    if(uwa("message","send",peer.id,"--body","PEER_FIRST","--key","remote-peer-first").id!==m.id)throw Error("duplicate");
+    const n=uwa("message","send",peer.id,"--body","PEER_SECOND","--key","remote-peer-second");
+    reply(uwa("message","wait",m.id).result+" "+uwa("message","wait",n.id).result);
+  }else if(prompt.includes("PEER_FIRST")||prompt.includes("PEER_SECOND")){
+    const payload=prompt.includes("PEER_SECOND")?"second":"first";
+    fs.appendFileSync("primary-order",payload+"\n");
+    reply("REMOTE_REPLY_"+payload);
+  }else throw Error("unexpected prompt");
+});
+EOF
+chmod 700 "$temp/bin/opencode"
+node cli.cjs bot start "$bot" --primary --primary-id "$primary_id" --root "$primary_root" --prompt PRIMARY_BUSY --background --key primary-busy --ssh uwa-ci --node "$remote_node" > "$temp/primary-busy"
+for i in $(seq 1 30); do [[ -f "$primary_root/primary-order" ]] && break; sleep .15; done
+# Lose a real SSH ACK after the remote daemon accepted the user's message.
+# The local caller must report unknown; the same durable request key may be
+# reconciled via another verified alias, never by a new start key.
+mkdir "$temp/primary-loss-bin"
+cat > "$temp/primary-loss-bin/ssh" <<'NODE'
+#!/usr/bin/env node
+const fs=require("node:fs"),cp=require("node:child_process");
+const input=fs.readFileSync(0),q=JSON.parse(input);
+const result=cp.spawnSync("/usr/bin/ssh",process.argv.slice(2),{input,maxBuffer:4*1024*1024});
+if(q.method==="rpc"&&q.argv?.[0]==="bot"&&q.argv?.[1]==="start"&&q.argv.includes("--key=primary-send")&&result.status===0){
+  const answer=JSON.parse(result.stdout.toString());
+  if(answer.value?.result?.id){
+    fs.writeFileSync(process.env.UWA_PRIMARY_LOST_ACK,answer.value.result.id);
+    process.stderr.write("fixture SSH reply lost after confirmed remote admission\n");
+    process.exit(255);
+  }
+}
+process.stdout.write(result.stdout||"");process.stderr.write(result.stderr||"");process.exit(result.status??1);
+NODE
+chmod 700 "$temp/primary-loss-bin/ssh"
+if PATH="$temp/primary-loss-bin:$PATH" UWA_PRIMARY_LOST_ACK="$temp/primary-lost-ack" node cli.cjs bot start "$primary_sender" --primary --primary-id "$sender_primary" --root "$primary_root" --prompt PRIMARY_SEND --background --key primary-send --ssh uwa-ci --node "$remote_node" > "$temp/primary-unknown"; then
+  echo "Lost primary acknowledgement falsely confirmed"; exit 1
+fi
+grep -q '"state":"unknown"' "$temp/primary-unknown"
+test -s "$temp/primary-lost-ack"
+node cli.cjs bot start "$primary_sender" --primary --primary-id "$sender_primary" --root "$primary_root" --prompt PRIMARY_SEND --background --key primary-send --ssh uwa-ci-alias --node "$remote_node" > "$temp/primary-send"
+primary_task=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["result"]["id"])' "$temp/primary-send")
+# Actually observe both peer requests queued while the remote primary is busy.
+for i in $(seq 1 10); do
+  node cli.cjs session primary "$bot" --root "$primary_root" --ssh uwa-ci --node "$remote_node" > "$temp/primary-queued"
+  if python3 - "$temp/primary-queued" <<'PYCODE'
+import json,sys
+m=json.load(open(sys.argv[1]))["result"]["messages"]
+assert len(m)==2 and all(x["state"]=="pending" and x["delivery"]=="queued" for x in m)
+PYCODE
+  then break; fi
+  sleep .15
+done
+python3 - "$temp/primary-queued" <<'PYCODE'
+import json,sys
+m=json.load(open(sys.argv[1]))["result"]["messages"]
+assert len(m)==2 and all(x["state"]=="pending" and x["delivery"]=="queued" for x in m)
+PYCODE
+for i in $(seq 1 50); do
+  node cli.cjs task get "$primary_task" --ssh uwa-ci --node "$remote_node" > "$temp/primary-send-final"
+  if grep -q '"state":"completed"' "$temp/primary-send-final"; then break; fi
+  sleep .2
+done
+# Same idempotent key after disconnect/reconnect must reuse the exact task.
+node cli.cjs bot start "$primary_sender" --primary --primary-id "$sender_primary" --root "$primary_root" --prompt PRIMARY_SEND --background --key primary-send --ssh uwa-ci-alias --node "$remote_node" > "$temp/primary-send-retry"
+node cli.cjs session primary "$bot" --root "$primary_root" --ssh uwa-ci --node "$remote_node" > "$temp/primary-receipts"
+node cli.cjs session primary "$bot" --root "$primary_root" --ssh uwa-ci-2 --node "$remote_node2" > "$temp/primary-node2-after"
+node cli.cjs service stop --ssh uwa-ci >/dev/null
+node cli.cjs service start --ssh uwa-ci >/dev/null
+node cli.cjs session primary "$bot" --root "$primary_root" --ssh uwa-ci-alias --node "$remote_node" > "$temp/primary-after-restart"
+# Read-only catalog must return authoritative scoped Bot IDs and never
+# create a primary for an unrelated Bot or a new workspace.
+python3 - "$temp" "$primary_root" "$remote_node" "$remote_node2" "$bot" "$primary_id" <<'PYCODE'
+import json,sys,subprocess
+from pathlib import Path
+p=Path(sys.argv[1]);root=sys.argv[2];node1,node2=sys.argv[3:5]
+base=subprocess.check_output(["git","-C",root,"rev-parse","HEAD"],text=True).strip()
+a=dict(nodeId=node1,root=root,repoRoot=root,base=base,branch="main")
+b=dict(a,nodeId=node2)
+other=json.loads((p/"primary-node2").read_text())["result"]["id"]
+(p/"remote-primary-desktop.json").write_text(json.dumps(dict(repo=root,node1=node1,node2=node2,botId=sys.argv[5],primary1=sys.argv[6],primary2=other,binding1=a,binding2=b)))
+PYCODE
+node - "$temp/remote-primary-desktop.json" <<'NODE'
+const assert=require("node:assert/strict"),fs=require("node:fs");
+const f=JSON.parse(fs.readFileSync(process.argv[2]));
+const {request}=require("./backend.cjs");
+(async()=>{
+ const a={target:"uwa-ci",root:f.repo,binding:f.binding1};
+ const b={target:"uwa-ci-2",root:f.repo,binding:f.binding2};
+ const list=await request({...a,op:"remotePrimaryCatalog"});
+ assert(list.bots.some(x=>x.id===f.botId&&x.primaryId===f.primary1));
+ assert(list.bots.every(x=>!Object.hasOwn(x,"memory")));
+ const other=await request({...b,op:"remotePrimaryCatalog"});
+ assert.equal(other.bots.find(x=>x.id===f.botId).primaryId,f.primary2);
+ const view=await request({...a,op:"remotePrimaryView",botId:f.botId,primaryId:f.primary1});
+ assert.deepEqual(view.messages.map(x=>x.result),["REMOTE_REPLY_first","REMOTE_REPLY_second"]);
+ assert(view.readOnly);
+ await assert.rejects(request({...b,op:"remotePrimaryView",botId:f.botId,primaryId:f.primary1}),/identity mismatch|not registered/);
+ await assert.rejects(request({...a,target:"uwa-ci-2",op:"remotePrimaryCatalog"}),/identity mismatch/);
+ await assert.rejects(Promise.resolve().then(()=>request({...a,binding:null,op:"remotePrimaryCatalog"})),/Verified committed SSH/);
+ await assert.rejects(request({...a,binding:{...a.binding,base:"f".repeat(40)},op:"remotePrimaryCatalog"}),/base or branch changed/);
+ console.log("PASS read-only actual SSH catalog/view node+root+Git binding and same-ID primary isolation");
+})().catch(e=>{console.error(e);process.exitCode=1});
+NODE
+if [[ "${UWA_PINNED_GUI:-0}" == 1 ]]; then
+  export UWA_REMOTE_PRIMARY_FIXTURE="$temp/remote-primary-desktop.json"
+  if [[ "${UWA_HEADLESS:-0}" == 1 ]]; then
+    node_modules/.bin/electron --no-sandbox --headless --ozone-platform=headless --ozone-override-screen-size=1600,1000 checks/remote-primary-desktop.cjs
+  else
+    xvfb-run -a node_modules/.bin/electron --no-sandbox checks/remote-primary-desktop.cjs
+  fi
+fi
+node cli.cjs service stop --ssh uwa-ci-2 >/dev/null
+python3 - "$temp" "$primary_root" "$remote_node" "$remote_node2" <<'PYCODE'
+import sys,json
+from pathlib import Path
+p=Path(sys.argv[1])
+def result(n):return json.loads((p/n).read_text())["result"]
+a=result("primary-first")
+assert a==result("primary-alias")
+assert a["nodeId"]==sys.argv[3]
+assert a["id"]==result("primary-receipts")["id"]==result("primary-after-restart")["id"]
+assert result("primary-node2") == result("primary-node2-after")
+assert result("primary-node2")["nodeId"]==sys.argv[4]
+assert result("primary-node2")["id"]!=a["id"]
+local=json.loads((p/"primary-local").read_text())
+assert local["id"]!=a["id"] and local["nodeId"]!=a["nodeId"]
+sent=result("primary-send")
+assert sent["id"]==result("primary-send-final")["id"]==result("primary-send-retry")["id"]==(p/"primary-lost-ack").read_text()
+assert result("primary-send-final")["state"]=="completed"
+view=result("primary-receipts")
+assert [m["result"] for m in view["messages"]]==["REMOTE_REPLY_first","REMOTE_REPLY_second"]
+assert all(m["primarySessionId"]==a["id"] and m["senderTaskId"]==sent["id"] and m["taskId"] for m in view["messages"])
+assert len({m["taskId"] for m in view["messages"]})==2
+assert view==result("primary-after-restart")
+assert (Path(sys.argv[2])/"primary-order").read_text()=="busy-start\nbusy-end\nfirst\nsecond\n"
+PYCODE
+echo "PASS: actual verified remote primary lookup, pinned start, same-node peer FIFO, receipt linkage, alias/restart dedup, same-root/same-ID cross-node isolation"
+
 cat > "$temp/bin/opencode" <<'EOF'
 #!/usr/bin/env node
 const fs=require("node:fs");

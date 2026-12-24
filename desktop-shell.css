@@ -517,3 +517,26 @@ body > article > header button svg {width: 15px;height: 15px;stroke-width: 1.75}
   margin: 0 0 16px 12px;
   font-size: 12px;
 }
+
+/* A remote registered Bot catalog is intentionally separate from local
+   profiles running isolated SSH tasks. No fake writable composer. */
+#records .remote-primary-heading {margin-top: 4px;display:flex;align-items:center;justify-content:space-between}
+#records .remote-primary-heading strong {white-space:nowrap;flex:0 0 auto}
+#records .remoteCatalogRead {margin-left:auto;min-height:26px;width:auto;flex:0 0 auto;padding:3px 8px;font-size:11px;gap:4px}
+#records .remoteCatalogRead svg {width:13px;height:13px}
+#records .remote-primary-hint {font-size:11px;color:var(--muted);line-height:1.5;margin:3px 4px 10px;overflow-wrap:anywhere}
+#records .remote-primary-cards {margin-bottom:14px}
+.remote-primary-view {height:100%;display:flex;flex-direction:column;min-height:0;padding:16px 20px;gap:10px;color:var(--ink)}
+.remote-primary-view-heading {flex:none;gap:12px}
+.remote-primary-view-heading strong {font-size:17px;display:block}
+.remote-primary-view-heading small {display:block;color:var(--muted);overflow-wrap:anywhere}
+.remote-primary-status {font-size:12px;color:var(--muted);overflow-wrap:anywhere}
+.remote-primary-log {flex:1;min-height:0;overflow:auto;padding:4px 8px;display:flex;flex-direction:column;gap:14px}
+.remote-primary-message {border:1px solid var(--line);border-radius:10px;padding:12px 14px;white-space:pre-wrap;overflow-wrap:anywhere;background:var(--panel)}
+.remote-primary-message strong {color:var(--sidebar-accent);font-size:12px;display:block;margin-bottom:7px}
+.remote-primary-message.peer {border-left:3px solid var(--sidebar-accent)}
+.remote-primary-receipt {margin-top:10px;padding-top:8px;border-top:1px solid var(--line);font-size:13px;color:var(--muted)}
+.remote-primary-receipt small {display:block;font-size:11px;margin-bottom:4px}
+.remote-primary-empty {font-size:12px;color:var(--muted);padding:10px}
+.remote-primary-footer {flex:none;border:1px solid var(--line);border-radius:10px;background:var(--panel);padding:12px 14px;line-height:1.55;font-size:12px;color:var(--muted)}
+.remote-primary-footer strong {display:block;color:var(--ink);margin-bottom:3px;font-size:13px}

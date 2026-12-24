@@ -99,7 +99,7 @@ def process():
     env = dict(os.environ)
     # Do not allow a user's shell startup to select another service DB or inject
     # a Bot credential into the remote owner session.
-    for key in ("UWA_STATE_DIR", "UWA_BOT_TOKEN", "ELECTRON_RUN_AS_NODE", "NODE_OPTIONS", "UWA_EXPECTED_RUNTIME"):
+    for key in ("UWA_STATE_DIR", "UWA_BOT_TOKEN", "ELECTRON_RUN_AS_NODE", "NODE_OPTIONS", "UWA_EXPECTED_RUNTIME", "UWA_EXPECTED_NODE"):
         env.pop(key, None)
     fingerprint = digest(json.dumps(sorted(manifest.items()), separators=(",", ":")).encode())
     env["UWA_EXPECTED_RUNTIME"] = fingerprint
@@ -114,7 +114,7 @@ def process():
     if method == "rpc":
         argv = q.get("argv")
         allowed = {("bot", "create"), ("bot", "update"), ("bot", "list"), ("bot", "get"), ("bot", "whoami"),
-                   ("bot", "start"), ("bot", "stop"), ("task", "list"), ("task", "get"), ("task", "events"),
+                   ("bot", "start"), ("bot", "stop"), ("session", "primary"), ("session", "catalog"), ("session", "view"), ("task", "list"), ("task", "get"), ("task", "events"),
                    ("worker", "start"), ("worker", "get"), ("worker", "cancel"), ("worker", "inspect"),
                    ("node", "info"), ("workspace", "inspect"), ("workspace", "read"), ("workspace", "status"),
                    ("memory", "list"), ("memory", "search"), ("memory", "put"), ("memory", "get"), ("memory", "delete")}
@@ -138,11 +138,27 @@ def process():
             raise ValueError("Pinned SSH node identity mismatch; refusing remote operation")
         if (argv[0] == "memory" or argv[:2] == ["bot","update"]) and not q.get("expectedNode"):
             raise ValueError("Remote memory/profile operations require pinned node identity")
+        if argv[:2] in (["session","catalog"],["session","view"]):
+            if not q.get("expectedNode") or not any(x.startswith("--binding-json=") for x in argv[2:]):
+                raise ValueError("Remote desktop primary view requires pinned node and Git binding")
+        primary_operation = argv[:2] == ["session", "primary"] or (argv[:2] == ["bot", "start"] and "--primary" in argv)
+        if primary_operation:
+            if not q.get("expectedNode"):
+                raise ValueError("Remote primary operation requires pinned node identity")
+            if not any(x.startswith("--root=/") for x in argv[2:]):
+                raise ValueError("Remote primary requires an absolute workspace root")
+            if argv[:2] == ["bot", "start"] and not any(x.startswith("--primary-id=") and len(x)>13 for x in argv[2:]):
+                raise ValueError("Remote primary start requires observed primary ID")
         if argv[:2] in (["worker", "start"], ["worker", "cancel"]):
             if not q.get("expectedNode"):
                 raise ValueError("Remote worker mutation requires pinned node identity")
             if call("status").get("runtime") != fingerprint:
                 raise ValueError("Running daemon version mismatch")
+        # Recheck the expected node inside the actual service transaction as
+        # well as the SSH envelope. A background submission carries this pin
+        # into daemon admission, rather than only checking during observation.
+        if q.get("expectedNode"):
+            env["UWA_EXPECTED_NODE"] = q["expectedNode"]
         return {"nodeId": identity["nodeId"], "result": owner(argv)}
 
     # A running daemon may have been started from a different install. Do not

@@ -290,21 +290,71 @@ function ensurePrimary(db, botId, root) {
     .run(randomUUID(),node,root,botId,Date.now());
   return db.prepare("SELECT * FROM primary_sessions WHERE nodeId=? AND root=? AND botId=?").get(node,root,botId);
 }
-function primaryRead(db,data) {
-  const primary = ensurePrimary(db,data.botId,data.root);
+// Desktop remote viewing requires the same pinned Git identity as the rest
+// of the desktop workspace. Query on the authoritative node in the same
+// service transaction, never from a local alias or an earlier SSH probe.
+function desktopPrimaryBinding(db,b) {
+  if(!b || typeof b!=="object" || b.nodeId!==nodeId(db) ||
+      typeof b.root!=="string" || !path.isAbsolute(b.root) ||
+      typeof b.repoRoot!=="string" || !path.isAbsolute(b.repoRoot) ||
+      typeof b.branch!=="string" || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(b.base||""))
+    throw Error("Verified committed Git workspace binding required for remote primary view");
+  const root=canonicalInboxRoot(b.root);
+  if(root!==b.root)throw Error("Pinned workspace root changed; refusing remote primary view");
+  const env={...process.env,LC_ALL:"C"};
+  for(const name of Object.keys(env))if(name.startsWith("GIT_"))delete env[name];
+  const git=(...args)=>require("node:child_process").execFileSync("git",["-C",root,...args],
+    {encoding:"utf8",env,timeout:10000,maxBuffer:128*1024,stdio:["ignore","pipe","pipe"]}).trim();
+  let repo,base,branch;
+  try{repo=fs.realpathSync(git("rev-parse","--show-toplevel"));base=git("rev-parse","--verify","HEAD");branch=git("branch","--show-current");}
+  catch{throw Error("Cannot verify pinned Git workspace for remote primary view");}
+  if(repo!==b.repoRoot)throw Error("Pinned Git worktree root changed; refusing remote primary view");
+  if(base!==b.base||branch!==b.branch)throw Error("Pinned workspace Git base or branch changed; reopen project and confirm revision");
+  return {nodeId:b.nodeId,root,repoRoot:repo,base,branch};
+}
+function desktopPrimaryCatalog(db,data) {
+  const binding=desktopPrimaryBinding(db,data.binding);
+  const bots=db.prepare(`SELECT primary_sessions.id AS primaryId,primary_sessions.botId,profiles.data
+    FROM primary_sessions JOIN profiles ON profiles.id=primary_sessions.botId
+    WHERE primary_sessions.nodeId=? AND primary_sessions.root=? ORDER BY profiles.name,primary_sessions.id`).all(binding.nodeId,binding.root)
+    .map(row=>{
+      const bot=JSON.parse(row.data);
+      if(bot.remote)return null;
+      return {id:row.botId,primaryId:row.primaryId,name:bot.name,agent:bot.agent,
+        inbox:bot.inboxRoot===binding.root};
+    }).filter(Boolean);
+  return {binding,bots};
+}
+function desktopPrimaryView(db,data) {
+  const binding=desktopPrimaryBinding(db,data.binding);
+  const primary=primaryForRun(db,{botId:data.botId,root:binding.root,sessionId:data.id,primary:true});
+  const bot=getProfile(db,primary.botId);
+  if(bot.remote)throw Error("Remote proxy has no primary conversation");
+  return {...primaryRead(db,{botId:bot.id,root:binding.root},primary,20),binding,
+    bot:{id:bot.id,name:bot.name,agent:bot.agent},readOnly:true};
+}
+function primaryRead(db,data,observed,limit) {
+  const primary = observed || ensurePrimary(db,data.botId,data.root);
   const messages = db.prepare(`SELECT messages.* FROM messages JOIN primary_messages ON messages.id=primary_messages.messageId
     JOIN message_routes ON message_routes.messageId=messages.id
     WHERE primary_messages.sessionId=? AND message_routes.nodeId=? AND message_routes.root=?
-    AND messages.recipientId=? ORDER BY messages.rowid`).all(primary.id,primary.nodeId,primary.root,primary.botId);
+    AND messages.recipientId=? ORDER BY messages.rowid ${limit?"DESC LIMIT "+limit:""}`).all(primary.id,primary.nodeId,primary.root,primary.botId);
+  if(limit)messages.reverse();
   const turns=db.prepare(`SELECT tasks.id,tasks.origin,tasks.state,tasks.started,tasks.updated,primary_inputs.body FROM tasks
     JOIN primary_inputs ON tasks.id=primary_inputs.taskId WHERE tasks.sessionId=? AND tasks.origin<>'bot-inbox'
-    AND tasks.botId=? AND tasks.root=? AND tasks.target IS NULL ORDER BY tasks.rowid`).all(primary.id,primary.botId,primary.root)
+    AND tasks.botId=? AND tasks.root=? AND tasks.target IS NULL ORDER BY tasks.rowid ${limit?"DESC LIMIT "+limit:""}`).all(primary.id,primary.botId,primary.root)
     .map(turn=>({...turn,result:db.prepare("SELECT event FROM task_events WHERE taskId=? ORDER BY seq").all(turn.id)
       .map(row=>JSON.parse(row.event).text||"").join("").slice(0,65536)}));
-  return {...primary,turns,messages:messages.map(row=>{
+  if(limit)turns.reverse();
+  function bounded(row){
+    if(!limit)return row;
+    const clipped=["body","result","error","reason"].filter(k=>typeof row[k]==="string"&&row[k].length>4096);
+    return {...row,...Object.fromEntries(clipped.map(k=>[k,row[k].slice(0,4096)])),clipped};
+  }
+  return {...primary,turns:turns.map(bounded),...(limit?{limit,readOnly:true}:{}),messages:messages.map(row=>{
     let senderName=row.senderId;
     try{senderName=getProfile(db,row.senderId).name;}catch{}
-    return {...messageView(db,row),senderName};
+    return bounded({...messageView(db,row),senderName});
   })};
 }
 function primaryForRun(db,q) {
@@ -1003,6 +1053,8 @@ function workerService(db, method, data) {
 }
 function service(method, data = {}, context = {}) {
   return withDb((db) => {
+    if(context.expectedNode && nodeId(db)!==context.expectedNode)
+      throw Error("Pinned SSH node identity mismatch; refusing service operation");
     expire(db);
     // The owner transport is local OS-user access. Bot requests are scoped to
     // the run credential, never an ID supplied in the command.
@@ -1055,10 +1107,21 @@ function service(method, data = {}, context = {}) {
       throw Error("Owner requests cannot claim a Bot identity");
     if (method.startsWith("worker.")) return workerService(db, method, data);
     switch (method) {
+      case "primary.desktopCatalog":
+        return desktopPrimaryCatalog(db,data);
+      case "primary.desktopView":
+        return desktopPrimaryView(db,data);
       case "primary.ensure":
         return ensurePrimary(db,data.botId,data.root);
       case "primary.read":
         return primaryRead(db,data);
+      case "primary.verify": {
+        // Check an already-observed primary before remote submission. Never
+        // create a new primary for a moved alias or mistyped identity.
+        const primary=primaryForRun(db,{botId:data.botId,root:data.root,sessionId:data.id,primary:true});
+        getProfile(db,data.botId);
+        return primary;
+      }
       case "bot.whoami":
         return { kind: "owner", nodeId: nodeId(db) };
       case "bot.discover":
@@ -1189,6 +1252,8 @@ function begin(q, credential) {
   if (!engines.includes(q.agent) || typeof q.root !== "string" || !q.root)
     throw Error("Invalid engine or workspace");
   return withDb((db) => {
+    if(q.expectedNode && nodeId(db)!==q.expectedNode)
+      throw Error("Pinned SSH node identity mismatch; refusing daemon admission");
     expire(db);
     const primary=primaryForRun(db,q);
     let fingerprint;

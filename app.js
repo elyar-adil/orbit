@@ -1678,6 +1678,135 @@ function sidebarPendingCount(g) {
   if (typeof pendingMessages === "function") return pendingMessages(g).length;
   return g.bots.reduce((n, b) => n + (Array.isArray(b.queued) ? b.queued.length : Number(!!b.queued)), 0);
 }
+// Remote registered Bot identities are separate from the local profile
+// catalog and the legacy SSH provider task path. Never persist their private
+// transcript in local desktop IndexedDB or infer identity from a Bot name.
+const remotePrimaryCatalogs=new Map();
+const remoteCatalogKey=p=>JSON.stringify([p.binding?.nodeId,p.binding?.root,p.binding?.repoRoot,p.binding?.base,p.binding?.branch]);
+const remotePrimaryReady=p=>!!(p.target&&p.binding?.nodeId&&p.binding?.repoRoot&&p.root===p.binding.root&&/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(p.binding.base||""));
+function remoteSnapshot(p){return {target:p.target,port:p.port,root:p.root,binding:{...p.binding}};}
+async function readRemotePrimaryCatalog(p){
+  if(!remotePrimaryReady(p))return notice("需要已验证并提交的 SSH Git 工作区");
+  const id=remoteCatalogKey(p),snapshot=remoteSnapshot(p);
+  if(remotePrimaryCatalogs.get(id)?.loading)return;
+  remotePrimaryCatalogs.set(id,{loading:true});
+  if(current===p){records(p);paint();}
+  try{
+    const catalog=await api(snapshot,"remotePrimaryCatalog");
+    if(remoteCatalogKey(p)!==id){remotePrimaryCatalogs.delete(id);return;}
+    remotePrimaryCatalogs.set(id,{catalog,readAt:now()});
+  }catch(error){remotePrimaryCatalogs.set(id,{error:String(error.message||error)});}
+  if(current===p){records(p);paint();}
+}
+function remotePrimarySection(p,box,control){
+  if(!p.target)return;
+  const heading=row(box,"sidebar-section-heading remote-primary-heading");
+  el("strong",heading,"SSH Bots");
+  const ready=remotePrimaryReady(p),id=remoteCatalogKey(p),state=remotePrimaryCatalogs.get(id);
+  const read=control(btn(heading,"refresh-cw",state?.loading?"读取中":"读取",()=>void readRemotePrimaryCatalog(p)),id,"remote-read");
+  read.className="remoteCatalogRead";read.disabled=!ready||!!state?.loading;
+  read.title="从已固定的 SSH 节点读取实际注册主会话";
+  const hint=el("div",box);hint.className="remote-primary-hint";
+  if(!ready){
+    hint.textContent="未固定节点或 Git 基线。请连接已初始化的 SSH 节点及已提交的工作区。";
+    return;
+  }
+  if(state?.error){
+    hint.textContent="SSH 主会话不可用："+state.error;
+    return;
+  }
+  if(!state?.catalog){
+    hint.textContent=state?.loading?"正在核对节点、路径与 Git 基线…":"读取此节点已注册的主会话（只读）。";
+    return;
+  }
+  hint.textContent="已验证节点 "+p.binding.nodeId.slice(0,8)+" · 只读 · "+new Date(state.readAt).toLocaleTimeString();
+  const list=el("div",box);list.className="sidebar-card-list remote-primary-cards";
+  list.setAttribute("aria-label","SSH Bots");
+  if(!state.catalog.bots.length){
+    el("div",list,"此工作区尚无远端注册主会话").className="remote-primary-empty";
+    return;
+  }
+  for(const bot of state.catalog.bots){
+    const card=el("div",list);
+    card.className="bot-card remote-bot-card"+(active?.remotePrimaryId===bot.primaryId&&active?.remoteIdentity===id?" selected-card":"");
+    card.dataset.remoteBotId=bot.id;card.dataset.remotePrimaryId=bot.primaryId;
+    const head=row(card,"contact");
+    const avatar=el("div",head);avatar.className="groupTile";avatar.append(icon("monitor"));
+    const identity=el("div",head);identity.className="card-identity";
+    const label=el("div",identity);label.className="botName";el("u",label,bot.name);
+    label.title=bot.name;
+    const meta=row(identity,"bot-card-meta");small(meta,(engines[bot.agent]||bot.agent)+" · SSH").className="bot-meta-label";
+    const threads=el("div",card);threads.className="card-threads";
+    const line=row(threads,"threadLine primary-thread");
+    const open=control(btn(line,"message-circle","主会话",()=>openRemotePrimary(p,bot)),bot.primaryId,"remote-primary");
+    open.className="thread"+(active?.remotePrimaryId===bot.primaryId&&active?.remoteIdentity===id?" active":"");
+    open.setAttribute("aria-label",bot.name+" · 远端主会话");
+    open.title="读取此节点的实际主会话 · 只读";
+  }
+}
+function remoteStatus(value){
+  return {pending:"等待处理",queued:"排队",running:"运行中",cancelling:"取消中",completed:"已完成",unknown:"状态未知",failed:"失败",cancelled:"已取消",received:"已接收"}[value]||String(value||"未知");
+}
+function openRemotePrimary(p,bot){
+  if(!remotePrimaryReady(p))return notice("SSH 节点未固定，请重新连接");
+  const id=remoteCatalogKey(p),catalog=remotePrimaryCatalogs.get(id)?.catalog;
+  if(!catalog?.bots.some(x=>x.id===bot.id&&x.primaryId===bot.primaryId))
+    return notice("远端主会话目录已过期，请重新读取");
+  let t=tasks.find(x=>x.remotePrimaryId===bot.primaryId&&x.remoteNode===p.binding.nodeId&&x.remoteRoot===p.binding.root);
+  if(t){t.remoteIdentity=id;t.remoteSnapshot=remoteSnapshot(p);show(p,t);void t.refresh();return;}
+  t=task(bot.name+" · SSH 主会话","message-circle");
+  t.remotePrimaryId=bot.primaryId;t.remoteNode=p.binding.nodeId;t.remoteRoot=p.binding.root;
+  t.remoteIdentity=id;t.remoteSnapshot=remoteSnapshot(p);
+  t.bar.hidden=true; // The scoped tab already owns its close action.
+  t.surface.classList.add("remote-primary-view");
+  const header=row(t.surface,"remote-primary-view-heading");
+  const heading=el("div",header);
+  el("strong",heading,bot.name+" · 主会话");
+  small(heading,"SSH 节点 "+p.binding.nodeId.slice(0,8)+" · "+p.binding.root);
+  el("b",header);
+  const refresh=btn(header,"refresh-cw","刷新",()=>void t.refresh());
+  const status=el("div",t.surface);status.className="remote-primary-status";
+  const log=el("div",t.surface);log.className="remote-primary-log";log.setAttribute("role","log");
+  const footer=el("div",t.surface);footer.className="remote-primary-footer";
+  el("strong",footer,"只读远端主会话");
+  el("div",footer,"目前可查看实际用户消息、Bot 来信及执行回执。桌面发送与新建远端任务尚未启用；可通过已固定节点的 Uwa CLI 执行。");
+  let generation=0,disposed=false;
+  t.dispose=()=>{disposed=true;generation++;};
+  t.refresh=async()=>{
+    const token=++generation,snapshot=t.remoteSnapshot;
+    log.replaceChildren();
+    if(remoteCatalogKey(t.p)!==t.remoteIdentity){status.textContent="工作区基线已更新，请从当前远端目录重新打开主会话。";return;}
+    refresh.disabled=true;status.textContent="正在核对远端身份与读取真实历史…";
+    try{
+      const result=await api(snapshot,"remotePrimaryView",{primaryId:bot.primaryId,botId:bot.id});
+      if(disposed||token!==generation)return;
+      if(remoteCatalogKey(t.p)!==t.remoteIdentity){status.textContent="工作区已变化，请重新打开主会话。";return;}
+      status.textContent="读取于 "+new Date().toLocaleTimeString()+" · 最近 "+result.limit+" 条用户记录与 "+result.limit+" 条 Bot 来信；历史保留在远端";
+      const entries=[...result.turns.map(turn=>({kind:"owner",time:turn.started,row:turn})),...result.messages.map(message=>({kind:"peer",time:message.created,row:message}))].sort((a,b)=>a.time-b.time);
+      if(!entries.length)el("div",log,"此主会话暂无消息").className="remote-primary-empty";
+      for(const entry of entries){
+        const r=entry.row,article=el("div",log);
+        article.className="remote-primary-message "+entry.kind;
+        el("strong",article,entry.kind==="peer"?r.senderName+" → "+result.bot.name:"用户 → "+result.bot.name);
+        el("div",article,r.body||"");
+        const receipt=el("div",article);
+        receipt.className="remote-primary-receipt";
+        small(receipt,remoteStatus(r.state));
+        if(r.result)el("div",receipt,r.result);
+        if(r.error||r.reason)el("div",receipt,r.error||r.reason);
+        if(r.clipped?.length)small(receipt,"内容过长，当前只显示开头；原记录保留在远端。");
+      }
+      log.scrollTop=log.scrollHeight;
+    }catch(error){
+      if(!disposed&&token===generation){
+        log.replaceChildren();status.textContent="SSH 主会话不可用："+String(error.message||error);
+        remotePrimaryCatalogs.set(t.remoteIdentity,{error:String(error.message||error)});
+        if(current===t.p)records(t.p);
+      }
+    }finally{if(!disposed&&token===generation){refresh.disabled=false;paint();}}
+  };
+  records(p);paint();void t.refresh();
+}
 function records(p) {
   const box = $("#records");
   const scrollTop = box.scrollTop;
@@ -1687,6 +1816,7 @@ function records(p) {
     return button;
   };
   box.replaceChildren();
+  remotePrimarySection(p,box,control);
   const attention = groups.filter((g) => !archived(g) && !g.closed && !g.bots.some(busy)).length;
   const inboxMessages = typeof botInboxPendingCount === "function" ? botInboxPendingCount() : 0;
   $("#attention").textContent = attention + inboxMessages || "";
@@ -1714,6 +1844,10 @@ function records(p) {
   const teams = [...contacts.values()].filter((c) => !c.agent);
   $("#count").textContent = people.length;
   $("#count").title = `${people.length} 个 Bots`;
+  if(p.target&&people.length){
+    const localHeading=row(box,"sidebar-section-heading");
+    el("strong",localHeading,"本地 Bots · SSH 独立任务");
+  }
   const botList = el("div", box);
   botList.className = "sidebar-card-list";
   botList.setAttribute("role", "group");
