@@ -1,3 +1,4 @@
+import { confirmOwner } from "./confirm-owner.js";
 import { chatTimelines } from "./timeline.js";
 import { recordTool, activity } from "./activity.js";
 import { contacts, addContact } from "./contacts.js";
@@ -283,7 +284,7 @@ async function connect(config) {
   let p = projects.find((p) => key(p) === key(observed));
   if (revisionChanged(p?.binding || config.binding, info.binding)) {
     const before = p?.binding || config.binding;
-    if (!confirm(
+    if (!await confirmOwner(
       "远程 Git 基线已变化。确认重新绑定项目？\n" +
       (before.branch || "detached") + " · " + (before.base.slice(0, 12) || "无提交") +
       " → " + (info.binding.branch || "detached") + " · " + (info.binding.base.slice(0, 12) || "无提交") +
@@ -291,6 +292,7 @@ async function connect(config) {
       "\n已打开的编辑器和旧会话保留原基线，必要时请新开。"
     )) return;
   }
+  if(seq!==connecting)return; // asynchronous native confirmation may outlive this connection
   if (!p) {
     p = { ...config };
     projects.unshift(p);
@@ -495,13 +497,14 @@ function task(label, symbol) {
   surface.className = "surface";
   let t = { node, bar, label, icon: symbol, p: current, surface };
   tasks.push(t);
-  t.close = () => {
+  t.close = async () => {
     if(t.memoryBusy)return notice("正在保存记忆，请稍候");
     if (
       (t.dirty || t.memoryDirty || t.running) &&
-      !confirm(t.dirty || t.memoryDirty ? "放弃未保存的修改？" : "结束正在运行的进程？")
+      !await confirmOwner(t.dirty || t.memoryDirty ? "放弃未保存的修改？" : "结束正在运行的进程？")
     )
       return;
+    if(!tasks.includes(t)||t.memoryBusy)return;
     t.dispose?.();
     node.remove();
     tasks = tasks.filter((x) => x !== t);
@@ -1097,14 +1100,15 @@ function drawTabs(p) {
     tab.className = "tab-open";
     tab.setAttribute("aria-label", title);
     tab.setAttribute("aria-current", String(selected));
-    const close = btn(wrap, "x", "", () => {
+    const close = btn(wrap, "x", "", async () => {
       if (t.node) return t.close();
       if (
         !t.group &&
         (brief.dataset.context === t.id ? brief.value : drafts.get(t.id)) &&
-        !confirm("放弃这份未发送的草稿？")
+        !await confirmOwner("放弃这份未发送的草稿？")
       )
         return;
+      if(!chats.includes(t))return;
       chats.splice(chats.indexOf(t), 1);
       drafts.delete(t.id);
       if (brief.dataset.context === t.id) brief.value = "";
@@ -1326,12 +1330,13 @@ function mountBotMemory(t,botId) {
   source.maxLength=512;
   key.required=body.required=true;
   let selected=null,seq=0,busy=false;
-  function unsaved(){return t.memoryDirty && !confirm("放弃未保存的记忆修改？");}
+  async function unsaved(){return t.memoryDirty && !await confirmOwner("放弃未保存的记忆修改？");}
   const actions=row(form);
-  const add=btn(actions,"plus","新记忆",()=>{if(!busy&&!unsaved()) select(null);});
+  const add=btn(actions,"plus","新记忆",async()=>{if(!busy&&!(await unsaved())&&!busy&&tasks.includes(t)) select(null);});
   add.type="button";
   const remove=btn(actions,"trash-2","删除记忆",async()=>{
-    if(!selected||busy||!confirm("删除这条个人记忆？")) return;
+    const target=selected;
+    if(!target||busy||!await confirmOwner("删除这条个人记忆？")||busy||selected!==target||!tasks.includes(t)) return;
     setBusy(true);
     try{
       await serviceRequest("memory.delete",{botId,id:selected.id,version:selected.version});
@@ -1369,7 +1374,7 @@ function mountBotMemory(t,botId) {
       list.replaceChildren();
       if(!records.length)small(list,"没有找到个人记忆");
       for(const record of records){
-        const button=btn(list,"book-open",record.key,()=>{if(!busy&&!unsaved())select(record);});
+        const button=btn(list,"book-open",record.key,async()=>{if(!busy&&!(await unsaved())&&!busy&&tasks.includes(t))select(record);});
         button.type="button";button.dataset.memoryId=record.id;
         if(record.id===selected?.id)button.classList.add("selected");
         small(button,record.source||record.body.slice(0,80));
@@ -1430,7 +1435,7 @@ function deleteBot(profile) {
     const editor = tasks.find((t) => t.botId === id);
     if (editor) {
       editor.dirty = false;
-      editor.close();
+      await editor.close();
     }
     if (active) {
       records(current);
@@ -1736,7 +1741,8 @@ function verifyRemoteServer(p){
 }
 async function installRemoteServer(p){
   const id=serverEndpointKey(p),snapshot=serverSnapshot(p);
-  if(!confirm("在 "+remoteLabel(p)+" 的 SSH 用户主目录安装/启动 Uwa Server？\n使用已信任的 SSH 主机密钥，安装私有匹配版本，不会覆盖已有不兼容版本。"))return;
+  if(!await confirmOwner("在 "+remoteLabel(p)+" 的 SSH 用户主目录安装/启动 Uwa Server？\n使用已信任的 SSH 主机密钥，安装私有匹配版本，不会覆盖已有不兼容版本。"))return;
+  if(current!==p||serverEndpointKey(p)!==id||JSON.stringify(serverSnapshot(p))!==JSON.stringify(snapshot)||remoteServers.get(id)?.busy)return;
   const installing={state:"setup",busy:true};
   updateServer(p,id,installing);
   try{
@@ -1751,7 +1757,8 @@ async function installRemoteServer(p){
 }
 async function upgradeRemoteServer(p){
   const id=serverEndpointKey(p),snapshot=serverSnapshot(p);
-  if(!confirm("在 "+remoteLabel(p)+" 上执行 Uwa Server 维护升级？\n仅支持已核验完整的 2.0.17 runtime。请先关闭其他旧客户端，等待所有活动、排队及未确认任务结束。不会强制终止任务、覆盖活跃安装或删除数据。失败时仅在安全核对后恢复旧 runtime。"))return;
+  if(!await confirmOwner("在 "+remoteLabel(p)+" 上执行 Uwa Server 维护升级？\n仅支持已核验完整的 2.0.17 runtime。请先关闭其他旧客户端，等待所有活动、排队及未确认任务结束。不会强制终止任务、覆盖活跃安装或删除数据。失败时仅在安全核对后恢复旧 runtime。"))return;
+  if(current!==p||serverEndpointKey(p)!==id||JSON.stringify(serverSnapshot(p))!==JSON.stringify(snapshot)||remoteServers.get(id)?.busy)return;
   updateServer(p,id,{state:"upgrade",busy:true});
   try{
     const result=await api(snapshot,"remoteServerUpgrade",{authorized:true});
@@ -2009,7 +2016,8 @@ function openRemotePrimary(p,bot,sessionId=bot.primaryId){
     if(!verified||sending||remoteCatalogKey(t.p)!==t.remoteIdentity)return;
     if(verb==="Withdraw"){
       if(!reconcile){
-        if(persisted.withdraw||persisted.intent||!confirm("撤回尚未开始的消息？正文将返回此"+label+"草稿。"))return;
+        if(persisted.withdraw||persisted.intent||!await confirmOwner("撤回尚未开始的消息？正文将返回此"+label+"草稿。"))return;
+        if(disposed||!verified||sending||remoteCatalogKey(t.p)!==t.remoteIdentity||persisted.withdraw||persisted.intent)return;
         if(!save({...persisted,withdraw:{id:entry.id}}))return;
       }else if(persisted.withdraw?.id!==entry.id)return;
     }
@@ -2647,7 +2655,10 @@ async function sendRoom(g,text,raw) {
   const recipients=roomRecipients(roomMembers(g),text);
   if(recipients.some(b=>!current.agents.includes(b.agent)))
     return notice("所选成员的引擎未安装");
-  if(recipients.length>1&&!confirm("多个 Bot 将同时操作当前项目，确认发送？"))return;
+  if(recipients.length>1){
+    const context=brief.dataset.context,project=current;
+    if(!await confirmOwner("多个 Bot 将同时操作当前项目，确认发送？")||current!==project||selectedGroup!==g||brief.dataset.context!==context||brief.value!==raw)return;
+  }
   if(!g.bots.some(b=>b.log.length)&&!queue(g,null).length)g.title=text;
   return enqueueMessages(g,recipients,text,raw);
 }
@@ -3808,7 +3819,10 @@ async function dispatch() {
     const recipients=g.bots.filter(b=>b.id===id||id==="all");
     if(!recipients.length)return;
     if(recipients.some(b=>!current.agents.includes(b.agent)))return notice("所选成员的引擎未安装");
-    if(recipients.length>1&&!g.isolate&&!confirm("多个 Bot 将共用同一目录，可能同时修改文件。确定发送？"))return;
+    if(recipients.length>1&&!g.isolate){
+      const context=brief.dataset.context,project=current;
+      if(!await confirmOwner("多个 Bot 将共用同一目录，可能同时修改文件。确定发送？")||current!==project||selectedGroup!==g||brief.dataset.context!==context||brief.value!==raw||g.approval||workflows.has(g.id))return;
+    }
     return enqueueMessages(g,recipients,text,raw);
   }
   const members = mode.value === "solo" ? [soloProfile()] : roster;
@@ -3819,13 +3833,10 @@ async function dispatch() {
     return notice("协调者模式至少需要两位成员");
   const isolate =
     !!current.head && !["relay", "solo"].includes(mode.value) && isolated;
-  if (
-    !isolate &&
-    mode.value !== "relay" &&
-    members.length > 1 &&
-    !confirm("将共享当前目录，多个 Bot 可能同时修改文件。继续？")
-  )
-    return;
+  if(!isolate && mode.value!=="relay" && members.length>1){
+    const context=brief.dataset.context,project=current,tab=chatTab,dispatchMode=mode.value,rosterBefore=JSON.stringify(members);
+    if(!await confirmOwner("将共享当前目录，多个 Bot 可能同时修改文件。继续？")||current!==project||chatTab!==tab||selectedGroup!==g||mode.value!==dispatchMode||brief.dataset.context!==context||brief.value!==raw||JSON.stringify(roster)!==rosterBefore)return;
+  }
   const next = {
     id: uid(),
     p: { ...current },
@@ -3878,9 +3889,10 @@ function appendWithdrawn(g,b,entry) {
   else notice("已撤回至 "+(b?.name||"群聊")+" 草稿");
 }
 async function withdraw(g,b,entry) {
-  const items=queue(g,b),index=items.indexOf(entry);
+  const items=queue(g,b);let index=items.indexOf(entry);
   if(index<0||entry.state==="sending"||admissions.has(g.id))return;
-  if(entry.state==="unknown"&&!confirm("此消息可能已提交，移除记录不会取消实际运行。确认已核对后移除？"))return;
+  if(entry.state==="unknown"&&!await confirmOwner("此消息可能已提交，移除记录不会取消实际运行。确认已核对后移除？"))return;
+  index=items.indexOf(entry);if(index<0||entry.state==="sending"||admissions.has(g.id))return;
   admissions.add(g.id);
   // Write the withdrawn text to the draft first: if interrupted during the
   // IndexedDB transaction, recovery pauses the queue instead of losing text.
@@ -4187,7 +4199,7 @@ $("#inbox").onclick = () => {
         }
         if (m.state === "pending")
           btn(title, "x", "关闭待处理消息", async () => {
-            if (!confirm("关闭此消息？保留记录，不执行任务。")) return;
+            if (!await confirmOwner("关闭此消息？保留记录，不执行任务。")) return;
             try { await serviceRequest("message.dismiss", { id: m.id }); await drawService(); }
             catch (error) { notice(error); }
           });

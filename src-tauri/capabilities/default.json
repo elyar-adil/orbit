@@ -1,5 +1,5 @@
 {
   "identifier": "desktop",
   "windows": ["main"],
-  "permissions": ["core:default", "core:menu:allow-new", "core:menu:allow-popup", "core:window:allow-start-dragging", "core:window:allow-toggle-maximize"]
+  "permissions": ["core:default", "core:menu:allow-new", "core:menu:allow-popup", "core:window:allow-start-dragging", "core:window:allow-toggle-maximize", "dialog:allow-message"]
 }

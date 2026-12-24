@@ -401,3 +401,33 @@ test("Tauri desktop bridge preserves successful replies and normalizes Rust stri
     else globalThis.window = previous;
   }
 });
+
+test("desktop confirmation waits for native asynchronous decision and grants only true", async () => {
+  const { confirmOwner } = await import("./confirm-owner.js");
+  let resolve,acted=false;
+  const deferred=new Promise(r=>{resolve=r;});
+  const operation=(async()=>{if(await confirmOwner("install",()=>deferred))acted=true;})();
+  await Promise.resolve();
+  assert.equal(acted,false,"an unresolved Promise is not affirmative consent");
+  assert.equal(await confirmOwner("second",()=>true),false,"parallel confirmation is refused");
+  resolve(false);await operation;assert.equal(acted,false);
+  assert.equal(await confirmOwner("string",()=>Promise.resolve("Ok")),false);
+  assert.equal(await confirmOwner("positive",()=>Promise.resolve(true)),true);
+  assert.equal(await confirmOwner("electron cancel",()=>false),false);
+  await assert.rejects(confirmOwner("ACL error",()=>Promise.reject(Error("dialog ACL"))),/dialog ACL/);
+  assert.equal(await confirmOwner("after rejection",()=>true),true);
+});
+
+test("Tauri main window grants only native message dialog; owner callers await confirmation", async () => {
+  const { readFileSync } = await import("node:fs");
+  const cap=JSON.parse(readFileSync(new URL("./src-tauri/capabilities/default.json",import.meta.url)));
+  assert.deepEqual(cap.windows,["main"]);
+  assert.deepEqual(cap.permissions.filter(p=>p.startsWith("dialog:")),["dialog:allow-message"]);
+  for(const file of ["app.js","peer-routes-ui.js"]){
+    const source=readFileSync(new URL("./"+file,import.meta.url),"utf8");
+    assert(!/\bconfirm\s*\(/.test(source),file+" may not use synchronous confirmation");
+    const hits=source.match(/\bconfirmOwner\s*\(/g)||[];
+    const awaited=source.match(/\bawait\s+confirmOwner\s*\(/g)||[];
+    assert(hits.length>0);assert.equal(hits.length,awaited.length);
+  }
+});

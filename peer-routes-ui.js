@@ -1,3 +1,4 @@
+import { confirmOwner } from "./confirm-owner.js";
 // Owner-only GUI wrapper around the existing local service. Never sends a
 // peer message or manages keys on behalf of a task; remote owners still
 // independently approve/activate from their own trusted account.
@@ -112,7 +113,7 @@ export async function openPeerRoutesUI({project,projects,service,api,remoteReady
       action(bar,outbound?"公开描述":"公开批准",()=>renderPublic(r,!outbound));
       if(outbound&&r.enabled&&!r.activated)action(bar,"激活单向路由",()=>renderActivate(r),true);
       if(r.enabled)action(bar,"撤销",async()=>{
-        if(!confirm("撤销此单向授权？这不会取消已开始的远端执行；历史回执仍保留。需由另一端所有者另外撤销其授权。"))return;
+        if(!await confirmOwner("撤销此单向授权？这不会取消已开始的远端执行；历史回执仍保留。需由另一端所有者另外撤销其授权。"))return;
         guard();await service("peer.revoke",{id:r.id});await renderRoutes();
       });
     }
@@ -157,7 +158,7 @@ export async function openPeerRoutesUI({project,projects,service,api,remoteReady
         const source=observed.bots.find(b=>b.id===from.value),dest=selection.remote.bots.find(b=>b.id===selection.select.value&&b.inbox);
         if(!source||!dest)throw Error("请选择真实发件和收件 Bot");
         const src=endpoint(observed.binding,source),dst=endpoint(selection.remote.binding,dest);
-        if(!confirm(`仅授权发件 ${source.name} → ${dest.name} 的单向路由？\n源：${scope(src)}\n目标：${scope(dst)}\n生成公开描述后仍需目标独立批准和指纹核验。`))return;
+        if(!await confirmOwner(`仅授权发件 ${source.name} → ${dest.name} 的单向路由？\n源：${scope(src)}\n目标：${scope(dst)}\n生成公开描述后仍需目标独立批准和指纹核验。`))return;
         const latest=await destination(selection.p);
         if(["target","port","root"].some(k=>latest.snapshot[k]!==selection.snapshot[k])||
           ["nodeId","root","repoRoot","base","branch"].some(k=>latest.remote.binding[k]!==dst[k])||
@@ -179,7 +180,7 @@ export async function openPeerRoutesUI({project,projects,service,api,remoteReady
     action(body,"审阅并批准",async()=>{
       const route=descriptor(parseObject(input.value));
       if(route.destination.nodeId!==local.nodeId||route.destination.root!==local.root)throw Error("此公开描述不属于当前本地工作区");
-      if(!confirm(`确认你信任此来源所有者并批准单向来信？\n源：${route.source.name||""}\n${scope(route.source)}\n目标：${scope(route.destination)}\n仅此目标 Bot 的主会话。`))return;
+      if(!await confirmOwner(`确认你信任此来源所有者并批准单向来信？\n源：${route.source.name||""}\n${scope(route.source)}\n目标：${scope(route.destination)}\n仅此目标 Bot 的主会话。`))return;
       guard();const approval=await service("peer.authorize",{route});guard();renderPublic(approval,true);
     },true);back();
   }
@@ -192,7 +193,7 @@ export async function openPeerRoutesUI({project,projects,service,api,remoteReady
     action(body,"验证并激活",async()=>{
       const approval=parseObject(input.value),desc=descriptor(approval),fingerprint=fp.value.trim().toLowerCase();
       if(desc.id!==r.id||!/^[a-f0-9]{64}$/.test(fingerprint))throw Error("必须输入此路由独立核验的完整指纹");
-      if(!confirm("确认已通过独立可信渠道核验此目标加密指纹，并激活明确批准的单向路由？"))return;
+      if(!await confirmOwner("确认已通过独立可信渠道核验此目标加密指纹，并激活明确批准的单向路由？"))return;
       guard();await service("peer.activate",{route:approval,fingerprint});await renderRoutes();
     },true);back();
   }

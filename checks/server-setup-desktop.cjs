@@ -38,11 +38,23 @@ app.on("browser-window-created",(_,w)=>{
       assert.equal(service("server.lookup",endpoint),null);
       // Native confirmation is simulated; the real renderer submits nothing
       // if it is declined, then follows the actual owner's install path.
-      await js("void(window.confirm=()=>false)");
-      await click("安装");await state("setup");
+      const events=()=>fs.existsSync(path.join(f.dir,"channel-events.jsonl"))?fs.readFileSync(path.join(f.dir,"channel-events.jsonl"),"utf8").trim().split("\n").filter(Boolean).map(JSON.parse):[];
+      const noRequest=name=>assert.equal(events().filter(e=>e.scenario===name).length,0,"declined/unresolved native confirmation must not submit SSH request");
+      process.env.UWA_CHANNEL_CASE="native-confirm-cancel";
+      await js("void(window.confirm=()=>new Promise(r=>{window.__nativeDecision=r}))");
+      await click("安装");await wait("typeof window.__nativeDecision==='function'");
+      await state("setup");noRequest("native-confirm-cancel");
+      await js("window.__nativeDecision(false);delete window.__nativeDecision");
+      await new Promise(r=>setTimeout(r,250));await state("setup");noRequest("native-confirm-cancel");
       assert.equal(service("server.lookup",endpoint),null);
-      await js("void(window.confirm=()=>true)");
-      await click("安装");
+      process.env.UWA_CHANNEL_CASE="native-confirm-acl-error";
+      await js("void(window.confirm=()=>Promise.reject('Command plugin:dialog|message not allowed by ACL'))");
+      await click("安装");await wait("document.querySelector('#toast').innerText.includes('ACL')");noRequest("native-confirm-acl-error");
+      process.env.UWA_CHANNEL_CASE="native-confirm-accept";
+      await js("void(window.confirm=()=>new Promise(r=>{window.__nativeDecision=r}))");
+      await click("安装");await wait("typeof window.__nativeDecision==='function'");
+      await state("setup");noRequest("native-confirm-accept");
+      await js("window.__nativeDecision(true);delete window.__nativeDecision");
       await wait("document.querySelector('#modal input[name=fingerprint]')!==null && document.querySelector('dialog').open");
       assert(await js("document.querySelector('.server-verify-guidance').innerText.includes('独立信任')"));
       assert.equal(await js("document.querySelector('#modal input[name=fingerprint]').value"),"");

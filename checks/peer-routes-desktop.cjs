@@ -61,10 +61,10 @@ app.on("browser-window-created",(_,w)=>{
       await js("{const s=document.querySelectorAll('.peer-routes-dialog select')[1];s.value='0';s.dispatchEvent(new Event('change',{bubbles:true}));}");
       await click("读取固定目标 Bots");await wait("document.querySelectorAll('.peer-routes-dialog select').length===3");
       assert(await js(`document.querySelectorAll('.peer-routes-dialog select')[2].value===${literal(f.bot)}`));
-      await js("void(window.confirm=()=>false)");await click("明确授权并生成公开描述");
+      await js("void(window.confirm=()=>Promise.resolve(false))");await click("明确授权并生成公开描述");
       await wait("!document.querySelector('.peer-routes-dialog button.primary').disabled");
       assert.equal(service("peer.routes").length,0);
-      await js("void(window.confirm=()=>true)");await click("明确授权并生成公开描述");
+      await js("void(window.confirm=()=>Promise.resolve(true))");await click("明确授权并生成公开描述");
       await wait("!!document.querySelector('.peer-routes-dialog textarea[readonly]')");
       const offer=await publicJSON();
       assert.equal(offer.source.nodeId,f.node1);assert.equal(offer.destination.nodeId,f.node2);

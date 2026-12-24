@@ -53,6 +53,8 @@ jobs:
         run: |
           set -o pipefail
           npm run package:tauri -- --bundles ${{ matrix.bundles }} 2>&1 | tee build-output.txt
+      - name: Verify generated narrow Tauri confirmation ACL
+        run: python checks/tauri-dialog-acl.py
       - if: failure()
         uses: actions/upload-artifact@v4
         with:
