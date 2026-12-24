@@ -48,7 +48,23 @@ async function test(locale, width) {
   check(doc.querySelector('h1')?.getBoundingClientRect().height > 0, `${label}: missing heading`);
   check(win.getComputedStyle(doc.querySelector('.hero-copy')).display === 'flex', `${label}: CSS missing`);
   check([...doc.images].every(img => img.complete && img.naturalWidth > 0), `${label}: image missing`);
-  check(doc.querySelector('.workspace-shot').naturalWidth===1360,`${label}: actual capture missing`);
+  check(doc.querySelector('.hero-art img').naturalWidth===1230,`${label}: brand artwork missing`);
+  const art=doc.querySelector('[data-flight]');
+  check(win.getComputedStyle(art).perspective!=='none',`${label}: perspective layer missing`);
+  const motion=win.matchMedia('(hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference)');
+  if(motion.matches) {
+    const rect=art.getBoundingClientRect();
+    art.dispatchEvent(new win.PointerEvent('pointermove',{clientX:rect.right-2,clientY:rect.top+2}));
+    await new Promise(resolve=>win.requestAnimationFrame(()=>win.requestAnimationFrame(resolve)));
+    check(art.style.getPropertyValue('--yaw').endsWith('deg'),`${label}: pointer perspective did not update`);
+    art.dispatchEvent(new win.PointerEvent('pointerleave'));
+    check(!art.style.getPropertyValue('--yaw'),`${label}: pointer perspective did not reset`);
+  }
+  const notes=doc.querySelector('.release-notes details');
+  check(!notes.open,`${label}: preview details default to expanded`);
+  notes.querySelector('summary').click();
+  check(notes.open,`${label}: preview notes are inaccessible`);
+  notes.querySelector('summary').click();
   const downloads = [...doc.querySelectorAll('.download-button')];
   const tag = doc.querySelector('.release-line a').textContent.trim().split(' ')[0];
   check(downloads.length===3 && downloads.every(a=>a.href.startsWith('https://github.com/elyar-adil/uwa/releases/download/'+tag+'/')),`${label}: invalid preview links`);
@@ -72,7 +88,7 @@ async function test(locale, width) {
   check(frame.contentWindow.localStorage.getItem('uwa-site-language')===opposite,`${label}: language preference not saved`);
   await loadFrame(frame,'/');
   await waitLocale(frame,opposite);
-  records.push(`PASS ${label}: layout, capture, download CTA, demo mouse/keyboard, locale and persistence`);
+  records.push(`PASS ${label}: layout, artwork, download CTA, demo mouse/keyboard, locale and persistence`);
   result.textContent = records.join('\\n');
   frame.remove();
 }

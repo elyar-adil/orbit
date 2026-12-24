@@ -56,7 +56,7 @@ class SiteTest(unittest.TestCase):
                 text = path.read_text(encoding='utf-8')
                 self.assertIn('v2.0.14-preview.15', text)
                 self.assertNotIn('$release_', text)
-                self.assertIn('width="1360" height="880"', text)
+                self.assertIn('width="1230" height="1278"', text)
                 self.assertIn('data-demo-tabs', text)
                 self.assertIn('aria-controls="panel-review"', text)
                 self.assertIn('site.js', text)
@@ -74,7 +74,8 @@ class SiteTest(unittest.TestCase):
                     elif parts.fragment:
                         self.assertIn(parts.fragment, parser.ids)
             self.assertTrue((root / '.nojekyll').exists())
-            self.assertTrue((root / 'workspace.png').exists())
+            self.assertTrue((root / 'flight.webp').exists())
+            self.assertFalse((root / 'workspace.png').exists())
             self.assertFalse((root / 'capture-workspace.cjs').exists())
 
 
