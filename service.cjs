@@ -8,10 +8,55 @@ const { DatabaseSync } = require("node:sqlite");
 const engines = ["codex", "claude", "gemini", "opencode"];
 const active = ["running", "cancelling"];
 const expiry = 30000;
-
+const serviceDir = () =>
+  process.env.UWA_STATE_DIR || path.join(os.homedir(), ".uwa", "service");
+const eventFile = () => path.join(serviceDir(), "delegate-events.signal");
+function signalEvent() {
+  try {
+    fs.writeFileSync(eventFile(), String(Date.now()), {
+      mode: 0o600,
+      flag:
+        fs.constants.O_CREAT |
+        fs.constants.O_WRONLY |
+        fs.constants.O_TRUNC |
+        (fs.constants.O_NOFOLLOW || 0),
+    });
+  } catch (error) {
+    console.error("Delegation wake signal unavailable:", error.message);
+  }
+}
+function watchEvents(callback) {
+  try {
+    fs.closeSync(
+      fs.openSync(
+        eventFile(),
+        fs.constants.O_CREAT |
+          fs.constants.O_WRONLY |
+          (fs.constants.O_NOFOLLOW || 0),
+        0o600,
+      ),
+    );
+    const watcher = fs.watch(eventFile(), callback);
+    watcher.on("error", () => watcher.close());
+    return watcher;
+  } catch {
+    return null;
+  }
+}
+function waitEvent(timeout = 2000) {
+  return new Promise((resolve) => {
+    let watcher;
+    const finish = () => {
+      clearTimeout(timer);
+      watcher?.close();
+      resolve();
+    };
+    const timer = setTimeout(finish, timeout);
+    watcher = watchEvents(finish);
+  });
+}
 function database() {
-  const dir =
-    process.env.UWA_STATE_DIR || path.join(os.homedir(), ".uwa", "service");
+  const dir = serviceDir();
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   if (process.platform !== "win32") {
     const stat = fs.lstatSync(dir);
@@ -68,15 +113,42 @@ function database() {
       created INTEGER NOT NULL, updated INTEGER NOT NULL,
       UNIQUE(parentTaskId,requestKey)
     );
-    CREATE INDEX IF NOT EXISTS delegate_queue ON delegations(parentTaskId,state,created);`);
+    CREATE INDEX IF NOT EXISTS delegate_queue ON delegations(parentTaskId,state,created);
+    CREATE TABLE IF NOT EXISTS delegation_events (
+      seq INTEGER PRIMARY KEY AUTOINCREMENT, delegationId TEXT NOT NULL, parentTaskId TEXT NOT NULL,
+      state TEXT NOT NULL, childTaskId TEXT, time INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS delegation_waiters (
+      parentTaskId TEXT NOT NULL, delegationId TEXT NOT NULL, state TEXT NOT NULL,
+      started INTEGER NOT NULL, updated INTEGER NOT NULL, lastSeq INTEGER NOT NULL,
+      PRIMARY KEY(parentTaskId,delegationId)
+    );
+    CREATE TRIGGER IF NOT EXISTS delegation_created AFTER INSERT ON delegations BEGIN
+      INSERT INTO delegation_events(delegationId,parentTaskId,state,childTaskId,time)
+        VALUES(NEW.id,NEW.parentTaskId,NEW.state,NEW.childTaskId,NEW.updated);
+    END;
+    CREATE TRIGGER IF NOT EXISTS delegation_changed AFTER UPDATE OF state,childTaskId ON delegations
+      WHEN OLD.state IS NOT NEW.state OR OLD.childTaskId IS NOT NEW.childTaskId BEGIN
+      INSERT INTO delegation_events(delegationId,parentTaskId,state,childTaskId,time)
+        VALUES(NEW.id,NEW.parentTaskId,NEW.state,NEW.childTaskId,NEW.updated);
+      UPDATE delegation_waiters SET state='ready',updated=NEW.updated
+        WHERE delegationId=NEW.id AND state='waiting' AND NEW.state NOT IN ('queued','running');
+    END;`);
   return db;
 }
 function withDb(fn) {
   const db = database();
   try {
     db.exec("BEGIN IMMEDIATE");
+    const before = db
+      .prepare("SELECT COALESCE(MAX(seq),0) AS seq FROM delegation_events")
+      .get().seq;
     const result = fn(db);
+    const after = db
+      .prepare("SELECT COALESCE(MAX(seq),0) AS seq FROM delegation_events")
+      .get().seq;
     db.exec("COMMIT");
+    if (after !== before) signalEvent();
     return result;
   } catch (error) {
     try {
@@ -392,7 +464,7 @@ function delegationService(db, method, data, actor) {
     );
     return delegation(db, id);
   }
-  if (method === "delegate.get") {
+  if (["delegate.get", "delegate.events", "delegate.wait"].includes(method)) {
     const row = delegation(db, data.id);
     if (
       actor &&
@@ -400,7 +472,41 @@ function delegationService(db, method, data, actor) {
       row.childTaskId !== actor.taskId
     )
       throw Error("Delegation access denied");
+    if (method === "delegate.events")
+      return db
+        .prepare(
+          "SELECT * FROM delegation_events WHERE delegationId=? ORDER BY seq",
+        )
+        .all(row.id);
+    if (method === "delegate.wait" && actor) {
+      if (row.parentTaskId !== actor.taskId)
+        throw Error("Only the parent can register a wait");
+      const now = Date.now();
+      const seq = db
+        .prepare(
+          "SELECT COALESCE(MAX(seq),0) AS seq FROM delegation_events WHERE delegationId=?",
+        )
+        .get(row.id).seq;
+      const state = ["queued", "running"].includes(row.state)
+        ? "waiting"
+        : "observed";
+      db.prepare(
+        `INSERT INTO delegation_waiters VALUES (?,?,?,?,?,?) ON CONFLICT(parentTaskId,delegationId)
+        DO UPDATE SET state=excluded.state,updated=excluded.updated,lastSeq=excluded.lastSeq`,
+      ).run(actor.taskId, row.id, state, now, now, seq);
+    }
     return row;
+  }
+  if (method === "delegate.waiters") {
+    if (actor)
+      return db
+        .prepare(
+          "SELECT * FROM delegation_waiters WHERE parentTaskId=? ORDER BY started",
+        )
+        .all(actor.taskId);
+    return db
+      .prepare("SELECT * FROM delegation_waiters ORDER BY started")
+      .all();
   }
   if (method === "delegate.list") {
     const rows = actor
@@ -472,7 +578,12 @@ function abandonDelegations(parentId) {
         "UPDATE delegations SET state='unknown',error='Parent ended during child execution; reconcile',updated=? WHERE parentTaskId=? AND state='running'",
       )
       .run(now, parentId).changes;
-    return changed + running;
+    const unresolved = db
+      .prepare(
+        "SELECT COUNT(*) AS count FROM delegations WHERE parentTaskId=? AND state='unknown'",
+      )
+      .get(parentId).count;
+    return changed + running + unresolved;
   });
 }
 function service(method, data = {}, context = {}) {
@@ -680,12 +791,15 @@ function trackedRun(q, emit, runner) {
     timer,
     cancelled = false,
     done = false,
-    delegationRun;
+    delegationRun,
+    watcher,
+    lastReconcile = 0;
   function finish(event) {
     if (done) return;
     if (event.done) {
       done = true;
       clearInterval(timer);
+      watcher?.close();
       if (q.allowDelegation && credential) {
         const abandoned = abandonDelegations(entry.id);
         delegationRun?.cancel();
@@ -726,8 +840,38 @@ function trackedRun(q, emit, runner) {
     child?.kill();
     delegationRun?.cancel();
   }
+  function kick() {
+    if (done || cancelled || !q.allowDelegation || !credential || delegationRun)
+      return;
+    lastReconcile = Date.now();
+    try {
+      const next = claimDelegation(entry.id);
+      if (!next) return;
+      delegationRun = require("./delegations.cjs").execute(next, q, {
+        getBot: (id) => service("bot.get", { id }),
+        start: (data, output) => trackedRun(data, output, runner),
+        record: recordDelegation,
+      });
+      delegationRun.done.then(
+        () => {
+          delegationRun = undefined;
+          kick();
+        },
+        (error) => {
+          console.error("Delegation persistence failed:", error.message);
+          delegationRun = undefined;
+        },
+      );
+    } catch (error) {
+      console.error("Delegation dispatch failed:", error.message);
+    }
+  }
   try {
     child = runner({ ...q, serviceCredential: credential }, finish);
+    if (!done && q.allowDelegation && credential) {
+      watcher = watchEvents(kick);
+      kick();
+    }
     if (!done)
       timer = setInterval(() => {
         const row = update(entry.id, (row) => ({
@@ -735,30 +879,7 @@ function trackedRun(q, emit, runner) {
           state: row.state === "unknown" ? "running" : row.state,
         }));
         if (row.state === "cancelling") kill();
-        if (
-          q.allowDelegation &&
-          credential &&
-          row.state === "running" &&
-          !delegationRun
-        ) {
-          const next = claimDelegation(entry.id);
-          if (next) {
-            delegationRun = require("./delegations.cjs").execute(next, q, {
-              getBot: (id) => service("bot.get", { id }),
-              start: (data, output) => trackedRun(data, output, runner),
-              record: recordDelegation,
-            });
-            delegationRun.done.then(
-              () => {
-                delegationRun = undefined;
-              },
-              (error) => {
-                console.error("Delegation persistence failed:", error.message);
-                delegationRun = undefined;
-              },
-            );
-          }
-        }
+        if (Date.now() - lastReconcile > 2000) kick();
       }, 500);
   } catch (error) {
     // Defer so existing desktop session maps have registered the handle.
@@ -771,4 +892,4 @@ function trackedRun(q, emit, runner) {
     resize: (...args) => child?.resize?.(...args),
   };
 }
-module.exports = { service, trackedRun };
+module.exports = { service, trackedRun, waitEvent };

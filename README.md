@@ -159,3 +159,12 @@ uwa delegate list
 The parent executor services its durable queue, starts the selected worker in a detached Git clone of the parent's committed HEAD (never copies uncommitted changes, never automatically merges/pushes), then runs the exact owner-authorized verification argv. Returns baseline and HEAD SHA, patch and SHA256, actual worker/check exit codes and bounded output. Failure and state changes during verification are not reported as verified. One worker at a time, up to four requests per run; no recursive delegation yet. The Bot settings page provides the equivalent opt-in and explicit JSON command for desktop solo conversations.
 
 This is an **experimental local execution path**, not an isolated OS security sandbox. Enabling it authorizes the verifier command (including scripts from the worker-modified snapshot) to execute locally under your user account. Review the patch before integrating. Do not use untrusted repos or malicious Bot processes. The worker's clone is retained for inspection. Windows executable shim, SSH, background service independent of the parent, real-model testing and crash/reconciliation guarantees remain pending. If the parent ends with unfinished delegation, queued jobs are cancelled and running jobs become unconfirmed rather than retried.
+
+Delegation wakeups and waiting relationships are durable:
+
+```sh
+uwa delegate events <DELEGATION_ID>
+uwa delegate waiters
+```
+
+The local executor listens for a file-change notification after a durable SQLite event commits; a bounded reconciliation interval handles missed signals. `delegate wait` sleeps waiting on the same signal without repeated model calls. A stale parent lease leaves the durable wait relationship and event history visible as unconfirmed; it is **not** automatically replayed. Reattaching or waking the actual model session after parent-process restart is still a pending requirement.

@@ -516,6 +516,15 @@ let prompt=""; process.stdin.setEncoding("utf8").on("data",s=>prompt+=s).on("end
     );
     assert.equal(fs.existsSync(path.join(repo, "worker.txt")), false);
     assert.equal(call(["delegate", "list"]).length, 1);
+    const events = call(["delegate", "events", delivery.id]);
+    assert.deepEqual(
+      events.map((e) => e.state),
+      ["queued", "running", "running", "completed"],
+    );
+    assert.equal(events[2].childTaskId, delivery.childTaskId);
+    const waiters = call(["delegate", "waiters"]);
+    assert.equal(waiters[0].delegationId, delivery.id);
+    assert.equal(waiters[0].state, "observed");
     const denied = call([...start, "Without permission"], 1);
     assert.equal(denied.state, "failed");
     const failed = JSON.parse(
@@ -530,5 +539,84 @@ let prompt=""; process.stdin.setEncoding("utf8").on("data",s=>prompt+=s).on("end
     assert.equal(failed.state, "failed");
     assert.equal(failed.result.checkExitCode, 7);
     assert.match(failed.error, /Verification failed/);
+  },
+);
+
+test(
+  "wait relation and event history survive a stale parent lease without replay",
+  { timeout: 10000 },
+  async (t) => {
+    const temp = fs.mkdtempSync(path.join(os.tmpdir(), "uwa-events-"));
+    const prior = process.env.UWA_STATE_DIR;
+    process.env.UWA_STATE_DIR = path.join(temp, "state");
+    const { trackedRun } = require("../service.cjs");
+    const a = service("bot.create", { name: "A", agent: "codex" });
+    const b = service("bot.create", { name: "B", agent: "opencode" });
+    let token,
+      finish,
+      launchCount = 0;
+    const checkArgv = ["node", "--version"];
+    const parent = trackedRun(
+      {
+        botId: a.id,
+        agent: a.agent,
+        root: temp,
+        allowDelegation: true,
+        delegationCheck: checkArgv,
+      },
+      () => {},
+      (q, emit) => {
+        launchCount++;
+        token = q.serviceCredential;
+        finish = emit;
+        return { kill() {} };
+      },
+    );
+    t.after(() => {
+      finish({ done: true, exitCode: 1, error: "stale test cleanup" });
+      if (prior === undefined) delete process.env.UWA_STATE_DIR;
+      else process.env.UWA_STATE_DIR = prior;
+      fs.rmSync(temp, { recursive: true, force: true });
+    });
+    const context = { credential: token };
+    const queued = service(
+      "delegate.create",
+      { recipientId: b.id, body: "Do work", key: "first", checkArgv },
+      context,
+    );
+    assert.equal(
+      service("delegate.wait", { id: queued.id }, context).state,
+      "queued",
+    );
+    assert.equal(service("delegate.waiters", {}, context)[0].state, "waiting");
+    // Simulate a dead executor's lease at the durable DB boundary, then open a new CLI process.
+    const { DatabaseSync } = require("node:sqlite");
+    const db = new DatabaseSync(
+      path.join(process.env.UWA_STATE_DIR, "state.sqlite"),
+    );
+    db.prepare("UPDATE tasks SET updated=0 WHERE id=?").run(parent.id);
+    db.close();
+    const call = (args) => {
+      const r = spawnSync(process.execPath, [cli, ...args], {
+        env: process.env,
+        encoding: "utf8",
+      });
+      assert.equal(r.status, 0, r.stderr + r.stdout);
+      return JSON.parse(r.stdout);
+    };
+    assert.equal(call(["delegate", "get", queued.id]).state, "unknown");
+    const events = call(["delegate", "events", queued.id]);
+    assert.deepEqual(
+      events.map((e) => e.state),
+      ["queued", "unknown"],
+    );
+    const waiters = call(["delegate", "waiters"]);
+    assert.equal(waiters[0].parentTaskId, parent.id);
+    assert.equal(waiters[0].state, "ready");
+    await new Promise((r) => setTimeout(r, 700));
+    assert.equal(launchCount, 1);
+    assert.equal(call(["delegate", "get", queued.id]).state, "unknown");
+    finish({ done: true, exitCode: 0 });
+    assert.equal(call(["task", "get", parent.id]).state, "failed");
   },
 );

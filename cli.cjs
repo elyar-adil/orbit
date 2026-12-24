@@ -2,13 +2,13 @@
 const { parseArgs } = require("node:util");
 const fs = require("node:fs");
 const path = require("node:path");
-const { service, trackedRun } = require("./service.cjs");
+const { service, trackedRun, waitEvent } = require("./service.cjs");
 const botContext = Object.hasOwn(process.env, "UWA_BOT_TOKEN")
   ? { credential: process.env.UWA_BOT_TOKEN }
   : {};
 const request = (method, data) => service(method, data, botContext);
 const usage =
-  "uwa bot create --name NAME --engine ENGINE [--memory TEXT] [--role ROLE]\nuwa bot list | get ID | discover | whoami | start ID --root DIR --prompt TEXT [--allow-delegation --verify-json JSON_ARGV] | stop TASK_ID\nuwa task list | get ID\nuwa session list\nuwa message send BOT_ID --body TEXT --key UNIQUE_KEY | inbox | list | get ID | ack ID | fail ID --reason TEXT\nuwa delegate create BOT_ID --body TEXT --key KEY --check-json JSON | get ID | wait ID | list";
+  "uwa bot create --name NAME --engine ENGINE [--memory TEXT] [--role ROLE]\nuwa bot list | get ID | discover | whoami | start ID --root DIR --prompt TEXT [--allow-delegation --verify-json JSON_ARGV] | stop TASK_ID\nuwa task list | get ID\nuwa session list\nuwa message send BOT_ID --body TEXT --key UNIQUE_KEY | inbox | list | get ID | ack ID | fail ID --reason TEXT\nuwa delegate create BOT_ID --body TEXT --key KEY --check-json JSON | get ID | wait ID | events ID | waiters | list";
 const print = (value) => process.stdout.write(JSON.stringify(value) + "\n");
 async function main() {
   const {
@@ -60,6 +60,8 @@ async function main() {
     "delegate.create": ["body", "key", "check-json"],
     "delegate.get": [],
     "delegate.wait": [],
+    "delegate.events": [],
+    "delegate.waiters": [],
     "delegate.list": [],
   };
   if (
@@ -81,6 +83,7 @@ async function main() {
     "delegate.create",
     "delegate.get",
     "delegate.wait",
+    "delegate.events",
   ].includes(method);
   if (requiresId !== !!id) throw Error(usage);
   if (method === "delegate.create") {
@@ -103,13 +106,13 @@ async function main() {
     const deadline = Date.now() + 5 * 60 * 1000;
     let row;
     do {
-      row = request("delegate.get", { id });
+      row = request("delegate.wait", { id });
       if (!["queued", "running"].includes(row.state)) {
         print(row);
         if (row.state !== "completed") process.exitCode = 1;
         return;
       }
-      await new Promise((resolve) => setTimeout(resolve, 500));
+      await waitEvent();
     } while (Date.now() < deadline);
     print({ ...row, error: "Wait timed out; task remains tracked" });
     process.exitCode = 1;
