@@ -250,3 +250,16 @@ uwa worker cancel <DELEGATION_ID> --ssh my-linux-host --node <PINNED_NODE_ID>
 ```
 
 A changed Git base requires a new owner-approved proxy binding. The same OS user's malicious processes are not isolated from their own files. Actual independent physical nodes, real two-provider runs and native desktop routing remain to be accepted. See [ORB-087 acceptance](checks/ORB-087.md).
+
+### Timely desktop preview releases
+
+Update `release-preview.json` with a new version/tag and release notes, and keep
+`src-tauri/tauri.conf.json` and `src-tauri/Cargo.toml` versions in sync. Pushing
+an intentional marker change to `main` triggers **Publish verified desktop
+preview**. The workflow runs the complete Main checks, then builds Apple Silicon
+macOS, Windows x64 and Linux x64 on native runners using the existing Tauri
+workflow. Release publication requires all three version-matched packages and
+SHA-256 checksums. The preview is published against the precise tested commit;
+existing published releases/tags are never moved or overwritten. A failed build
+leaves the previous preview available; rerun the workflow after fixing the issue.
+Mac builds are ad-hoc signed, not Apple notarized.

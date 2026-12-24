@@ -2,6 +2,11 @@ name: Tauri desktop preview
 on:
   push:
     branches: ['release/tauri-*']
+  workflow_call:
+    inputs:
+      mac_runner:
+        type: string
+        default: macos-26
   workflow_dispatch:
     inputs:
       mac_runner:
@@ -23,6 +28,8 @@ jobs:
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: 24

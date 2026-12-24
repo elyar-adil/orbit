@@ -1,0 +1,106 @@
+name: Publish verified desktop preview
+on:
+  push:
+    branches: [main]
+    paths: ['release-preview.json']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: uwa-preview-release
+  cancel-in-progress: false
+jobs:
+  prepare:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.release.outputs.tag }}
+      version: ${{ steps.release.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - id: release
+        run: python checks/release-preview.py >> "$GITHUB_OUTPUT"
+  verify:
+    needs: prepare
+    uses: ./.github/workflows/ci.yml
+  build:
+    needs: [prepare, verify]
+    uses: ./.github/workflows/tauri.yml
+  publish:
+    needs: [prepare, verify, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-artifacts
+          merge-multiple: true
+      - name: Validate and publish intended preview
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
+          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Artifact paths may include directories; flatten only the three named
+          # distributables, rejecting duplicate basenames.
+          mkdir release-files
+          while IFS= read -r -d '' asset; do
+            name=$(basename "$asset")
+            test ! -e "release-files/$name"
+            cp "$asset" "release-files/$name"
+          done < <(find release-artifacts -type f \( -name '*.exe' -o -name '*.deb' -o -name 'Uwa-tauri-mac-arm64.zip' \) -print0)
+          python checks/release-preview.py --assets release-files --notes release-notes.md
+          tag="$RELEASE_TAG"
+          version="$RELEASE_VERSION"
+          cd release-files
+          assets=(Uwa-tauri-mac-arm64.zip "Uwa_${version}_x64-setup.exe" "Uwa_${version}_amd64.deb" SHA256SUMS.txt)
+          sha256sum -c SHA256SUMS.txt
+          # Never move a previous tag or overwrite a published release.
+          ref=$(gh api "repos/$GH_REPO/git/ref/tags/$tag" --jq '.object.sha' 2>/dev/null || true)
+          if [[ -n "$ref" ]]; then [[ "$ref" == "$GITHUB_SHA" ]]; fi
+          if gh release view "$tag" --json isDraft,isPrerelease,targetCommitish > "$RUNNER_TEMP/existing.json" 2>/dev/null; then
+            jq -e '.isPrerelease' "$RUNNER_TEMP/existing.json"
+            if jq -e '.isDraft == false' "$RUNNER_TEMP/existing.json"; then
+              [[ "$ref" == "$GITHUB_SHA" ]]
+              mkdir "$RUNNER_TEMP/published"
+              gh release download "$tag" --pattern SHA256SUMS.txt --dir "$RUNNER_TEMP/published"
+              cmp SHA256SUMS.txt "$RUNNER_TEMP/published/SHA256SUMS.txt"
+              for asset in "${assets[@]}"; do
+                gh release view "$tag" --json assets --jq '.assets[].name' | grep -Fx "$asset"
+              done
+              exit 0
+            fi
+            # Only resume a draft for this exact SHA; no public assets replaced.
+            jq -e --arg sha "$GITHUB_SHA" '.targetCommitish == $sha' "$RUNNER_TEMP/existing.json"
+            gh release upload "$tag" "${assets[@]}" --clobber
+          else
+            gh release create "$tag" --target "$GITHUB_SHA" --draft --prerelease --title "Uwa $version · Tauri Preview" --notes-file ../release-notes.md "${assets[@]}"
+          fi
+          for asset in "${assets[@]}"; do
+            gh release view "$tag" --json assets --jq '.assets[].name' | grep -Fx "$asset"
+          done
+          # Create the tag only after all validated assets have been uploaded.
+          # A concurrent conflicting tag creation fails rather than moving it.
+          ref=$(gh api "repos/$GH_REPO/git/ref/tags/$tag" --jq '.object.sha' 2>/dev/null || true)
+          if [[ -z "$ref" ]]; then
+            gh api --method POST "repos/$GH_REPO/git/refs" -f ref="refs/tags/$tag" -f sha="$GITHUB_SHA"
+          fi
+          [[ "$(gh api "repos/$GH_REPO/git/ref/tags/$tag" --jq '.object.sha')" == "$GITHUB_SHA" ]]
+          gh release edit "$tag" --draft=false --prerelease
+          [[ "$(gh api "repos/$GH_REPO/git/ref/tags/$tag" --jq '.object.sha')" == "$GITHUB_SHA" ]]
+          gh release view "$tag" --json isDraft,isPrerelease,assets,url

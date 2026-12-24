@@ -1,0 +1,5 @@
+{
+  "version": "2.0.10",
+  "tag": "v2.0.10-preview.11",
+  "notes": "### Uwa 2.0.10 · Tauri Preview\n\n- 共享持久化 Service、Uwa CLI、Bot 身份、离线消息与自动任务委派。\n- 本机独立 Daemon，关闭桌面窗口后任务仍可继续，重新打开恢复同一任务与增量日志。\n- SSH Daemon 自动部署、主机密钥校验、版本检测、幂等远程任务与断线恢复。\n- 本地 A 自动委派远端 B：固定节点、远端 Git 工作区、基线与验证命令，隔离 clone，并回传实际 diff、SHA-256 和测试退出码。\n- 支持 macOS Apple Silicon、Windows x64、Linux x64 预览包；macOS 为临时签名，未经 Apple 公证。\n- 独立物理远端主机、两种真实模型协作及原生平台 UI 的完整验收仍待完成。"
+}
