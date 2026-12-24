@@ -25,8 +25,8 @@ jobs:
       - run: npm test
       - run: python3 checks/release-preview.test.py
       - run: python3 checks/publish-preview.test.py
-      - run: bash checks/remote-ssh-ci.sh
       - run: npm run build
+      - run: UWA_PINNED_GUI=1 bash checks/remote-ssh-ci.sh
       - run: xvfb-run -a node_modules/.bin/electron --no-sandbox checks/team.cjs
       - run: xvfb-run -a node checks/daemon-desktop.cjs
       - run: python3 checks/stage-tauri.py && node checks/sidecar-smoke.cjs src-tauri/sidecar

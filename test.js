@@ -312,3 +312,22 @@ test("desktop and browser CSP match the embedded runtime", () => {
     assert.ok(fs.readFileSync(file, "utf8").includes("'sha256-" + hash + "'"));
   }
 });
+
+
+test("Desktop project history keys are stable across SSH aliases and split across nodes", async () => {
+  const { workspaceKey, remoteLabel, revisionChanged } = await import("./workspace-identity.js");
+  const project = {target:"dev", port:"22", root:"/work/repo",
+    binding:{nodeId:"first-node",root:"/work/repo",repoRoot:"/work/repo",base:"old",branch:"main"}};
+  const alias = {...project, target:"alias", port:"2200"};
+  assert.equal(workspaceKey(project), workspaceKey(alias));
+  const other = {...project, binding:{...project.binding,nodeId:"second-node"}};
+  const legacy = {...project, binding:null};
+  assert.notEqual(workspaceKey(project), workspaceKey(other));
+  assert.notEqual(workspaceKey(project), workspaceKey(legacy));
+  assert.match(remoteLabel(project), /first-no/);
+  assert.match(remoteLabel(legacy), /未绑定/);
+  const next = {...project,binding:{...project.binding,base:"new"}};
+  assert.equal(workspaceKey(project), workspaceKey(next));
+  assert(revisionChanged(project.binding,next.binding));
+  assert(!revisionChanged(project.binding,alias.binding));
+});

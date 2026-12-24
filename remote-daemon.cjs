@@ -49,17 +49,8 @@ function exchange(target, port, payload) {
     "python3",
     "-c",
     script,
-  ]);
+  ], true);
   args[args.indexOf("-tt")] = "-T";
-  // Ignore configured forwarding and cached multiplexed connections; authenticate
-  // the host key each connection and don't open additional listeners.
-  args.splice(
-    0,
-    0,
-    "-oClearAllForwardings=yes",
-    "-oControlMaster=no",
-    "-oControlPath=none",
-  );
   return new Promise((resolve, reject) => {
     const child = execFile(
       bin,

@@ -6,7 +6,7 @@ const worker = readFileSync(
   "utf8",
 );
 const quote = (s) => "'" + s.replaceAll("'", "'\\''") + "'";
-function command({ target, root, port }, interactive = false, args = []) {
+function command({ target, root, port, binding }, interactive = false, args = [], administrative = false) {
   if (!root || typeof root !== "string") throw Error("请输入项目目录");
   if (!target) {
     if (!interactive) throw Error("缺少目标");
@@ -37,7 +37,9 @@ function command({ target, root, port }, interactive = false, args = []) {
     throw Error("SSH 地址应为别名或 user@host");
   if (port && (!/^[1-9]\d{0,4}$/.test(port) || port > 65535)) throw Error("端口无效");
   const run = interactive
-    ? "cd " + quote(root) + " && exec " + args.map(quote).join(" ")
+    ? administrative
+      ? "cd " + quote(root) + " && exec " + args.map(quote).join(" ")
+      : "python3 -c " + quote(worker) + " " + quote(JSON.stringify({ root, binding, argv: args }))
     : "python3 -c " + quote(worker);
   return [
     "ssh",
@@ -46,6 +48,9 @@ function command({ target, root, port }, interactive = false, args = []) {
         ? ["-F", process.env.UWA_SSH_CONFIG]
         : []),
       "-oBatchMode=yes",
+      "-oClearAllForwardings=yes",
+      "-oControlMaster=no",
+      "-oControlPath=none",
       "-oStrictHostKeyChecking=yes",
       "-oConnectTimeout=10",
       "-oServerAliveInterval=20",
@@ -112,7 +117,7 @@ function launch(q, output) {
   const args = q.agent
     ? [q.agent, ...(prompt ? [...(flags[q.agent] || []), prompt] : [])]
     : ["bash", "-l"];
-  const [bin, argv] = command(q, true, args);
+  const [bin, argv] = command(q, true, args, !!(q.verify || q.forward));
   if (q.verify && q.target) {
     argv[argv.indexOf("-oStrictHostKeyChecking=yes")] =
       "-oStrictHostKeyChecking=ask";
@@ -126,6 +131,7 @@ function launch(q, output) {
       ![local, remote].every((n) => /^[1-9]\d{0,4}$/.test(n) && +n <= 65535)
     )
       throw Error("端口无效");
+    argv.splice(argv.indexOf("-oClearAllForwardings=yes"), 1);
     argv.splice(
       argv.indexOf("-tt"),
       4,

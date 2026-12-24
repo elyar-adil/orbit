@@ -1,6 +1,6 @@
 {
   "productName": "Uwa",
-  "version": "2.0.11",
+  "version": "2.0.12",
   "identifier": "studio.orbit.desktop",
   "build": { "beforeBuildCommand": "npm run build", "frontendDist": "../dist" },
   "app": {

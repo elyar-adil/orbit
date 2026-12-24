@@ -7,6 +7,7 @@ cd "$(dirname "$0")/.."
 # on hosted Ubuntu. Keep fixture keys under the runner-owned temp directory.
 temp=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/uwa-ssh.XXXXXX")
 pid=
+pid2=
 task=
 local_task=
 local_state=
@@ -29,6 +30,7 @@ cleanup() {
     fi
     UWA_SSH_CONFIG="$temp/client" node cli.cjs service stop --ssh uwa-ci >/dev/null 2>&1 || true
   fi
+  if [[ -n "$pid2" ]]; then kill "$pid2" 2>/dev/null || true; wait "$pid2" 2>/dev/null || true; fi
   if [[ -n "$pid" ]]; then kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; fi
   rm -rf "$temp"
 }
@@ -214,6 +216,35 @@ printf 'original\n' > "$repo/README"
 git -C "$repo" add README
 git -C "$repo" -c user.name=Fixture -c user.email=fixture@example.invalid commit -qm initial
 base=$(git -C "$repo" rev-parse HEAD)
+# A second real SSH listener has a distinct host key and private service HOME.
+# Both can see the same fixture path; their node identities must remain separate.
+mkdir -m 700 "$temp/home2"
+ssh-keygen -q -t ed25519 -N '' -f "$temp/host-key2"
+cat > "$temp/force2" <<EOF
+#!/bin/sh
+export HOME='$temp/home2'
+exec sh -c "\$SSH_ORIGINAL_COMMAND"
+EOF
+chmod 700 "$temp/force2"
+port2=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')
+sed -e "s|Port $port|Port $port2|" -e 's|host-key$|host-key2|' -e 's|sshd.pid$|sshd2.pid|' -e 's|/force$|/force2|' "$temp/sshd_config" > "$temp/sshd_config2"
+/usr/sbin/sshd -D -e -f "$temp/sshd_config2" > "$temp/sshd2.log" 2>&1 &
+pid2=$!
+sleep 1
+if ! kill -0 "$pid2" 2>/dev/null; then cat "$temp/sshd2.log"; exit 1; fi
+printf '[127.0.0.1]:%s %s\n' "$port2" "$(cat "$temp/host-key2.pub")" >> "$temp/known_hosts"
+sed -e 's|Host uwa-ci$|Host uwa-ci-alias|' "$temp/client" > "$temp/alias"
+sed -e 's|Host uwa-ci$|Host uwa-ci-2|' -e "s|Port $port$|Port $port2|" "$temp/client" > "$temp/second-alias"
+cat "$temp/alias" "$temp/second-alias" >> "$temp/client"
+node checks/desktop-pinned.cjs "$temp" "$remote_node" || { cat "$temp/sshd.log" "$temp/sshd2.log"; exit 1; }
+if [[ "${UWA_PINNED_GUI:-0}" == 1 ]]; then
+  export UWA_DESKTOP_FIXTURE="$temp/desktop-pinned.json"
+  if [[ "${UWA_HEADLESS:-0}" == 1 ]]; then
+    node_modules/.bin/electron --no-sandbox --headless --ozone-platform=headless checks/workspace-desktop.cjs
+  else
+    xvfb-run -a node_modules/.bin/electron --no-sandbox checks/workspace-desktop.cjs
+  fi
+fi
 cat > "$temp/bin/opencode" <<'EOF'
 #!/usr/bin/env node
 const fs=require("node:fs");

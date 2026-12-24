@@ -13,6 +13,7 @@ import {
 import "./desktop-bridge.js";
 import { renderReply, richGuide } from "./rich.js";
 import { modelControl } from "./model-catalog.js";
+import { workspaceKey as key, remoteLabel, revisionChanged } from "./workspace-identity.js";
 import "./style.css";
 import "./art.js";
 import { createIcons, icons } from "lucide";
@@ -246,7 +247,7 @@ function welcome() {
     btn(
       list,
       p.target ? "monitor" : "folder",
-      (p.target || "本地") + " · " + p.root,
+      remoteLabel(p) + " · " + p.root,
       () => connect(p),
     );
   sidebar();
@@ -272,22 +273,31 @@ async function connect(config) {
     throw err;
   }
   if (seq !== connecting) return;
-  let p = projects.find(
-    (p) =>
-      p.target === config.target &&
-      p.port === config.port &&
-      p.root === info.root,
-  );
+  const observed = { ...config, ...info };
+  let p = projects.find((p) => key(p) === key(observed));
+  if (revisionChanged(p?.binding || config.binding, info.binding)) {
+    const before = p?.binding || config.binding;
+    if (!confirm(
+      "远程 Git 基线已变化。确认重新绑定项目？\n" +
+      (before.branch || "detached") + " · " + (before.base.slice(0, 12) || "无提交") +
+      " → " + (info.binding.branch || "detached") + " · " + (info.binding.base.slice(0, 12) || "无提交") +
+      ((before.repoRoot !== info.binding.repoRoot) ? "\nGit 工作树：" + (before.repoRoot || "无") + " → " + (info.binding.repoRoot || "无") : "") +
+      "\n已打开的编辑器和旧会话保留原基线，必要时请新开。"
+    )) return;
+  }
   if (!p) {
     p = { ...config };
     projects.unshift(p);
   }
-  Object.assign(p, info);
+  // An explicitly reopened alias may point to the same node and root; update
+  // its route without combining sessions from another node or legacy entry.
+  Object.assign(p, observed);
   if (config.defaultWorkspace) p.defaultWorkspace = true;
   projects = [p, ...projects.filter((x) => x !== p)];
   localStorage.projects = JSON.stringify(projects);
   show(p);
   panel();
+  return p;
 }
 function sidebar() {
   const list = $("#projects");
@@ -298,9 +308,9 @@ function sidebar() {
     let b = btn(list, p.target ? "monitor" : "folder", name(p), () =>
       connect(p),
     );
-    b.title = (p.target || "本地") + " · " + p.root;
+    b.title = remoteLabel(p) + " · " + p.root;
     const title = b.querySelector("u");
-    const subtitle = small(title, (p.target || "本地") + " · " + p.root);
+    const subtitle = small(title, remoteLabel(p) + " · " + p.root);
     subtitle.className = "directoryLabel";
     if (p === current) b.className = "selected";
     el("b", b);
@@ -355,16 +365,20 @@ function show(p, t) {
   else records(p);
   $("#projectName").textContent = name(p);
   $("#location").textContent = p.target
-    ? "SSH · " + p.target + " / " + name(p)
+    ? "SSH · " + remoteLabel(p) + " / " + name(p)
     : name(p);
   $("#location").title = $("#projectName").title =
-    (p.target || "本地") + " · " + p.root;
+    remoteLabel(p) + " · " + p.root;
   if (t) $("#title").textContent = t.label.slice(0, 25);
-  $("#connection").textContent = p.target ? "SSH · " + p.target : "本地工作区";
+  $("#connection").textContent = p.target ? "SSH · " + remoteLabel(p) : "本地工作区";
+  $("#connection").title = p.binding
+    ? "节点 " + p.binding.nodeId + " · " + p.binding.root
+    : p.target ? "历史 SSH 模式：仅校验 SSH 主机密钥，未固定 Uwa 节点或 Git 基线" : "";
+  $("#branch").title = p.binding ? "固定基线：" + (p.binding.base || "无提交") : "";
   $("#branch").replaceChildren(icon("git-branch"), p.branch || "无分支");
   $("#context").replaceChildren(
     icon(p.target ? "monitor" : "folder"),
-    p.target || name(p),
+    p.target ? remoteLabel(p) : name(p),
     ...(p.branch ? [" · ", icon("git-branch"), p.branch] : []),
   );
   sidebar();
@@ -517,6 +531,7 @@ async function launch(cli, prompt, forward, verify) {
     {
       ...t.p,
       ...verify,
+      ...(verify ? {binding: undefined} : {}),
       verify: !!verify,
       agent: cli,
       prompt,
@@ -614,7 +629,8 @@ async function openFile(path, line) {
   }
   let t = tasks.find((t) => t.p === p && t.path === path);
   if (!t) {
-    let file = await api(p, "read", { path });
+    const opened = { ...p };
+    let file = await api(opened, "read", { path });
     if (current !== p) return;
     t = task(path.split("/").pop(), "file-code");
     t.path = path;
@@ -655,7 +671,7 @@ async function openFile(path, line) {
       t.busy = true;
       try {
         let body = ed.getValue();
-        file.version = await api(p, "save", {
+        file.version = await api(opened, "save", {
           body,
           path,
           version: file.version,
@@ -733,6 +749,7 @@ async function panel(tab = view) {
           [["path", "相对于项目根目录的路径"]],
           async ({ path }) => {
             await api(p, "create", { path, folder });
+            if (current !== p) return;
             panel();
             if (!folder) await openFile(path);
           },
@@ -764,9 +781,14 @@ async function panel(tab = view) {
     });
     btn(tools, "check", "提交", () =>
       modal("提交已暂存的更改", [["message", "提交说明"]], async (q) => {
-        await api(p, "commit", q);
-        const info = await api(p, "info");
+        const committed = await api(p, "commit", q);
+        // Pinned commit returns the new revision from the same SSH operation,
+        // never silently advance it using a second connection.
+        const info = p.binding ? committed.info : await api(p, "info");
+        if (p.target && !p.binding && info.binding)
+          throw Error("提交后发现 Uwa 节点身份，请重新连接，勿重复提交");
         Object.assign(p, info);
+        localStorage.projects = JSON.stringify(projects);
         if (p === current) {
           if (!active && !selectedGroup) teamView(p);
           panel();
@@ -842,7 +864,7 @@ async function boot() {
     notice("Service API 暂不可用：" + error.message);
   }
   try {
-    if (projects.length) await connect(projects[0]);
+    if (projects.length) { if (!(await connect(projects[0]))) welcome(); }
     else if (profiles().length || savedRooms().length) await openWorkspace();
     else welcome();
   } catch (e) {
@@ -867,7 +889,6 @@ let db,
   roster = [],
   projectKey = "",
   isolated = false;
-const key = (p) => JSON.stringify([p.target, p.port, p.root]);
 const now = () => Date.now();
 const uid = () => crypto.randomUUID().replaceAll("-", "").slice(0, 12);
 const busy = (b) => runs.has(b.id);
@@ -2638,7 +2659,14 @@ function renderLog(b) {
   if (bottom) log.scrollTop = log.scrollHeight;
 }
 async function review(g, b) {
-  const diff = await api({ ...g.p, ...b.work }, b.work ? "review" : "status", {
+  let reviewed = { ...g.p, ...b.work };
+  // A Bot may have committed in its isolated tree. Explicit review observes
+  // that exact pinned tree's new revision; integration must check it again.
+  if (b.work?.binding) {
+    const info = await api(reviewed, "info");
+    reviewed = { ...reviewed, ...info };
+  }
+  const diff = await api(reviewed, b.work ? "review" : "status", {
     base: b.work?.base,
   });
   const d = el("dialog", document.body);
@@ -2651,7 +2679,7 @@ async function review(g, b) {
   if (b.work && !busy(b)) {
     btn(title, "git-pull-request", "带回原项目", async () => {
       try {
-        const params = { id: b.id, base: b.work.base };
+        const params = { id: b.id, base: b.work.base, sourceBinding: reviewed.binding };
         const preview = await api(g.p, "integrate", params);
         const check = el("dialog", document.body);
         check.className = "patch";
@@ -3085,7 +3113,7 @@ $("#inbox").onclick = () => {
     const buckets = { 需要处理: [], 运行中: [], 待验收: [], 已完成: [] };
     for (const g of groups) {
       if (
-        ![g.p.root, g.p.target, g.title, ...g.bots.map((b) => b.name)]
+        ![g.p.root, g.p.target, g.p.binding?.nodeId, g.title, ...g.bots.map((b) => b.name)]
           .join(" ")
           .toLowerCase()
           .includes(search.value.toLowerCase())
@@ -3108,17 +3136,18 @@ $("#inbox").onclick = () => {
         const button = btn(box, "messages-square", g.title, async () => {
           d.close();
           try {
-            await connect(g.p);
+            const connected = await connect(g.p);
+            if (!connected || key(connected) !== key(g.p))
+              return notice("旧会话保留在原工作区，未自动迁移");
+            openChat(connected, g, g.bots[0]);
           } catch (err) {
             notice(err);
-            show(g.p);
           }
-          openChat(current, g, g.bots[0]);
         });
         el("b", button);
         small(
           button,
-          (g.p.target || "本地") +
+          remoteLabel(g.p) +
             " / " +
             name(g.p) +
             " · " +

@@ -26,7 +26,7 @@ Electron 43 独立桌面应用。窗口加载本地资源，通过受限的预�
 1. 安装系统 OpenSSH 客户端。点击「SSH 远程连接」，每次打开会读取当前用户的 ~/.ssh/config。Windows 对应 %USERPROFILE%\.ssh\config。列表包含直接定义以及普通 Include 文件中的具体别名，忽略通配符和否定模式。复杂条件最终由 OpenSSH 解析。可用 UWA_SSH_CONFIG 指定其他配置路径。
 2. 直接选择已有别名，或点击「添加主机」。输入别名、域名或 IP，可选用户名、端口和私钥文件。保存会在原配置首个 Host 或 Match 段之前插入独立 Host 段，保留原有内容，拒绝重复别名。新增操作只写入配置和密钥路径，不复制密钥。符号链接配置需手动编辑原文件。
 3. 选择「首次连接」后，在内置终端与可信来源核对主机指纹，确认后等待 SSH OK。回到连接窗口选中主机，输入远端项目目录并连接。日常连接使用严格指纹校验和非交互认证，需配置密钥或 ssh-agent。只使用密码的登录不支持后台文件操作。
-4. 远端需 Linux、Python 3.9+、Bash、Git 和允许 PTY 的 SSH 服务。应用通过 SSH 执行远程文件和 Git 操作，不安装常驻代理。右上角网络图标可将远端服务转发到本机回环端口，需服务端允许 TCP 转发。
+4. 远端需 Linux、Python 3.9+、Bash、Git 和允许 PTY 的 SSH 服务。应用通过 SSH 执行远程文件和 Git 操作，不会在连接项目时自动安装常驻代理。如果已通过 Uwa CLI 初始化远端 Service 节点身份，项目连接固定节点、规范路径及 Git 基线；同节点别名共享项目历史，不同节点相同路径独立。未初始化身份的旧连接标记为「未绑定节点」，不声称固定身份或基线。右上角网络图标可将远端服务转发到本机回环端口，需服务端允许 TCP 转发。
 5. SSH 配置可能包含 ProxyCommand 和 Match exec，只使用可信配置。应用与终端具有当前系统用户权限，仅打开可信项目。
 
 ## AI 工具
@@ -287,8 +287,29 @@ Read-only workspace inspection returns a canonical Git root, actual HEAD,
 node-scoped workspace key and revision key. Remote reads and status require
 both a pinned node ID and exact base; wrong node, stale base and out-of-root
 symlinks are rejected. The same canonical path on different nodes yields
-different workspace keys. Existing direct desktop PTY, file-write and Git
-mutation paths are not yet migrated to these node-scoped guards.
+different workspace keys.
+
+The direct desktop SSH backend also pins the initialized owner-service node
+identity, canonical workspace and Git worktree roots, branch and HEAD. It
+checks them on the very SSH connection that reads/writes files, creates or
+integrates worktrees, stages/commits Git changes, or launches a terminal or
+provider. Git mutation requires opening the full worktree root; the usual
+file-content checksum and patch-hash checks remain. If a project is reopened
+after an external revision change, the GUI asks before adopting the new
+revision; old editors and Bot sessions retain their original binding.
+Aliases of the same node/root share project history, while identically named
+paths on different nodes are independent. A legacy SSH project without an
+initialized Uwa node identity remains visibly unbound and uses strict SSH
+host-key checking; when an identity appears, old requests must reconnect
+rather than silently migrate history. Initialize the remote owner node, if
+needed, via `uwa bot whoami --ssh my-linux-host` after the SSH daemon setup.
+
+The guard is workspace admission, not OS sandboxing: a running terminal or
+agent retains the SSH user's access. Closing/reopening a project is required
+to confirm a new external Git baseline. Host-key verification and explicit
+port forwarding are SSH administration, not pinned workspace operations.
+See [ORB-088 acceptance](checks/ORB-088.md) for the actual test environment
+and the remaining remote PTY/native-platform acceptance.
 
 If all platform build/verification jobs succeed but publication fails, the
 `Recover verified desktop preview` workflow can reuse the three immutable

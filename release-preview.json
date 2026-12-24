@@ -1,6 +1,6 @@
 {
-  "version": "2.0.11",
-  "tag": "v2.0.11-preview.12",
+  "version": "2.0.12",
+  "tag": "v2.0.12-preview.13",
   "publish_mode": "manual",
-  "notes": "### Uwa 2.0.11 · Tauri Preview\n\n- 节点资源查询 CLI：已绑定 SSH 节点的可达性、CPU、内存和 GPU 已知/未知状态。\n- 节点与工作区独立标识：本地和远程同名路径不混淆，Git 基线与工作区分别标识。\n- 固定远端节点、工作区与 Git 基线的只读文件和 Git 状态查询；拒绝过期基线、错误节点和越界符号链接。\n- 2.0.10 的 SSH Daemon、自动跨节点委派及持久任务能力继续保留。\n- 支持 macOS Apple Silicon、Windows x64、Linux x64 预览包；macOS 临时签名，未经 Apple 公证。\n- 桌面 PTY、文件写入与 Git 修改路径迁移、独立物理主机与真实双模型验收仍待完成。"
+  "notes": "### Uwa 2.0.12 · Tauri Preview\n\n- 桌面 SSH 项目接入固定 Uwa 节点身份、规范工作区和 Git 工作树路径、分支及 HEAD；在文件/Git 操作与 PTY/Provider 启动的同一 SSH 连接验证，拒绝错误节点与过期基线。\n- 同节点的 SSH 别名共享项目历史，不同节点的同名路径独立。外部 Git 基线变更需明确确认；旧编辑器和 Bot 会话不自动迁移。\n- 未初始化 Uwa 节点的历史 SSH 连接仍可使用，并清晰标注未绑定；身份出现后需重新连接。\n- 两个独立 OpenSSH 监听器的真实 SSH 文件/Git、启动守卫，以及 Linux Electron GUI 通过测试。远端实际 PTY 分配、独立物理节点和真实双模型仍待验收。\n- 支持 macOS Apple Silicon、Windows x64、Linux x64 预览包；macOS 临时签名，未经 Apple 公证。"
 }
