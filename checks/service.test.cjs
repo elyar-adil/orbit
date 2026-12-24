@@ -141,3 +141,65 @@ process.stdin.on("end",()=>{
   assert.equal(JSON.parse(result.reply).botId,a.id);
   assert.equal(JSON.parse(result.reply).taskId,result.id);
 });
+
+test("messages persist for offline Bots, deduplicate and enforce recipient receipts", {timeout: 10000}, async t => {
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(),"uwa-messages-"));
+  const prior = process.env.UWA_STATE_DIR;
+  process.env.UWA_STATE_DIR = path.join(temp,"state");
+  t.after(()=>{
+    if(prior===undefined) delete process.env.UWA_STATE_DIR; else process.env.UWA_STATE_DIR=prior;
+    fs.rmSync(temp,{recursive:true,force:true});
+  });
+  const {trackedRun}=require("../service.cjs");
+  const a=service("bot.create",{name:"Alice",agent:"codex"});
+  const b=service("bot.create",{name:"Bob",agent:"opencode"});
+  const c=service("bot.create",{name:"Charlie",agent:"gemini"});
+  const start = bot => {
+    let credential, finish;
+    const run=trackedRun({botId:bot.id,agent:bot.agent,root:temp,origin:"cli"},()=>{},(q,emit)=>{
+      credential=q.serviceCredential;finish=emit;return {kill(){}};
+    });
+    t.after(()=>finish({done:true,exitCode:0}));
+    return {credential,finish,run,request:(method,data={})=>service(method,data,{credential})};
+  };
+  const sender=start(a);
+  const cliCall=(actor,args,status=0)=>{
+    const r=spawnSync(process.execPath,[cli,...args],{env:{...process.env,UWA_BOT_TOKEN:actor.credential},encoding:"utf8"});
+    assert.equal(r.status,status,r.stdout+r.stderr);
+    return JSON.parse(r.stdout);
+  };
+  const command=["message","send",b.id,"--body","Please run tests","--key","run-tests-1"];
+  const sent=cliCall(sender,command);
+  assert.equal(sent.senderId,a.id);
+  assert.equal(sent.state,"pending");
+  assert.equal(cliCall(sender,command).id,sent.id);
+  assert.match(cliCall(sender,[...command.slice(0,-4),"--body","Changed","--key","run-tests-1"],1).error,/different message/);
+  assert.throws(()=>sender.request("message.send",{recipientId:b.id,body:"bad",key:"x",senderId:c.id}),/Sender identity mismatch/);
+  assert.throws(()=>sender.request("message.ack",{id:sent.id}),/recipient/);
+  const second=sender.request("message.send",{recipientId:b.id,body:"second",key:"second"});
+  sender.finish({done:true,exitCode:0});
+  // Bob has not run yet, but the owner can verify both persisted messages.
+  assert.equal(service("message.list").length,2);
+  const stranger=start(c);
+  assert.throws(()=>stranger.request("message.get",{id:sent.id}),/access denied/);
+  assert.deepEqual(stranger.request("message.inbox"),[]);
+  stranger.finish({done:true,exitCode:0});
+  const receiver=start(b);
+  const inbox=cliCall(receiver,["message","inbox"]);
+  assert.deepEqual(new Set(inbox.map(m=>m.id)),new Set([sent.id,second.id]));
+  assert.equal(cliCall(receiver,["message","ack",sent.id]).state,"received");
+  assert.equal(cliCall(receiver,["message","ack",sent.id]).state,"received");
+  assert.equal(cliCall(receiver,["message","fail",second.id,"--reason","Not deliverable"]).state,"failed");
+  assert.deepEqual(cliCall(receiver,["message","inbox"]),[]);
+  receiver.finish({done:true,exitCode:0});
+  const restarted=start(b);
+  assert.deepEqual(cliCall(restarted,["message","inbox"]),[]);
+  const receipts=cliCall(restarted,["message","list"]);
+  assert.equal(receipts.find(m=>m.id===sent.id).state,"received");
+  assert.equal(receipts.find(m=>m.id===second.id).error,"Not deliverable");
+  restarted.finish({done:true,exitCode:0});
+  const resumedSender=start(a);
+  assert.equal(cliCall(resumedSender,command).id,sent.id);
+  assert.equal(cliCall(resumedSender,["message","get",sent.id]).state,"received");
+  resumedSender.finish({done:true,exitCode:0});
+});

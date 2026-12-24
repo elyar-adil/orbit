@@ -37,7 +37,14 @@ function database() {
       root TEXT NOT NULL, target TEXT, sessionId TEXT, providerSession TEXT,
       state TEXT NOT NULL, started INTEGER NOT NULL, updated INTEGER NOT NULL,
       exitCode INTEGER, error TEXT
-    );`);
+    );
+    CREATE TABLE IF NOT EXISTS messages (
+      id TEXT PRIMARY KEY, senderId TEXT NOT NULL, recipientId TEXT NOT NULL,
+      requestKey TEXT NOT NULL, body TEXT NOT NULL, state TEXT NOT NULL,
+      created INTEGER NOT NULL, updated INTEGER NOT NULL, error TEXT,
+      UNIQUE(senderId, requestKey)
+    );
+    CREATE INDEX IF NOT EXISTS message_inbox ON messages(recipientId,state,created);`);
   return db;
 }
 function withDb(fn) {
@@ -102,14 +109,65 @@ function discovery(db) {
       nodeId:node,status,targets:[...new Set(running.map(t=>t.target || "local"))]};
   });
 }
+function message(db,id) {
+  const row = db.prepare("SELECT * FROM messages WHERE id=?").get(id);
+  if (!row) throw Error("Message not found");
+  return row;
+}
+function messageService(db, method, data, actor) {
+  if (method === "message.send") {
+    if (!actor) throw Error("A Bot credential is required to send a Bot message");
+    if (typeof data.key !== "string" || !/^[\w.-]{1,160}$/.test(data.key)) throw Error("A valid idempotency key is required");
+    if (typeof data.body !== "string" || !data.body.trim() || Buffer.byteLength(data.body)>65536) throw Error("Message body must be 1–65536 bytes");
+    if (data.recipientId === actor.botId) throw Error("Cannot send a message to self");
+    const existing = db.prepare("SELECT * FROM messages WHERE senderId=? AND requestKey=?").get(actor.botId,data.key);
+    if (existing) {
+      if (existing.recipientId !== data.recipientId || existing.body !== data.body) throw Error("Idempotency key reused with different message");
+      return existing;
+    }
+    getProfile(db,data.recipientId);
+    const id=randomUUID(), now=Date.now();
+    db.prepare("INSERT INTO messages VALUES (?,?,?,?,?,?,?,?,?)").run(id,actor.botId,data.recipientId,data.key,data.body,"pending",now,now,null);
+    return message(db,id);
+  }
+  if (method === "message.list") {
+    return actor ? db.prepare("SELECT * FROM messages WHERE senderId=? OR recipientId=? ORDER BY created,id").all(actor.botId,actor.botId)
+      : db.prepare("SELECT * FROM messages ORDER BY created,id").all();
+  }
+  if (method === "message.inbox") {
+    if (!actor) throw Error("A Bot credential is required to read its inbox");
+    return db.prepare("SELECT * FROM messages WHERE recipientId=? AND state='pending' ORDER BY created,id").all(actor.botId);
+  }
+  if (method === "message.get") {
+    const row=message(db,data.id);
+    if (actor && actor.botId!==row.senderId && actor.botId!==row.recipientId) throw Error("Message access denied");
+    return row;
+  }
+  if (method === "message.ack" || method === "message.fail") {
+    const row=message(db,data.id);
+    if (!actor || row.recipientId!==actor.botId) throw Error("Only the recipient can acknowledge delivery");
+    const state=method==="message.ack" ? "received" : "failed";
+    const error=state==="failed" ? String(data.reason || "").trim().slice(0,1000) : null;
+    if (state==="failed" && !error) throw Error("Failure reason is required");
+    if (row.state===state) {
+      if (row.error!==error) throw Error("Receipt already recorded with a different reason");
+      return row;
+    }
+    if (row.state!=="pending") throw Error("Delivery already finalized");
+    db.prepare("UPDATE messages SET state=?,updated=?,error=? WHERE id=?").run(state,Date.now(),error,row.id);
+    return message(db,row.id);
+  }
+  throw Error("Unknown message method");
+}
 function service(method, data = {}, context = {}) {
   return withDb(db => {
     expire(db);
     // The owner transport is local OS-user access. Bot requests are scoped to
     // the run credential, never an ID supplied in the command.
     const actor = Object.hasOwn(context,"credential") ? identity(db,context.credential) : null;
+    if (data.senderId !== undefined && (!actor || data.senderId !== actor.botId)) throw Error("Sender identity mismatch");
+    if (method.startsWith("message.")) return messageService(db,method,data,actor);
     if (actor) {
-      if (data.senderId !== undefined && data.senderId !== actor.botId) throw Error("Sender identity mismatch");
       if (method === "bot.whoami") return actor;
       if (method === "bot.discover") return discovery(db);
       if (method === "task.list") return db.prepare("SELECT * FROM tasks WHERE botId=? ORDER BY started DESC,id DESC").all(actor.botId);
@@ -157,6 +215,7 @@ function service(method, data = {}, context = {}) {
         if (db.prepare("SELECT id FROM tasks WHERE botId=? AND state IN ('running','cancelling','unknown')").get(data.id))
           throw Error("Bot has an active or unconfirmed task");
         db.prepare("DELETE FROM profiles WHERE id=?").run(data.id);
+        db.prepare("UPDATE messages SET state='failed',updated=?,error='Recipient deleted' WHERE recipientId=? AND state='pending'").run(Date.now(),data.id);
         db.prepare("INSERT INTO deleted_profiles VALUES (?)").run(data.id);
         return true;
       }

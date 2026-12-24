@@ -124,3 +124,16 @@ GUI 的 Bot 列表和任务收件箱与 CLI 共用服务。首次启动将旧 Bo
 本地命名 Bot 运行时可通过 `uwa bot whoami` 查询执行者的稳定身份、运行 ID 和节点，通过 `uwa bot discover` 发现其他 Bot 的名称、角色、引擎能力及状态。Bot 进程拿到的是单次任务凭据，不支持创建、启动或修改其他 Bot、读取其他 Bot 的私有偏好或任务；任务结束后凭据撤销。普通用户终端不带 Bot 凭据时，以当前 OS 用户身份操作。
 
 **权限边界**：这是受限 API 的凭据校验，并非 OS 级恶意代码隔离。与用户同账户、可任意执行代码或读取服务库的 Agent 可以绕过 CLI 环境变量。不能在这种配置下声称不同 Bot 之间有真正安全隔离；后续独立 Server/执行沙箱需让 Agent 无法直接访问 owner 接口和数据库。未给 SSH 远程运行发放本地凭据。
+
+命名 Bot 的本地 CLI 也支持持久消息路由：
+
+```sh
+uwa message send <RECIPIENT_BOT_ID> --body "Please review the change" --key review-42
+uwa message inbox
+uwa message ack <MESSAGE_ID>
+uwa message fail <MESSAGE_ID> --reason "Cannot receive"
+uwa message list
+uwa message get <MESSAGE_ID>
+```
+
+同一发送者的同一 key 重试返回原消息，key 冲突（目标或正文不同）明确报错。离线 Bot 的消息保留，只有接收者能确认送达或失败；发送者可查看回执。消息送达不表示任务已启动或验证完成。当前尚未自动从消息拉起执行（ORB-081/082），不要把 inbox 或 ack 当作任务结果。
