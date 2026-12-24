@@ -49,6 +49,18 @@ func axButton(_ app: AXUIElement, _ point: CGPoint, _ expected: String) -> AXUIE
     return nil
 }
 let args = CommandLine.arguments
+// LaunchServices starts the app independently of /usr/bin/open. Find only
+// the newly extracted bundle by its exact canonical bundle URL, not its name.
+if args.count == 3 && args[1] == "find" {
+    let expected = URL(fileURLWithPath: args[2]).resolvingSymlinksInPath().standardizedFileURL.path
+    let matches = NSRunningApplication.runningApplications(withBundleIdentifier: "studio.orbit.desktop").filter {
+        $0.bundleURL?.resolvingSymlinksInPath().standardizedFileURL.path == expected && !$0.isTerminated
+    }
+    if matches.count == 1 {
+        emit(["status": "available", "pid": matches[0].processIdentifier])
+    }
+    emit(["status": "unavailable", "reason": "exact extracted bundle not registered"])
+}
 guard args.count >= 3, let pid = Int32(args[2]), pid > 1,
       let app = NSRunningApplication(processIdentifier: pid), app.bundleIdentifier == "studio.orbit.desktop" else {
     emit(["status": "unavailable", "reason": "isolated Uwa process not registered with AppKit"])

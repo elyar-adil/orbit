@@ -26,8 +26,9 @@ source string alone is **not** cryptographic provenance.
 
 - The previously signed ZIP is extracted with `ditto`, and the actual app bundle
   and nested signature are verified by `codesign --verify --deep --strict`.
-- The native executable starts with a fresh temporary state, home and work
-  directory, no inherited credential environment, on a fresh CI VM; no real
+- The native bundle launches through normal LaunchServices from a canonical
+  symlink-free runner directory, using the fresh CI account’s native home and
+  separate temporary Uwa state, with no inherited credential environment; no real
   Uwa user profile or authenticated model is used. The system WebKit data path
   is controlled by macOS, therefore this test refuses to run on local Macs or
   self-hosted runners.
@@ -69,3 +70,29 @@ Linux Electron Mac-platform-class screenshots were used to calibrate only the
 renderer glyph regions. Neither preflight proves Apple native visual behavior.
 The Swift helper requires the actual macOS SDK and is intentionally not a
 mandatory release gate before first native execution.
+
+## Preview 17 retry (2.0.16; no rebuild)
+
+The initial native probe's `app.log` showed Tauri setup hook `unknown path`
+and SIGABRT before the WindowServer check. The archive itself contained a
+valid signed app resource layout. The first probe used the macOS temporary
+path `/var/folders/…`; `/var` is a system symlink. Tauri Utils
+[StartingBinary](https://github.com/tauri-apps/tauri/blob/tauri-v2.13.1/crates/tauri-utils/src/platform/starting_binary.rs)
+intentionally rejects symlink ancestors on macOS and
+[resource_dir](https://github.com/tauri-apps/tauri/blob/tauri-v2.13.1/crates/tauri/src/path/desktop.rs)
+maps its errors to `UnknownPath`. This is the leading explanation, not proof
+that the application itself crashes at a canonical normal installation path.
+
+The retry uses a normal LaunchServices `open -W -n -a` on the unchanged signed
+2.0.16 bundle from the exact original Actions artifact, extracted under the
+canonical hosted runner temp directory. It records both actual bundle paths
+and the runner's /Applications path, requires the exact app PID and its
+bundled Node child to remain live for 5 seconds before claiming native launch,
+captures the app's stdout and stderr with Rust backtraces, and records only
+matching process crash reports when startup fails. Tauri's symlink security
+is left intact. The manual-only `native-titlebar-preview17-retry.yml` accepts
+no alternate source/archive inputs and verifies both outer and inner SHA256.
+No release action or recompilation is performed.
+
+A successful `native_launch` is a separate recorded result from actual
+alignment/interaction, and screen/AX unavailability never claims geometry.

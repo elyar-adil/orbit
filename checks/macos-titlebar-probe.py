@@ -12,6 +12,7 @@ import os
 from pathlib import Path
 import plistlib
 import re
+import signal
 import struct
 import subprocess
 import sys
@@ -189,6 +190,147 @@ def run(*args, timeout=20, **kwargs):
     return subprocess.run(list(map(str, args)), check=True, timeout=timeout, **kwargs)
 
 
+def require_canonical(path):
+    """Do not disable Tauri's native current_exe symlink security policy."""
+    path = Path(path)
+    require(path.is_absolute() and path.exists() and path.resolve() == path,
+            f"noncanonical fixture path: {path}")
+    require(not any(p.is_symlink() for p in (path, *path.parents)),
+            f"symlink ancestor in executable/resource path: {path}")
+    return path
+
+
+def focused_crash_reports(runner_home, executable, started, pid, output, report):
+    # This is a disposable account, but still retain only reports generated
+    # by this exact app launch. Never collect generic machine diagnostics.
+    candidates = []
+    path = runner_home / "Library/Logs/DiagnosticReports"
+    if path.is_dir():
+        for entry in path.iterdir():
+            if entry.suffix not in {".ips", ".crash"} or not entry.name.lower().startswith("uwa"):
+                continue
+            try:
+                if entry.stat().st_mtime < started - 2 or entry.stat().st_size > 2_000_000:
+                    continue
+                content = entry.read_text(errors="replace")
+                if str(executable) not in content:
+                    continue
+                candidates.append((entry.name, content))
+            except OSError:
+                continue
+    for name, content in candidates[:3]:
+        (output / name).write_text(content)
+    report["focused_crash_reports"] = [name for name, _ in candidates[:3]]
+    if pid:
+        try:
+            log = run("/usr/bin/log", "show", "--last", "2m", "--style", "compact",
+                      "--predicate", f'processIdentifier == {int(pid)} AND process == "uwa"',
+                      capture_output=True, text=True, timeout=12)
+            (output / "focused-unified.log").write_text(log.stdout[-16000:])
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError) as err:
+            report["focused_unified_log"] = str(err)
+
+
+class LaunchServicesSession:
+    """Launch the identical signed bundle through macOS's regular app path."""
+    def __init__(self, app, executable, helper, env, state, output, report):
+        self.app, self.helper, self.env = app, helper, env
+        self.executable = executable
+        self.pid = None
+        stdout, stderr = output / "app.stdout.log", output / "app.stderr.log"
+        stdout.touch()
+        stderr.touch()
+        report["launch_method"] = "LaunchServices /usr/bin/open -W -n -a"
+        # --stdout/--stderr and --env are documented by the native open(1)
+        # utility shipped with macOS 26; no private shell or injected code.
+        with (output / "open.log").open("wb") as log:
+            self.launcher = subprocess.Popen(
+                ["/usr/bin/open", "-W", "-n", "-a", str(app),
+                 "--stdout", str(stdout), "--stderr", str(stderr),
+                 "--env", f"UWA_STATE_DIR={state}", "--env", "RUST_BACKTRACE=1"],
+                cwd=app.parent, env=env, stdout=log, stderr=log)
+        deadline = time.monotonic() + 20
+        try:
+            while time.monotonic() < deadline:
+                if self.launcher.poll() is not None:
+                    raise ProbeFailure(f"normal LaunchServices launch exited before live app registration: {self.launcher.returncode}")
+                result = self.find()
+                if result.get("status") == "available":
+                    self.pid = int(result["pid"])
+                    report["launched_pid"] = self.pid
+                    return
+                time.sleep(0.35)
+            raise ProbeFailure("normal LaunchServices launch did not register exact extracted bundle")
+        except Exception:
+            # No persistent helper process if registration timed out. A
+            # late-registered app must match our exact extracted bundle URL.
+            try:
+                result = self.find()
+                if result.get("status") == "available":
+                    self.pid = int(result["pid"])
+                    report["launched_pid"] = self.pid
+            except Exception:
+                pass
+            self.close()
+            raise
+
+    def find(self):
+        result = run(self.helper, "find", self.app, capture_output=True, text=True, timeout=8)
+        return json.loads(result.stdout)
+
+    def poll(self):
+        status = self.launcher.poll()
+        if status is not None:
+            return status
+        if self.pid is None:
+            return 1
+        try:
+            os.kill(self.pid, 0)
+        except ProcessLookupError:
+            return 1
+        return None
+
+    @property
+    def returncode(self):
+        return self.poll()
+
+    def verify_sidecar(self):
+        # The Rust setup hook resolves the signed resource directory and
+        # spawns this exact Node child. Native app + child liveness proves the
+        # resource lookup completed; a successful open command alone does not.
+        deadline = time.monotonic() + 15
+        node = str(self.app / "Contents/Resources/sidecar/node")
+        sidecar = str(self.app / "Contents/Resources/sidecar/sidecar.cjs")
+        while time.monotonic() < deadline:
+            require(self.poll() is None, f"normal extracted app exited: {self.returncode}")
+            processes = run("/bin/ps", "-axww", "-o", "ppid=,pid=,command=", capture_output=True, text=True).stdout
+            for line in processes.splitlines():
+                fields = line.strip().split(None, 2)
+                if len(fields) == 3 and fields[0] == str(self.pid) and node in fields[2] and sidecar in fields[2]:
+                    return {"app_pid": self.pid, "bundled_node_pid": int(fields[1]), "resource_path": str(Path(node).parent)}
+            time.sleep(0.4)
+        raise ProbeFailure("normal extracted app did not retain its exact bundled sidecar child")
+
+    def close(self):
+        # Re-identify the app by canonical bundle URL before signalling. Never
+        # signal another process merely because a PID has been reused.
+        try:
+            match = self.find()
+            if match.get("status") == "available" and int(match["pid"]) == self.pid:
+                os.kill(self.pid, signal.SIGTERM)
+        except (ProcessLookupError, subprocess.SubprocessError, OSError):
+            pass
+        try:
+            self.launcher.wait(timeout=7)
+        except subprocess.TimeoutExpired:
+            self.launcher.terminate()
+            try:
+                self.launcher.wait(timeout=4)
+            except subprocess.TimeoutExpired:
+                self.launcher.kill()
+                self.launcher.wait(timeout=4)
+
+
 def native_probe(archive, source, output, report):
     # CI-only fixture. Never launch this against a real user's existing
     # Uwa profile: Tauri/WebKit's app data location is OS controlled.
@@ -198,14 +340,29 @@ def native_probe(archive, source, output, report):
     report["source_sha"] = source
     report["archive_sha256"] = sha256(archive)
     report["host_macos"] = run("sw_vers", "-productVersion", capture_output=True, text=True).stdout.strip()
-    with tempfile.TemporaryDirectory(prefix="uwa-native-titlebar-") as temp:
-        work = Path(temp)
+    # The first native attempt used /var/folders/..., whose /var ancestor
+    # is a symlink. Tauri Utils StartingBinary rejects any macOS symlink
+    # ancestor before main(), mapping failure to UnknownPath. Normal Finder/
+    # LaunchServices app launch must use the real canonical bundle location.
+    runner_home = require_canonical(Path(os.environ["HOME"]).resolve())
+    runner_temp = require_canonical(Path(os.environ["RUNNER_TEMP"]).resolve())
+    applications = Path("/Applications")
+    report["canonical_runner_temp"] = str(runner_temp)
+    report["applications_directory"] = {"path": str(applications), "resolved": str(applications.resolve()), "symlink": applications.is_symlink()}
+    with tempfile.TemporaryDirectory(prefix="uwa-native-titlebar-", dir=runner_temp) as temp:
+        work = require_canonical(Path(temp).resolve())
         run("ditto", "-x", "-k", archive, work, timeout=30)
         app = work / "Uwa.app"
         info = plistlib.loads((app / "Contents/Info.plist").read_bytes())
         require(info["CFBundleIdentifier"] == "studio.orbit.desktop", "unexpected app bundle")
         report["bundle_version"] = info["CFBundleShortVersionString"]
-        executable = app / "Contents/MacOS" / info["CFBundleExecutable"]
+        executable = require_canonical(app / "Contents/MacOS" / info["CFBundleExecutable"])
+        resources = require_canonical(executable.parent.parent / "Resources")
+        require(all((resources / name).is_file() for name in ("sidecar/node", "sidecar/sidecar.cjs", "sidecar/cli.cjs",
+            "sidecar/node_modules/node-pty/prebuilds/darwin-arm64/pty.node",
+            "sidecar/node_modules/node-pty/prebuilds/darwin-arm64/spawn-helper")), "signed bundle is missing sidecar resources")
+        report["canonical_executable"] = str(executable)
+        report["verified_resource_directory"] = str(resources)
         run("codesign", "--verify", "--deep", "--strict", app, timeout=30, capture_output=True)
         report["signature_verified"] = True
         helper = work / "window-probe"
@@ -217,106 +374,108 @@ def native_probe(archive, source, output, report):
             if isinstance(detail, bytes):
                 detail = detail.decode(errors="replace")
             raise ProbeUnavailable(f"native SDK helper unavailable: {err}; {detail[-3000:]}") from err
-        # Only a fresh empty fixture. The GitHub-hosted runner is ephemeral,
-        # including WebKit's system-selected storage; no real models/keys.
-        home, state, tmp = work / "home", work / "state", work / "tmp"
-        for path in (home, state, tmp):
-            path.mkdir()
-        # Do not pass GitHub or provider credentials to the launched fixture.
-        env = {k: os.environ[k] for k in ("PATH", "LANG", "LC_ALL", "USER", "LOGNAME") if k in os.environ}
-        env.update(HOME=str(home), UWA_STATE_DIR=str(state), TMPDIR=str(tmp),
-                   XDG_CONFIG_HOME=str(home / "config"), XDG_DATA_HOME=str(home / "data"),
-                   XDG_CACHE_HOME=str(home / "cache"), SHELL="/bin/zsh")
-        log = output / "app.log"
-        with log.open("wb") as stream:
-            child = subprocess.Popen([str(executable)], env=env, cwd=work, stdout=stream, stderr=stream)
-            try:
-                def helper_call(*args):
-                    require(child.poll() is None, f"extracted Uwa exited: {child.returncode}")
-                    result = run(helper, *args, capture_output=True, text=True, timeout=15)
-                    return json.loads(result.stdout)
-                def inspect():
-                    return helper_call("inspect", child.pid)
-                def get_window():
-                    deadline = time.monotonic() + 18
-                    latest = {}
-                    while time.monotonic() < deadline:
-                        latest = inspect()
-                        if latest.get("status") == "available":
-                            return latest
-                        if "Screen Recording permission" in latest.get("reason", ""):
-                            break
-                        time.sleep(0.6)
-                    raise ProbeUnavailable(latest.get("reason", "no visible fixture window"))
-                discovery = get_window()
-                window = discovery["window"]
-                report["window_server"] = discovery
-                window_id = window["id"]
-                def screenshot(label, expected_sidebar):
-                    path = output / (label + ".png")
-                    deadline = time.monotonic() + 15
-                    latest = None
-                    last_error = None
-                    got_capture = False
-                    while time.monotonic() < deadline:
-                        require(child.poll() is None, "extracted Uwa exited while capturing")
-                        path.unlink(missing_ok=True)
-                        try:
-                            run("screencapture", "-x", "-o", "-l", window_id, "-t", "png", path,
-                                timeout=10, capture_output=True)
-                        except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as e:
-                            last_error = str(e)
-                            time.sleep(0.6)
-                            continue
-                        if path.is_file():
-                            got_capture = True
-                            try:
-                                latest = measure(path, window)
-                                report.setdefault("measurements", {})[label] = latest
-                                ink = latest["sidebar_heading_ink"]
-                                if (expected_sidebar and ink >= 18) or (not expected_sidebar and ink <= 6):
-                                    report.setdefault("screenshots", {})[label] = {
-                                        "file": path.name, "sha256": sha256(path)}
-                                    return latest
-                                last_error = f"unexpected sidebar heading ink {ink}"
-                            except ProbeFailure as e:
-                                last_error = str(e)
-                        time.sleep(0.6)
-                    if not got_capture:
-                        raise ProbeUnavailable(f"WindowServer window-only capture unavailable: {last_error}")
-                    raise ProbeFailure(f"actual {label} capture did not show expected UI: {last_error}")
-                expanded = screenshot("expanded", True)
-                assert_aligned(expanded)
-                report["alignment_expanded"] = "passed"
-                # Capture UI state before/after actual AXPress or a targeted
-                # Quartz event. A posted input is NOT evidence of a toggle.
-                for label, expected, prior in (("collapsed", False, "收起侧栏"), ("restored", True, "展开侧栏")):
-                    x, y = expanded["toggle"]["center"]
-                    action = helper_call("toggle", child.pid, window_id, x, y, prior)
-                    report.setdefault("native_inputs", {})[label] = action
-                    if action["status"] == "unavailable":
-                        raise ProbeUnavailable(action["reason"])
-                    require(action["status"] == "posted", f"native toggle input failed: {action}")
-                    screenshot(label, expected)
-                m = report["measurements"]
-                assert_fixed(m["expanded"], m["collapsed"], m["restored"])
-                report["native_sidebar_toggle"] = "passed"
-            finally:
-                if child.poll() is None:
-                    child.terminate()
+        # The hosted Mac has a fresh native account; keep its real HOME so
+        # LaunchServices/AppKit/WebKit normal paths are not fabricated. Isolate
+        # Uwa daemon state in a temp dir and never forward credential variables.
+        state = work / "state"
+        state.mkdir()
+        env = {k: os.environ[k] for k in ("PATH", "LANG", "LC_ALL", "USER", "LOGNAME", "TMPDIR", "SHELL") if k in os.environ}
+        env.update(HOME=str(runner_home), UWA_STATE_DIR=str(state), RUST_BACKTRACE="1")
+        started = time.time()
+        child = None
+        try:
+            child = LaunchServicesSession(app, executable, helper, env, state, output, report)
+            first_sidecar = child.verify_sidecar()
+            time.sleep(5)
+            live_sidecar = child.verify_sidecar()
+            require(first_sidecar == live_sidecar, "bundled backend process changed immediately after launch")
+            report["native_launch_sidecar"] = live_sidecar
+            report["native_launch"] = "passed"
+            def helper_call(*args):
+                require(child.poll() is None, f"extracted Uwa exited: {child.returncode}")
+                result = run(helper, *args, capture_output=True, text=True, timeout=15)
+                return json.loads(result.stdout)
+            def inspect():
+                return helper_call("inspect", child.pid)
+            def get_window():
+                deadline = time.monotonic() + 18
+                latest = {}
+                while time.monotonic() < deadline:
+                    latest = inspect()
+                    if latest.get("status") == "available":
+                        return latest
+                    if "Screen Recording permission" in latest.get("reason", ""):
+                        break
+                    time.sleep(0.6)
+                raise ProbeUnavailable(latest.get("reason", "no visible fixture window"))
+            discovery = get_window()
+            window = discovery["window"]
+            report["window_server"] = discovery
+            window_id = window["id"]
+            def screenshot(label, expected_sidebar):
+                path = output / (label + ".png")
+                deadline = time.monotonic() + 15
+                latest = None
+                last_error = None
+                got_capture = False
+                while time.monotonic() < deadline:
+                    require(child.poll() is None, "extracted Uwa exited while capturing")
+                    path.unlink(missing_ok=True)
                     try:
-                        child.wait(timeout=7)
-                    except subprocess.TimeoutExpired:
-                        child.kill()
-                        child.wait(timeout=5)
-                # A detached daemon may have initialized while rendering the
-                # welcome screen. Stop only the isolated fixture's daemon.
-                sidecar = app / "Contents/Resources/sidecar"
-                try:
-                    run(sidecar / "node", sidecar / "cli.cjs", "service", "stop",
-                        env=env, cwd=work, timeout=8, capture_output=True)
-                except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError) as err:
-                    report["fixture_daemon_cleanup"] = str(err)
+                        run("screencapture", "-x", "-o", "-l", window_id, "-t", "png", path,
+                            timeout=10, capture_output=True)
+                    except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as e:
+                        last_error = str(e)
+                        time.sleep(0.6)
+                        continue
+                    if path.is_file():
+                        got_capture = True
+                        try:
+                            latest = measure(path, window)
+                            report.setdefault("measurements", {})[label] = latest
+                            ink = latest["sidebar_heading_ink"]
+                            if (expected_sidebar and ink >= 18) or (not expected_sidebar and ink <= 6):
+                                report.setdefault("screenshots", {})[label] = {
+                                    "file": path.name, "sha256": sha256(path)}
+                                return latest
+                            last_error = f"unexpected sidebar heading ink {ink}"
+                        except ProbeFailure as e:
+                            last_error = str(e)
+                    time.sleep(0.6)
+                if not got_capture:
+                    raise ProbeUnavailable(f"WindowServer window-only capture unavailable: {last_error}")
+                raise ProbeFailure(f"actual {label} capture did not show expected UI: {last_error}")
+            expanded = screenshot("expanded", True)
+            assert_aligned(expanded)
+            report["alignment_expanded"] = "passed"
+            # Capture UI state before/after actual AXPress or a targeted
+            # Quartz event. A posted input is NOT evidence of a toggle.
+            for label, expected, prior in (("collapsed", False, "收起侧栏"), ("restored", True, "展开侧栏")):
+                x, y = expanded["toggle"]["center"]
+                action = helper_call("toggle", child.pid, window_id, x, y, prior)
+                report.setdefault("native_inputs", {})[label] = action
+                if action["status"] == "unavailable":
+                    raise ProbeUnavailable(action["reason"])
+                require(action["status"] == "posted", f"native toggle input failed: {action}")
+                screenshot(label, expected)
+            m = report["measurements"]
+            assert_fixed(m["expanded"], m["collapsed"], m["restored"])
+            report["native_sidebar_toggle"] = "passed"
+        finally:
+            exited_early = child is None or child.poll() is not None
+            if child:
+                child.close()
+            if report.get("native_launch") != "passed" or exited_early:
+                # Give the OS a short bounded interval to write a matching
+                # crash report. Preserve stdout/stderr regardless of outcome.
+                time.sleep(3)
+                focused_crash_reports(runner_home, executable, started, child.pid if child else report.get("launched_pid"), output, report)
+            sidecar = app / "Contents/Resources/sidecar"
+            try:
+                run(sidecar / "node", sidecar / "cli.cjs", "service", "stop",
+                    env=env, cwd=work, timeout=8, capture_output=True)
+            except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError) as err:
+                report["fixture_daemon_cleanup"] = str(err)
 
 
 def main():
