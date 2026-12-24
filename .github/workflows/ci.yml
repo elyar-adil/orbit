@@ -33,6 +33,8 @@ jobs:
         run: |
           git fetch --depth 1 origin de7bf43f9c495e152088981c70666d9b95421ede
           UWA_SERVER_GUI=1 bash checks/server-upgrade-ssh-ci.sh
+      - name: Verify explicit GUI peer authorization and remote-origin autonomous delivery
+        run: UWA_PEER_GUI=1 bash checks/peer-ssh-ci.sh
       - run: xvfb-run -a node_modules/.bin/electron --no-sandbox checks/team.cjs
       - run: xvfb-run -a node_modules/.bin/electron --no-sandbox checks/memory-desktop.cjs
       - run: xvfb-run -a node checks/daemon-desktop.cjs

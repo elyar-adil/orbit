@@ -165,4 +165,72 @@ process.stdin.setEncoding("utf8").on("data",v=>prompt+=v).on("end",()=>{
 });
 NODE
 chmod 700 "$temp/bin/opencode"
-source checks/peer-ssh-scenario.sh
+if [[ "${UWA_PEER_GUI:-0}" == 1 ]]; then
+  # Both fixture accounts explicitly own a disposable key/known-host config.
+  # No desktop or user credentials are copied into a real remote account.
+  for home in "$temp/home" "$temp/home2"; do
+    printf 'export PATH=%q:$PATH\nexport UWA_SSH_CONFIG=%q\n' "$temp/bin" "$temp/client" > "$home/.profile"
+  done
+  node cli.cjs bot update "$bot" --inbox-root "$primary_root" --ssh uwa-ci-2 --node "$remote_node2" >/dev/null
+  node cli.cjs service stop --ssh uwa-ci >/dev/null
+  sleep .5
+  cat > "$temp/bin/opencode" <<'NODE'
+#!/usr/bin/env node
+const fs=require("node:fs"),cp=require("node:child_process");
+const uwa=(...args)=>JSON.parse(cp.execFileSync("uwa",args,{encoding:"utf8"}));
+let prompt="";
+process.stdin.setEncoding("utf8").on("data",x=>prompt+=x).on("end",()=>{
+  const send=prompt.match(/GUI_PEER_SEND_([A-Z]+)/);
+  if(send){
+    const routes=uwa("peer","routes");
+    if(routes.length!==1||routes[0].target||routes[0].privateKey)throw Error("unexpected task route exposure");
+    const body="GUI_PEER_BODY_"+send[1];
+    const m=uwa("peer","send",routes[0].id,"--body",body,"--key","gui-peer-"+send[1]);
+    if(uwa("peer","send",routes[0].id,"--body",body,"--key","gui-peer-"+send[1]).id!==m.id)throw Error("duplicate");
+    fs.writeFileSync("sent-"+send[1]+".json",JSON.stringify(m));
+    console.log(JSON.stringify({type:"text",sessionID:"gui-source",part:{text:"Tracked "+m.id}}));
+  }else{
+    const body=prompt.match(/GUI_PEER_BODY_[A-Z]+/)[0];
+    fs.appendFileSync("peer-gui-order",body+"\n");
+    console.log(JSON.stringify({type:"text",sessionID:"gui-receiver",part:{text:"GUI_PEER_REPLY_"+body}}));
+  }
+});
+NODE
+  chmod 700 "$temp/bin/opencode"
+  node cli.cjs service start --ssh uwa-ci >/dev/null
+  node cli.cjs service start --ssh uwa-ci-2 >/dev/null
+  export UWA_PEER_GUI_FIXTURE="$temp/peer-gui-fixture.json" UWA_FIXTURE_NODE="$(command -v node)"
+  python3 - "$temp" "$primary_root" "$bot" "$remote_node" "$remote_node2" "$primary_id" <<'PYCODE'
+import json,sys
+from pathlib import Path
+p=Path(sys.argv[1]);other=json.loads((p/"primary-node2").read_text())["result"]["id"]
+(p/"peer-gui-fixture.json").write_text(json.dumps(dict(dir=str(p),root=sys.argv[2],bot=sys.argv[3],node1=sys.argv[4],node2=sys.argv[5],primary1=sys.argv[6],primary2=other)))
+PYCODE
+  if [[ "${UWA_HEADLESS:-0}" == 1 ]]; then
+    node_modules/.bin/electron --no-sandbox --headless --ozone-platform=headless --ozone-override-screen-size=1360,880 checks/peer-routes-desktop.cjs
+  else
+    xvfb-run -a node_modules/.bin/electron --no-sandbox checks/peer-routes-desktop.cjs
+  fi
+  # Electron has fully exited. The independent remote source daemon now
+  # initiates another real encrypted delivery using only its fixture account.
+  node cli.cjs bot start "$bot" --root "$primary_root" --prompt GUI_PEER_SEND_AFTER --background --key peer-gui-after-task --ssh uwa-ci-2 --node "$remote_node2" > "$temp/peer-gui-after-task"
+  for i in $(seq 1 100); do [[ -s "$primary_root/sent-AFTER.json" ]] && break; sleep .2; done
+  test -s "$primary_root/sent-AFTER.json"
+  after=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["id"])' "$primary_root/sent-AFTER.json")
+  for i in $(seq 1 100); do
+    HOME="$temp/home2" UWA_STATE_DIR="$temp/home2/.uwa/service" node cli.cjs peer get "$after" > "$temp/peer-gui-after-receipt"
+    grep -q '"state":"completed"' "$temp/peer-gui-after-receipt" && break
+    sleep .2
+  done
+  python3 - "$temp/peer-gui-after-receipt" "$primary_id" "$primary_root/peer-gui-order" <<'PYCODE'
+import json,sys
+from pathlib import Path
+r=json.loads(Path(sys.argv[1]).read_text())
+assert r["state"]=="completed" and r["receipt"]["primarySessionId"]==sys.argv[2]
+assert r["receipt"]["result"]=="GUI_PEER_REPLY_GUI_PEER_BODY_AFTER"
+assert Path(sys.argv[3]).read_text().splitlines()==["GUI_PEER_BODY_OUT","GUI_PEER_BODY_IN","GUI_PEER_BODY_AFTER"]
+PYCODE
+  echo "PASS remote-source resident daemon sent and reconciled actual peer receipt after Electron fully exited"
+else
+  source checks/peer-ssh-scenario.sh
+fi

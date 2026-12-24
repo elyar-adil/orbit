@@ -1,0 +1,20 @@
+dialog.peer-routes-dialog {width:min(600px,calc(100vw - 32px));max-height:calc(100vh - 48px);padding:20px;border-radius:14px;background:var(--panel,var(--base));color:var(--ink);border:1px solid var(--line)}
+.peer-route-head {display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px}
+.peer-route-head h3 {margin:0;font-size:17px}
+.peer-route-body {display:flex;flex-direction:column;gap:10px;margin-top:12px}
+.peer-route-body h4 {font-size:14px;margin:0}
+.peer-route-hint,.peer-route-path {font-size:12px;color:var(--muted);line-height:1.5;overflow-wrap:anywhere;white-space:pre-wrap}
+.peer-route-card {display:flex;flex-direction:column;gap:5px;border:1px solid var(--line);border-radius:9px;padding:10px;background:var(--base)}
+.peer-route-state {font-size:12px;font-weight:600}
+.peer-route-state[data-state=paired] {color:#289264}
+.peer-route-state[data-state=revoked] {color:var(--muted)}
+.peer-route-actions {display:flex;gap:6px;flex-wrap:wrap;align-items:center}
+.peer-routes-dialog button {padding:6px 10px;min-height:28px;font-size:12px}
+.peer-route-body label {display:flex;flex-direction:column;gap:4px;font-size:12px}
+.peer-route-body input,.peer-route-body select,.peer-route-body textarea {box-sizing:border-box;width:100%;margin:0;padding:8px;border:1px solid var(--line);border-radius:7px;background:var(--base);color:var(--ink)}
+.peer-route-body textarea {resize:vertical;min-height:80px;white-space:pre-wrap;overflow-wrap:anywhere;font:11px/1.5 monospace;user-select:text}
+.peer-route-fingerprint,.peer-route-scope {white-space:pre-wrap;overflow-wrap:anywhere;user-select:text;font:11px/1.5 monospace;background:var(--base);border:1px solid var(--line);border-radius:7px;padding:8px;max-height:160px;overflow:auto;margin:0}
+.peer-route-status,.peer-route-error {color:var(--danger,#b44b47);font-size:12px;white-space:pre-wrap;overflow-wrap:anywhere}
+#records .peer-routes-entry {margin:2px 4px 7px;display:flex;align-items:center;justify-content:flex-end}
+#records .peer-routes-entry button {width:auto;font-size:11px;padding:3px 8px;min-height:24px;gap:5px;color:var(--muted)}
+#records .peer-routes-entry svg {width:13px;height:13px}

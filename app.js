@@ -19,6 +19,8 @@ import { modelControl } from "./model-catalog.js";
 import { workspaceKey as key, remoteLabel, revisionChanged } from "./workspace-identity.js";
 import "./style.css";
 import "./desktop-shell.css";
+import { openPeerRoutesUI } from "./peer-routes-ui.js";
+import "./peer-routes-ui.css";
 import "./art.js";
 import { createIcons, icons } from "lucide";
 import { Terminal } from "@xterm/xterm";
@@ -2107,6 +2109,13 @@ function records(p) {
   };
   box.replaceChildren();
   remotePrimarySection(p,box,control);
+  const peerBar=row(box,"peer-routes-entry");
+  const peer=control(btn(peerBar,"network",p.target?"跨节点路由说明":"跨节点路由",()=>void openPeerRoutesUI({
+    project:p,projects:()=>projects,service:serviceRequest,api,remoteReady:remotePrimaryReady,remoteSnapshot,
+    isCurrent:project=>current===project
+  })),key(p),"peer-routes");
+  peer.disabled=!serviceReady;peer.title=p.target?"SSH 所有者仍使用节点自身的 CLI":"明确管理本地收件/发件路由";
+
   const attention = groups.filter((g) => !archived(g) && !g.closed && !g.bots.some(busy)).length;
   const inboxMessages = typeof botInboxPendingCount === "function" ? botInboxPendingCount() : 0;
   $("#attention").textContent = attention + inboxMessages || "";
