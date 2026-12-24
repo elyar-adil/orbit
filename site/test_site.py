@@ -1,0 +1,76 @@
+import tempfile
+import unittest
+from html.parser import HTMLParser
+from pathlib import Path
+from urllib.parse import urlsplit
+from build import build, links, select_release, FALLBACK
+
+
+class LinkParser(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.links, self.ids = [], set()
+
+    def handle_starttag(self, tag, attrs):
+        attrs = dict(attrs)
+        self.links += [attrs[k] for k in ('href', 'src') if k in attrs]
+        if 'id' in attrs:
+            self.ids.add(attrs['id'])
+
+
+def fixture(tag):
+    desired = links(tag)
+    return {'draft': False, 'prerelease': True, 'tag_name': tag, 'assets': [
+        {'browser_download_url': desired[k], 'size': 100, 'state': 'uploaded'}
+        for k in ('mac_url', 'win_url', 'linux_url', 'checksum_url')]}
+
+
+class SiteTest(unittest.TestCase):
+    def test_select_complete_public_release(self):
+        valid = fixture('v2.0.12-preview.13')
+        incomplete = fixture('v2.0.13-preview.14')
+        incomplete['assets'].pop()
+        draft = fixture('v2.0.14-preview.15')
+        draft['draft'] = True
+        self.assertEqual(select_release([draft, incomplete, valid, fixture(FALLBACK)])['release_tag'], valid['tag_name'])
+
+    def test_reject_wrong_asset_origin(self):
+        wrong = fixture('v2.0.12-preview.13')
+        wrong['assets'][0]['browser_download_url'] = wrong['assets'][0]['browser_download_url'].replace('github.com', 'example.test')
+        self.assertEqual(select_release([wrong])['release_tag'], FALLBACK)
+
+    def test_reject_unuploaded_assets(self):
+        wrong = fixture('v2.0.12-preview.13')
+        wrong['assets'][0]['state'] = 'new'
+        self.assertEqual(select_release([wrong])['release_tag'], FALLBACK)
+
+    def test_fallback(self):
+        self.assertEqual(select_release(None)['release_tag'], FALLBACK)
+        self.assertEqual(select_release({'error': 'rate limited'})['release_tag'], FALLBACK)
+
+    def test_both_languages_links_and_output(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            build(root, [fixture('v2.0.12-preview.13')])
+            for path in (root / 'index.html', root / 'zh/index.html'):
+                text = path.read_text(encoding='utf-8')
+                self.assertIn('v2.0.12-preview.13', text)
+                self.assertNotIn('$release_', text)
+                parser = LinkParser()
+                parser.feed(text)
+                for href in parser.links:
+                    parts = urlsplit(href)
+                    if parts.scheme:
+                        self.assertEqual(parts.netloc, 'github.com')
+                        self.assertTrue(parts.path.startswith('/elyar-adil/uwa'))
+                    elif parts.path:
+                        target = (path.parent / parts.path).resolve()
+                        self.assertTrue(target.is_relative_to(root))
+                        self.assertTrue(target.is_file() or (target / 'index.html').is_file(), href)
+                    elif parts.fragment:
+                        self.assertIn(parts.fragment, parser.ids)
+            self.assertTrue((root / '.nojekyll').exists())
+
+
+if __name__ == '__main__':
+    unittest.main()

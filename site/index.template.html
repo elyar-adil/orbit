@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="$lang">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="$description">
+  <meta name="theme-color" content="#f7f8fa">
+  <meta property="og:title" content="Uwa — $meta_title">
+  <meta property="og:description" content="$description">
+  <meta property="og:type" content="website">
+  <title>Uwa — $meta_title</title>
+  <link rel="icon" type="image/svg+xml" href="${prefix}app-icon.svg">
+  <link rel="stylesheet" href="${prefix}styles.css">
+</head>
+<body>
+<a class="skip" href="#main">$skip</a>
+<header class="site-header shell">
+  <a class="wordmark" href="${prefix}index.html" aria-label="Uwa home"><img src="${prefix}app-icon.svg" width="42" height="42" alt=""><span>uwa<span class="wordmark-dot">.</span></span></a>
+  <nav aria-label="$nav_label">
+    <a class="nav-detail" href="#workflow">$nav_workflow</a>
+    <a class="nav-detail" href="#roadmap">$nav_roadmap</a>
+    <a href="#download">$nav_download</a>
+    <a class="language" hreflang="$other_lang" lang="$other_lang" href="$other_url">$language</a>
+    <a class="github-link" href="https://github.com/elyar-adil/uwa" aria-label="Uwa GitHub repository"><span>GitHub</span> <span aria-hidden="true">↗</span></a>
+  </nav>
+</header>
+<main id="main">
+  <section class="hero shell" aria-labelledby="hero-title">
+    <div class="hero-copy">
+      <p class="eyebrow"><span class="signal" aria-hidden="true"></span>$hero_eyebrow</p>
+      <h1 id="hero-title">$hero_line1<br><span>$hero_line2</span></h1>
+      <p class="hero-lede">$hero_lede</p>
+      <div class="hero-actions">
+        <a class="button primary" href="#download">$get_preview <span aria-hidden="true">↓</span></a>
+        <a class="button secondary" href="https://github.com/elyar-adil/uwa">$view_source <span aria-hidden="true">↗</span></a>
+      </div>
+      <p class="platforms">macOS <span>·</span> Windows <span>·</span> Linux</p>
+    </div>
+    <figure class="topology">
+      <div class="topology-head"><span><span class="signal" aria-hidden="true"></span> UWA / WORKSPACE</span><span class="mono">LOCAL ⇄ SSH</span></div>
+      <div class="topology-content">
+        <div class="developer-node"><span class="node-icon">_</span><div><strong>$developer</strong><small>$developer_sub</small></div><span class="node-tag">GUI + CLI</span></div>
+        <div class="rail vertical" aria-hidden="true"></div>
+        <div class="service-node"><img src="${prefix}app-icon.svg" width="42" height="42" alt=""><div><strong>Uwa Service</strong><small>$service_sub</small></div><span class="service-led" aria-hidden="true"></span></div>
+        <div class="rail split" aria-hidden="true"><span></span><span></span></div>
+        <div class="bot-nodes">
+          <div class="bot-node"><div class="node-top"><span class="bot-avatar">A</span><span class="node-tag">LOCAL</span></div><strong>$coordinator</strong><small>$coordinator_sub</small><div class="node-foot"><span></span>$status_local</div></div>
+          <div class="bot-node remote"><div class="node-top"><span class="bot-avatar">B</span><span class="node-tag">SSH</span></div><strong>$worker</strong><small>$worker_sub</small><div class="node-foot"><span></span>$status_remote</div></div>
+        </div>
+        <div class="evidence"><span class="check-icon" aria-hidden="true">✓</span><div><strong>$evidence</strong><small>diff · Git SHA · exit code</small></div><span aria-hidden="true" class="mono">↳</span></div>
+      </div>
+      <figcaption>$diagram_caption</figcaption>
+    </figure>
+  </section>
+  <section class="engines shell" aria-label="$engines_label"><p>$engines_label</p><div><span>Codex</span><span>Claude Code</span><span>Gemini CLI</span><span>OpenCode</span></div></section>
+  <section id="workflow" class="section shell">
+    <p class="section-label"><span>01</span> / $workflow_label</p>
+    <div class="section-intro"><h2>$workflow_title</h2><p>$workflow_intro</p></div>
+    <div class="steps">
+      <article><div class="step-head"><span>01</span><span class="step-glyph" aria-hidden="true">⎇</span></div><h3>$step1_title</h3><p>$step1_body</p></article>
+      <article><div class="step-head"><span>02</span><span class="step-glyph" aria-hidden="true">⇄</span></div><h3>$step2_title</h3><p>$step2_body</p></article>
+      <article><div class="step-head"><span>03</span><span class="step-glyph" aria-hidden="true">✓</span></div><h3>$step3_title</h3><p>$step3_body</p></article>
+    </div>
+    <div class="cli-block">
+      <div class="cli-copy"><p class="eyebrow"><span class="signal" aria-hidden="true"></span>CLI + GUI</p><h3>$cli_title</h3><p>$cli_body</p><a href="https://github.com/elyar-adil/uwa/blob/main/skills/uwa-cli/SKILL.md">$cli_link <span aria-hidden="true">↗</span></a></div>
+      <div class="terminal"><div class="terminal-bar"><span class="terminal-dot"></span><span class="terminal-dot"></span><span class="terminal-dot"></span><span>shell</span></div><pre aria-label="$cli_sample"><code><span class="comment"># $cli_comment1</span>
+<span class="prompt">$$</span> uwa service start
+<span class="prompt">$$</span> uwa bot list
+
+<span class="comment"># $cli_comment2</span>
+<span class="prompt">$$</span> uwa service status --ssh my-linux-host
+<span class="prompt">$$</span> uwa task list --ssh my-linux-host</code></pre></div>
+    </div>
+  </section>
+  <section class="roadmap-band" id="roadmap">
+    <div class="section shell">
+      <p class="section-label"><span>02</span> / $roadmap_label</p>
+      <div class="section-intro"><h2>$roadmap_title</h2><p>$roadmap_intro</p></div>
+      <div class="roadmap-grid">
+        <article><p class="phase"><span class="phase-dot"></span>$phase1</p><h3>$roadmap1_title</h3><p>$roadmap1_body</p><a href="https://github.com/elyar-adil/uwa/blob/main/checks/ORB-085.md">ORB-085 ↗</a></article>
+        <article><p class="phase"><span class="phase-dot partial"></span>$phase2</p><h3>$roadmap2_title</h3><p>$roadmap2_body</p><a href="https://github.com/elyar-adil/uwa/blob/main/checks/ORB-087.md">ORB-087 ↗</a></article>
+        <article><p class="phase"><span class="phase-dot next"></span>$phase3</p><h3>$roadmap3_title</h3><p>$roadmap3_body</p><a href="https://github.com/elyar-adil/uwa/blob/main/ROADMAP.md">ORB-089–108 ↗</a></article>
+      </div>
+      <a class="text-link" href="https://github.com/elyar-adil/uwa/blob/main/ROADMAP.md">$roadmap_link <span aria-hidden="true">↗</span></a>
+    </div>
+  </section>
+  <section id="download" class="section shell download">
+    <p class="section-label"><span>03</span> / $download_label</p>
+    <div class="section-intro"><h2>$download_title</h2><p>$download_intro</p></div>
+    <div class="release-line"><span class="release-badge">PREVIEW</span><a href="$release_url">$release_tag <span aria-hidden="true">↗</span></a><a class="history-link" href="https://github.com/elyar-adil/uwa/releases">$all_releases <span aria-hidden="true">↗</span></a></div>
+    <div class="download-grid">
+      <article><div class="platform-top"><span class="platform-glyph" aria-hidden="true">⌘</span><span class="format">ZIP</span></div><h3>macOS</h3><p>Apple Silicon · ARM64</p><a class="download-button" href="$mac_url">$download_action <span aria-hidden="true">↓</span></a></article>
+      <article><div class="platform-top"><span class="platform-glyph windows" aria-hidden="true"><i></i><i></i><i></i><i></i></span><span class="format">EXE</span></div><h3>Windows</h3><p>x64 · NSIS</p><a class="download-button" href="$win_url">$download_action <span aria-hidden="true">↓</span></a></article>
+      <article><div class="platform-top"><span class="platform-glyph linux" aria-hidden="true">&gt;_</span><span class="format">DEB</span></div><h3>Linux</h3><p>x64 · Debian / Ubuntu</p><a class="download-button" href="$linux_url">$download_action <span aria-hidden="true">↓</span></a></article>
+    </div>
+    <div class="release-notes"><p>$preview_note</p><a href="$checksum_url">SHA256SUMS.txt ↗</a><a href="https://github.com/elyar-adil/uwa#tauri-桌面预览版">$installation_link ↗</a></div>
+  </section>
+</main>
+<footer class="site-footer"><div class="shell footer-inner"><div><a class="wordmark" href="${prefix}index.html"><img src="${prefix}app-icon.svg" width="36" height="36" alt=""><span>uwa<span class="wordmark-dot">.</span></span></a><p>$footer_line</p></div><div><a href="https://github.com/elyar-adil/uwa">GitHub ↗</a><a href="https://github.com/elyar-adil/uwa/issues">$issues ↗</a><a href="https://github.com/elyar-adil/uwa/blob/main/ROADMAP.md">$nav_roadmap ↗</a></div></div></footer>
+</body>
+</html>
