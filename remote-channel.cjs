@@ -66,7 +66,7 @@ const PEER_FIELDS={
   "peer.desktopActivate":["route","fingerprint"],
   "peer.desktopRevoke":["id"]
 };
-async function dispatch(method,data,node,runtime){
+async function dispatch(method,data,node,runtime,channelFingerprint){
   if(!identity.CAPABILITIES.includes(method))throw Error("Server operation not allowed");
   service("bot.whoami",{},{expectedNode:node});
   if(require("./remote-daemon.cjs").runtimeFingerprint()!==runtime)
@@ -77,6 +77,13 @@ async function dispatch(method,data,node,runtime){
     const gate=service("maintenance.peek",{},{maintenanceOwner:true,expectedNode:node});
     return {nodeId:node,runtime,active:live.active,daemon:"running",admissionSealed:gate.admissionSealed,
       maintenanceEpoch:gate.admissionSealed?gate.epoch.id:null,upgradeSupported:false};
+  }
+  if(method==="maintenance.candidateStage"||method==="maintenance.candidateStatus"){
+    const fields=["nodeId","runtime","serverFingerprint","epochId",...(method==="maintenance.candidateStage"?["key","sourceRevision","candidateRuntime","manifest","files"]:[])];
+    select(data,fields);
+    if(data.nodeId!==node||data.runtime!==runtime||data.serverFingerprint!==channelFingerprint)
+      throw Error("Exact same-session candidate node/runtime/Server fingerprint required");
+    return service(method,data,{maintenanceOwner:true,expectedNode:node,channelFingerprint});
   }
   if(method==="maintenance.status"||method==="maintenance.seal"||method==="maintenance.release"){
     // Only this already-authenticated current-runtime channel can invoke a
@@ -155,8 +162,8 @@ async function serve(clientNonce,clientPublicKey){
     seen.add(r.id);active++;
     // Each request completes independently, including a bounded local
     // daemon status check. Owner service transactions remain serialized.
-    void dispatch(r.method,r.data,owner.nodeId,runtime).then(value=>send({id:r.id,value}))
-      .catch(error=>send({id:r.id,error:String(error.message||error).slice(0,1000),...(error.maintenanceFence?{uncertain:true}:{})}))
+    void dispatch(r.method,r.data,owner.nodeId,runtime,proof.hello.serverFingerprint).then(value=>send({id:r.id,value}))
+      .catch(error=>send({id:r.id,error:String(error.message||error).slice(0,1000),...((error.maintenanceFence||error.uncertain)?{uncertain:true}:{})}))
       .finally(()=>{active--;});
   },close);
   process.stdin.on("end",()=>{closing=true;stopLines();});

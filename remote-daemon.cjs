@@ -70,6 +70,153 @@ function runtimeFingerprint(manifest = bundle().manifest) {
     .map((name) => [name, manifest[name]]);
   return createHash("sha256").update(JSON.stringify(canonical)).digest("hex");
 }
+// Inactive candidate staging only. Do not execute, promote, replace or
+// authorize an upgrade from this receipt. Called under the authoritative
+// sealed epoch transaction; no DB or active runtime writes occur here.
+const MAX_CANDIDATE_BYTES=350*1024,MAX_RETAINED_CANDIDATES=8;
+const sha256=bytes=>createHash("sha256").update(bytes).digest("hex");
+const candidateHex=s=>typeof s==="string"&&/^[a-f0-9]{64}$/.test(s);
+const revisionHex=s=>typeof s==="string"&&/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(s);
+const candidateKey=s=>typeof s==="string"&&/^[\w.-]{1,160}$/.test(s);
+const candidateId=s=>typeof s==="string"&&/^[a-f0-9-]{36}$/.test(s);
+const exactKeys=(o,keys)=>!!o&&typeof o==="object"&&!Array.isArray(o)&&
+  JSON.stringify(Object.keys(o).sort())===JSON.stringify([...keys].sort());
+function privateCandidateDir(dir,create=false){
+  if(create){try{fs.mkdirSync(dir,{mode:0o700});}catch(e){if(e.code!=="EEXIST")throw e;}}
+  const st=fs.lstatSync(dir);
+  if(!st.isDirectory()||st.uid!==process.getuid()||(st.mode&0o777)!==0o700)
+    throw Error("Unsafe private candidate directory");
+  return st;
+}
+function syncCandidateDir(dir){const fd=fs.openSync(dir,fs.constants.O_RDONLY|fs.constants.O_DIRECTORY|fs.constants.O_NOFOLLOW);try{fs.fsyncSync(fd);}finally{fs.closeSync(fd);}}
+function candidateFile(dir,name,max){
+  const fd=fs.openSync(path.join(dir,name),fs.constants.O_RDONLY|fs.constants.O_NOFOLLOW|fs.constants.O_NONBLOCK);
+  try{
+    const st=fs.fstatSync(fd);
+    if(!st.isFile()||st.uid!==process.getuid()||(st.mode&0o777)!==0o600||st.nlink!==1||st.size>max)
+      throw Error("Unsafe staged candidate file");
+    const raw=Buffer.alloc(st.size+1);let read=0,n;
+    while(read<raw.length&&(n=fs.readSync(fd,raw,read,raw.length-read,null))>0)read+=n;
+    if(read!==st.size||fs.fstatSync(fd).size!==st.size)throw Error("Staged candidate changed during verification");
+    return raw.subarray(0,read);
+  }finally{fs.closeSync(fd);}
+}
+function writeCandidateFile(dir,name,bytes){
+  const fd=fs.openSync(path.join(dir,name),fs.constants.O_WRONLY|fs.constants.O_CREAT|fs.constants.O_EXCL|fs.constants.O_NOFOLLOW,0o600);
+  try{fs.writeFileSync(fd,bytes);fs.fsyncSync(fd);}finally{fs.closeSync(fd);}
+}
+function normalizedCandidateManifest(manifest){
+  if(!exactKeys(manifest,names)||Object.values(manifest).some(x=>!candidateHex(x)))
+    throw Error("Candidate requires the complete fixed runtime file manifest");
+  return Object.fromEntries([...names].sort().map(k=>[k,manifest[k]]));
+}
+function candidateMetadata(data,scope){
+  const manifest=normalizedCandidateManifest(data.manifest);
+  if(!candidateKey(data.key)||!revisionHex(data.sourceRevision)||!candidateHex(data.candidateRuntime)||
+      runtimeFingerprint(manifest)!==data.candidateRuntime||data.candidateRuntime===scope.runtime)
+    throw Error("Candidate manifest/runtime, declared source revision or durable intent mismatch");
+  return {version:1,epochId:scope.epochId,nodeId:scope.nodeId,runtime:scope.runtime,
+    serverFingerprint:scope.serverFingerprint,key:data.key,sourceRevision:data.sourceRevision,
+    candidateRuntime:data.candidateRuntime,manifest};
+}
+function candidateReport(meta){
+  return {state:"validated-inactive",...meta,executed:false,upgradeSupported:false,quiescenceVerified:false};
+}
+function checkCandidate(dir,scope,expected){
+  privateCandidateDir(dir);
+  if(!exactKeys(Object.fromEntries(fs.readdirSync(dir).map(k=>[k,1])),[...names,"candidate.json"]))
+    throw Error("Staged candidate file inventory mismatch");
+  const raw=JSON.parse(candidateFile(dir,"candidate.json",16*1024).toString("utf8"));
+  const meta=candidateMetadata(raw,scope);
+  if(!exactKeys(raw,Object.keys(meta))||JSON.stringify(raw)!==JSON.stringify(meta)||
+    (expected&&JSON.stringify(expected)!==JSON.stringify(meta)))
+    throw Error("Staged candidate metadata/epoch/intent mismatch; retain for inspection");
+  let total=0;
+  for(const name of names){
+    const bytes=candidateFile(dir,name,MAX_CANDIDATE_BYTES);total+=bytes.length;
+    if(total>MAX_CANDIDATE_BYTES||sha256(bytes)!==meta.manifest[name])
+      throw Error("Staged candidate checksum/size mismatch; retain for inspection");
+  }
+  return candidateReport(meta);
+}
+function stagedCandidate(method,data,scope,serviceDir){
+  if(process.platform!=="linux")throw Error("Candidate staging is supported only on current Linux SSH Server");
+  if(!candidateId(scope.epochId)||!candidateId(scope.nodeId)||!candidateHex(scope.runtime)||!candidateHex(scope.serverFingerprint))
+    throw Error("Invalid exact candidate scope");
+  const base=path.dirname(path.resolve(serviceDir));
+  privateCandidateDir(base);
+  const root=path.join(base,"maintenance-candidates"),final=path.join(root,scope.epochId),marker=scope.epochId+".intent.json";
+  const exists=p=>{try{fs.lstatSync(p);return true;}catch(e){if(e.code==="ENOENT")return false;throw e;}};
+  if(!exists(root)&&method==="maintenance.candidateStatus")return {state:"absent",...scope,upgradeSupported:false,quiescenceVerified:false};
+  privateCandidateDir(root,method==="maintenance.candidateStage");
+  const entries=fs.readdirSync(root);
+  const present=()=>exists(final)||exists(path.join(root,marker));
+  function committed(expected){
+    // The separate, immutable intent receipt is written only after the
+    // complete inactive directory was validated and fsynced. A crash or
+    // missing half is unconfirmed, not permission to overwrite/recreate.
+    if(!exists(final)||!exists(path.join(root,marker)))
+      throw Error("Incomplete inactive candidate intent/stage retained; reconcile explicitly");
+    const report=checkCandidate(final,scope,expected);
+    const meta=candidateMetadata(report,scope);
+    const markerBytes=candidateFile(root,marker,16*1024);
+    if(!markerBytes.equals(Buffer.from(JSON.stringify(meta))))
+      throw Error("Inactive candidate durable intent checksum mismatch; retain for inspection");
+    return report;
+  }
+  if(method==="maintenance.candidateStatus")
+    return present()?committed():{state:"absent",...scope,upgradeSupported:false,quiescenceVerified:false};
+  if(method!=="maintenance.candidateStage")throw Error("Unsupported candidate operation");
+  const meta=candidateMetadata(data,scope);
+  if(!exactKeys(data.files,names)||Object.values(data.files).some(v=>typeof v!=="string"))
+    throw Error("Candidate file inventory mismatch");
+  let total=0;
+  const payload={};
+  for(const name of names){
+    const text=data.files[name],bytes=Buffer.from(text,"utf8");
+    if(bytes.toString("utf8")!==text)throw Error("Candidate requires exact valid UTF-8 bytes");
+    total+=bytes.length;if(total>MAX_CANDIDATE_BYTES)throw Error("Candidate exceeds bounded bundle size");
+    payload[name]=bytes;
+  }
+  // Exact replay checks the incoming bytes as well as the committed directory.
+  if(present()){
+    if(names.some(k=>sha256(payload[k])!==meta.manifest[k]))throw Error("Candidate replay checksum mismatch");
+    return committed(meta);
+  }
+  if(entries.some(n=>!candidateId(n)&&!candidateId(n.replace(/\.intent\.json$/,"")))||
+     new Set(entries.map(n=>n.replace(/\.intent\.json$/,""))).size>=MAX_RETAINED_CANDIDATES)
+    throw Error("Retained or interrupted candidate staging requires explicit inspection; no cleanup");
+  // Exclusive mkdir cannot replace even an empty pre-existing directory.
+  // Readers share the DB admission lock, and the metadata commit marker is
+  // written last. Crash-interrupted directories are retained and fail check.
+  fs.mkdirSync(final,{mode:0o700});
+  const stage=final,st=privateCandidateDir(stage);
+  let published=false;
+  try{
+    for(const name of names){
+      if(sha256(payload[name])!==meta.manifest[name])throw Error("Candidate file checksum mismatch: "+name);
+      writeCandidateFile(stage,name,payload[name]);
+    }
+    writeCandidateFile(stage,"candidate.json",Buffer.from(JSON.stringify(meta)));
+    published=true;
+    checkCandidate(stage,scope,meta);
+    syncCandidateDir(stage);syncCandidateDir(root);
+    writeCandidateFile(root,marker,Buffer.from(JSON.stringify(meta)));
+    syncCandidateDir(root);
+    return committed(meta);
+  }catch(error){
+    // Only our own private, unpromoted temporary stage is disposable.
+    // A committed directory or an uncertain/external path is never removed.
+    if(!published&&exists(stage)){
+      const now=fs.lstatSync(stage);
+      if(now.dev===st.dev&&now.ino===st.ino&&now.isDirectory()){
+        fs.rmSync(stage,{recursive:true,force:false});syncCandidateDir(root);
+      }
+    }
+    if(published)throw Object.assign(Error("Candidate staging may be committed; inspect exact epoch and intent"),{uncertain:true});
+    throw error;
+  }
+}
 function exchange(target, port, payload) {
   const script = fs.readFileSync(
     path.join(__dirname, "remote-bootstrap.py"),
@@ -307,6 +454,7 @@ module.exports = {
   remoteRpc,
   runtimeManifest:()=>bundle().manifest,
   runtimeFingerprint,
+  stagedCandidate,
   PRIOR_218,
   executeRemote,
 };

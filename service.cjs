@@ -1280,6 +1280,18 @@ function maintenanceService(db,method,data,context) {
   if(method==="maintenance.peek")return {nodeId:node,runtime,epoch:epoch?{id:epoch.id}:null,admissionSealed:!!epoch,upgradeSupported:false};
   if(method==="maintenance.status")return report();
   if(data.nodeId!==node||data.runtime!==runtime)throw Error("Exact maintenance node and current runtime required");
+  if(method==="maintenance.candidateStage"||method==="maintenance.candidateStatus"){
+    if(!epoch||epoch.id!==data.epochId||epoch.runtime!==runtime)
+      throw Error("Exact live sealed maintenance epoch required for inactive candidate");
+    const key=db.prepare("SELECT nodeId,publicKey FROM server_identity WHERE id=1").get();
+    const serverFingerprint=key&&serverIdentity.fingerprint(key.publicKey);
+    if(!key||key.nodeId!==node||!context.channelFingerprint||
+      context.channelFingerprint!==serverFingerprint||data.serverFingerprint!==serverFingerprint)
+      throw Error("Candidate requires same-session independently pinned Server identity");
+    if(Object.values(maintenanceBlockers(db)).some(n=>n!==0))
+      throw Error("Sealed node has unresolved application work; candidate validation refused");
+    return require("./remote-daemon.cjs").stagedCandidate(method,data,{epochId:epoch.id,nodeId:node,runtime,serverFingerprint},serviceDir());
+  }
   if(method==="maintenance.seal"){
     if(typeof data.key!=="string"||!/^[\w.-]{1,160}$/.test(data.key))throw Error("Durable maintenance request key required");
     const prior=db.prepare("SELECT * FROM maintenance_epochs WHERE requestKey=?").get(data.key);

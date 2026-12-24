@@ -260,3 +260,63 @@ node unaffected, sealed draft retention, and explicit exact release. The
 original scoped cross-node Electron fixture then runs unchanged.
 Reproduce with
 `UWA_MAINTENANCE_FENCE=1 UWA_MAINTENANCE_GUI=1 UWA_SCOPED_PEER_GUI=1 UWA_HEADLESS=1 RUNNER_TEMP="$PWD" bash checks/scoped-peer-ssh-ci.sh`.
+
+### Staged inactive candidate byte validation (no upgrade)
+
+The matching new Linux runtime exposes typed `maintenance.candidateStage` and
+`maintenance.candidateStatus` on the authenticated persistent Server
+channel. The signed current hello includes the fingerprint of the actual
+Server key signing that session; the desktop checks it against its
+independent pin. Candidate operations require this same channel identity,
+the exact active sealed epoch, node and current runtime, and recheck
+application blockers in the same SQLite write transaction. The 2.0.18
+predecessor bridge does not expose these operations.
+
+The current owner CLI accepts an explicitly selected local JSON file:
+
+```sh
+uwa server candidate-status --ssh HOST --node NODE --epoch EPOCH
+uwa server candidate-stage --ssh HOST --node NODE --epoch EPOCH \
+  --key DURABLE_INTENT --candidate-file /path/to/bundle.json
+```
+
+The bundle has exactly four fields: `sourceRevision` (declared 40/64-digit
+Git hash, **not independently verified Git provenance**), `candidateRuntime`
+(SHA-256 of the sorted manifest), `manifest` (complete fixed runtime basename
+inventory, SHA-256 per file), and `files` (those exact UTF-8 source strings).
+The candidate runtime must differ from the running one. It is an integrity
+check only, not a signature, trust, syntax, behavior or compatibility review.
+The existing 400 KiB encrypted frame limit and 350 KiB total candidate-byte
+limit are intentional; larger or changed-inventory bundles fail closed.
+
+The Server reserves one private inactive directory under
+`~/.uwa/maintenance-candidates` per exact epoch via exclusive mkdir (no
+rename-overwrite), writes fixed no-follow exclusively created 0600 files,
+checks complete inventory, size and byte SHA-256, fsyncs the private
+directory, then records a separate immutable exact-intent receipt. Neither
+half alone indicates success. Exact same key/manifest/bytes replay verifies
+both halves and returns the same receipt; new keys, changed bytes, wrong
+scope, symlinks, partial/missing/corrupted intent, or tampered staged bytes
+cannot replace the candidate. A caught failure before commitment cleans only
+its own private partial directory, never an unknown or committed candidate.
+Interrupted/uncertain bytes are retained for explicit inspection. At most
+eight retained epochs; no automatic deletion. Released epochs cannot be
+used to validate a candidate. No command executes candidate code, exchanges
+or replaces runtime directories, stops a daemon, migrates SQLite, alters
+the active Server identity, or claims OS quiescence/upgrade support.
+
+Actual two disposable SSH nodes validated wrong node/key/epoch/manifest/size
+and failed late-file cleanup; an independently authenticated second desktop
+lost an accepted IPC reply, a separate pinned CLI recovered the same
+immutable candidate by exact key, and altered bytes/missing or corrupt
+receipt, file/root symlink and other node misuse were refused. Active runtime
+manifest, resident daemon PIDs, Server keys and the sealed SQLite byte digest
+were unchanged. Explicit epoch release makes candidate validation stale, not
+an upgrade. Reproduce:
+```sh
+UWA_MAINTENANCE_FENCE=1 UWA_CANDIDATE_STAGE=1 RUNNER_TEMP="$PWD" bash checks/scoped-peer-ssh-ci.sh
+```
+A future supported exchange still requires externally trusted source/build
+provenance, fully authenticated finalization authorization, exclusion of
+unsupported old processes, OS session/filesystem quiescence, atomic swap
+and health/rollback. None is implemented by this candidate receipt.

@@ -34,6 +34,7 @@ const assertCliFails=(fn,re)=>assert.throws(fn,e=>re.test(e.stdout?.toString()||
   }
   const {a,b}=address;assert.notEqual(a.binding.nodeId,b.binding.nodeId);
   if(process.env.UWA_MAINTENANCE_FENCE==="1")await require("./maintenance-fence.cjs")({a,owner,cli,wait,dir});
+  if(process.env.UWA_CANDIDATE_STAGE==="1")await require("./candidate-stage.cjs")({a,b,owner,cli,dir});
   const call=(side,method,extra={})=>backend.request({op:"remotePeer"+method,target:side.ssh,root:side.binding.root,binding:side.binding,...extra});
   // An unpinned endpoint is never eligible for compatibility fallback, even
   // though the renderer normally persists a separate required flag.

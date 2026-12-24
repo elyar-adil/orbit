@@ -15,8 +15,8 @@ CREATE TABLE IF NOT EXISTS server_pin_history (
 );
 `;
 const PROTOCOL=1;
-const READS=["maintenance.status","server.status","node.info","workspace.inspect","primary.desktopCatalog","primary.desktopView","peer.desktopRoutes","peer.desktopGet","peer.deliveryReceipt"];
-const MUTATIONS=["maintenance.seal","maintenance.release","primary.desktopTaskCreate","primary.queueEnqueue","primary.queueWithdraw","primary.queueStop","primary.queueResume","peer.desktopOffer","peer.desktopAuthorize","peer.desktopActivate","peer.desktopRevoke","peer.delivery"];
+const READS=["maintenance.candidateStatus","maintenance.status","server.status","node.info","workspace.inspect","primary.desktopCatalog","primary.desktopView","peer.desktopRoutes","peer.desktopGet","peer.deliveryReceipt"];
+const MUTATIONS=["maintenance.candidateStage","maintenance.seal","maintenance.release","primary.desktopTaskCreate","primary.queueEnqueue","primary.queueWithdraw","primary.queueStop","primary.queueResume","peer.desktopOffer","peer.desktopAuthorize","peer.desktopActivate","peer.desktopRevoke","peer.delivery"];
 const CAPABILITIES=[...READS,...MUTATIONS].sort();
 const id=s=>typeof s==="string"&&/^[\w-]{1,100}$/.test(s);
 const nonce=s=>typeof s==="string"&&/^[a-f0-9]{64}$/.test(s);
@@ -66,7 +66,7 @@ function service(db,method,data,actor,deps){
       throw Error("Remote server challenge identity or runtime mismatch");
     const key=ownKey(db,nodeId);
     x25519Public(data.clientPublicKey);x25519Public(data.serverPublicKey);
-    const hello={protocol:PROTOCOL,nodeId,runtime,capabilities:CAPABILITIES,
+    const hello={protocol:PROTOCOL,nodeId,runtime,capabilities:CAPABILITIES,serverFingerprint:fingerprint(key.publicKey),
       clientNonce:data.clientNonce,serverNonce:randomBytes(32).toString("hex"),
       clientPublicKey:data.clientPublicKey,serverPublicKey:data.serverPublicKey,daemonReady:true};
     return {hello,signature:sign(null,Buffer.from(JSON.stringify(hello)),key.privateKey).toString("hex")};
@@ -104,7 +104,8 @@ function verifyHello(message,pin,runtime,clientNonce,clientPublicKey,expectedCap
   const h=message?.hello,s=message?.signature;
   if(!h||h.protocol!==PROTOCOL||h.nodeId!==pin.nodeId||h.runtime!==runtime||h.clientNonce!==clientNonce||
      !nonce(h.serverNonce)||h.clientPublicKey!==clientPublicKey||h.daemonReady!==true||!same(h.capabilities,expectedCapabilities)||
-     typeof s!=="string"||!/^[a-f0-9]{128}$/.test(s)||fingerprint(pin.publicKey)!==pin.fingerprint)
+     typeof s!=="string"||!/^[a-f0-9]{128}$/.test(s)||fingerprint(pin.publicKey)!==pin.fingerprint||
+     (expectedCapabilities.includes("maintenance.candidateStage")&&h.serverFingerprint!==pin.fingerprint))
     throw Error("Remote server handshake node/key/version/capability mismatch");
   x25519Public(h.serverPublicKey);
   if(!verify(null,Buffer.from(JSON.stringify(h)),publicKey(pin.publicKey),Buffer.from(s,"hex")))
