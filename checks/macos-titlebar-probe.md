@@ -118,3 +118,24 @@ state through the packaged Bot CLI. Only after actual GUI boot is proved does
 it execute the separate signed bundled Node/PTY/IPC smoke and verify alignment.
 Welcome does not start the detached daemon; absent daemon.json is recorded
 as not-started, not a false cleanup failure.
+
+## Native text extraction recheck on the same corrected package
+
+The first y=28 candidate's exact native launch and GUI-created private DB
+passed, but WKWebView exposed a 140-node AX tree without the expected plain
+welcome/Bots strings; the old probe stopped before actual pixel capture.
+The corrected diagnostic retains WindowServer expanded PNG immediately,
+saves bounded AX role/text/attributed-string observations and uses Apple's
+on-device Vision OCR over that exact window PNG in Simplified Chinese and
+English. Either genuine text source must show the actual welcome and Bots
+labels; an observed backend error in either fails. It is not enough to
+have an empty/error-free AX tree. The private DB, same-state CLI and packaged
+Node/PTY tests remain mandatory; actual expanded/collapsed/restored geometry
+is measured before the final visible-text assertion so a text extraction
+failure can never again conceal measured native alignment.
+
+The manual `native-titlebar-preview17-recheck.yml` consumes only the
+unchanged signed package from source 98e3e3a, original run 51571482971 and
+Mac artifact 17762876489; verifies successful compile/sign/upload and the
+only failed native acceptance step, and reuses both exact archive hashes.
+It never recompiles or publishes.

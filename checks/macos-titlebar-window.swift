@@ -2,6 +2,7 @@ import AppKit
 import ApplicationServices
 import CoreGraphics
 import Foundation
+import Vision
 
 // Probe only the app spawned by the Python fixture. No permission prompts,
 // no full-display capture, and no events posted to another app or the session.
@@ -48,7 +49,38 @@ func axButton(_ app: AXUIElement, _ point: CGPoint, _ expected: String) -> AXUIE
     }
     return nil
 }
+func visibleText(_ value: CFTypeRef?) -> String? {
+    if let string = value as? String { return string }
+    if let attributed = value as? NSAttributedString { return attributed.string }
+    return nil
+}
 let args = CommandLine.arguments
+// Read only the actual window image saved by the probe. Vision processes on
+// the hosted Mac, not via any external OCR service or renderer mock.
+if args.count == 3 && args[1] == "ocr" {
+    let file = URL(fileURLWithPath: args[2])
+    let request = VNRecognizeTextRequest()
+    request.recognitionLevel = .accurate
+    request.usesLanguageCorrection = true
+    do {
+        let supported = try request.supportedRecognitionLanguages()
+        let languages = ["zh-Hans", "en-US"].filter { supported.contains($0) }
+        guard !languages.isEmpty else {
+            emit(["status": "unavailable", "reason": "Vision has no Simplified Chinese or English recognition"])
+        }
+        request.recognitionLanguages = languages
+        try VNImageRequestHandler(url: file, options: [:]).perform([request])
+        let lines: [[String: Any]] = (request.results ?? []).prefix(150).compactMap { observation in
+            guard let text = observation.topCandidates(1).first else { return nil }
+            return ["text": String(text.string.prefix(240)), "confidence": Double(text.confidence),
+                    "bounds": [Double(observation.boundingBox.minX), Double(observation.boundingBox.minY),
+                               Double(observation.boundingBox.width), Double(observation.boundingBox.height)]]
+        }
+        emit(["status": "available", "languages": languages, "lines": lines])
+    } catch {
+        emit(["status": "unavailable", "reason": "Vision OCR failed: " + String(describing: error)])
+    }
+}
 // LaunchServices starts the app independently of /usr/bin/open. Find only
 // the newly extracted bundle by its exact canonical bundle URL, not its name.
 if args.count == 3 && args[1] == "find" {
@@ -92,24 +124,31 @@ if args[1] == "health" && args.count == 4 {
     let root = AXUIElementCreateApplication(pid)
     _ = AXUIElementSetMessagingTimeout(root, 1.0)
     var nodes = [root], cursor = 0
-    var welcome = false, bots = false, errors: [String] = []
-    while cursor < nodes.count && cursor < 280 {
+    var records: [[String: Any]] = []
+    while cursor < nodes.count && cursor < 320 {
         let item = nodes[cursor]
         cursor += 1
-        let texts = [kAXTitleAttribute as String, kAXDescriptionAttribute as String, kAXValueAttribute as String]
-            .compactMap { attribute(item, $0) as? String }
-        for value in texts {
-            if value.contains("从哪里开始") { welcome = true }
-            if value == "Bots" || value.contains("Bots 工作台") || value.contains("还没有 Bots") { bots = true }
-            for problem in ["Service API 暂不可用", "桌面后台已断开"] where value.contains(problem) {
-                if !errors.contains(problem) { errors.append(problem) }
+        var texts: [String] = []
+        for key in [kAXTitleAttribute as String, kAXDescriptionAttribute as String,
+                    kAXValueAttribute as String, kAXHelpAttribute as String,
+                    kAXRoleDescriptionAttribute as String, kAXIdentifierAttribute as String] {
+            if let value = visibleText(attribute(item, key)), !value.isEmpty {
+                let clipped = String(value.prefix(240))
+                if !texts.contains(clipped) { texts.append(clipped) }
             }
         }
-        if let children = attribute(item, kAXChildrenAttribute as String) as? [AXUIElement] {
-            nodes.append(contentsOf: children.prefix(max(0, 280 - nodes.count)))
+        let role = visibleText(attribute(item, kAXRoleAttribute as String)) ?? ""
+        if !texts.isEmpty || !role.isEmpty {
+            records.append(["role": role, "texts": texts])
+        }
+        let children = attribute(item, kAXChildrenAttribute as String) as? [AXUIElement]
+        let visible = children?.isEmpty == false ? children : (attribute(item, kAXVisibleChildrenAttribute as String) as? [AXUIElement])
+        let contents = visible?.isEmpty == false ? visible : (attribute(item, "AXContents") as? [AXUIElement])
+        if let contents = contents {
+            nodes.append(contentsOf: contents.prefix(max(0, 320 - nodes.count)))
         }
     }
-    emit(["status": "available", "welcome": welcome, "bots": bots, "errors": errors, "examined": cursor])
+    emit(["status": "available", "records": records, "examined": cursor])
 }
 // Action uses the measured icon center, not an unverified coordinate chosen at
 // runtime. Validate the same window ID, hit target and explicit prior label.

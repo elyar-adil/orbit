@@ -1,0 +1,132 @@
+name: Preview 17 native service and titlebar recheck (exact signed package)
+
+# Manual-only evidence collection. One standard ARM64 runner, no package
+# compilation, no re-signing, no release or tag write permission.
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: uwa-preview17-native-service-proof
+  cancel-in-progress: false
+env:
+  SOURCE_SHA: 98e3e3a9bd3ac38f6710ae6ebedb218462cc117a
+  ORIGINAL_RUN: '51571482971'
+  ORIGINAL_MAC_JOB: '159392524184'
+  MAC_ARTIFACT: '17762876489'
+  ACTIONS_ZIP_SHA256: 2247c33305cecd1b05467d1af173ecefff72c9b1b97f99e68016637030f413f4
+  PACKAGE_SHA256: a4acb89e05851465178171a5d3ae5ae0b90949f065368b8c94eacc2b6b83af61
+jobs:
+  probe:
+    if: github.ref == 'refs/heads/main' && github.repository == 'elyar-adil/uwa'
+    runs-on: macos-26
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Verify pinned original run, job and artifact, then download identical ZIP
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(uname -s)" = Darwin
+          test "$(uname -m)" = arm64
+          test "$GITHUB_REPOSITORY" = elyar-adil/uwa
+          mkdir native-provenance
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$ORIGINAL_RUN" > native-provenance/run.json
+          gh api "repos/$GITHUB_REPOSITORY/actions/jobs/$ORIGINAL_MAC_JOB" > native-provenance/job.json
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$ORIGINAL_RUN/jobs?filter=latest&per_page=100" > native-provenance/jobs.json
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$MAC_ARTIFACT" > native-provenance/artifact.json
+          python - <<'PY'
+          import json, os
+          from pathlib import Path
+          root = Path("native-provenance")
+          run, job, art = (json.loads((root / f"{name}.json").read_text()) for name in ("run", "job", "artifact"))
+          sha = os.environ["SOURCE_SHA"]
+          assert run["id"] == int(os.environ["ORIGINAL_RUN"])
+          assert run["head_sha"] == sha and run["head_branch"] == "main"
+          assert run["repository"]["full_name"] == "elyar-adil/uwa"
+          assert run["name"] == "Publish verified desktop preview"
+          assert run["path"] == ".github/workflows/auto-preview-release.yml"
+          assert run["status"] == "completed" and run["conclusion"] == "failure"
+          jobs = json.loads((root / "jobs.json").read_text())
+          assert jobs["total_count"] == len(jobs["jobs"]) == 6
+          decisions = {item["name"]: item["conclusion"] for item in jobs["jobs"] if item["status"] == "completed"}
+          assert decisions == {
+              "prepare": "success", "verify / linux": "success",
+              "build / build (windows-latest, windows-x64, nsis)": "success",
+              "build / build (ubuntu-22.04, linux-x64, deb)": "success",
+              "build / build (macos-26, mac-arm64, app)": "failure",
+              "publish": "skipped",
+          }
+          assert job["id"] == int(os.environ["ORIGINAL_MAC_JOB"]) and job["run_id"] == run["id"]
+          assert job["head_sha"] == sha and job["status"] == "completed" and job["conclusion"] == "failure"
+          assert job["name"] == "build / build (macos-26, mac-arm64, app)"
+          steps = job["steps"]
+          # The exact signed package built and uploaded successfully. Only
+          # recheck the failed real UI acceptance; never accept a failed build.
+          def has(name, conclusion):
+              return any(step["name"] == name and step["status"] == "completed" and step["conclusion"] == conclusion for step in steps)
+          assert has("Run set -o pipefail", "success")
+          assert has("Run app=src-tauri/target/release/bundle/macos/Uwa.app", "success")
+          assert has("Run actions/upload-artifact@v4", "success")
+          assert has("Verify native macOS service health and titlebar geometry (no rebuild)", "failure")
+          assert all(step["conclusion"] != "failure" or step["name"] == "Verify native macOS service health and titlebar geometry (no rebuild)" for step in steps)
+          assert art["id"] == int(os.environ["MAC_ARTIFACT"]) and art["name"] == "mac-arm64"
+          assert not art["expired"] and art["workflow_run"]["id"] == run["id"]
+          assert art["workflow_run"]["head_sha"] == sha
+          assert art["digest"] == "sha256:" + os.environ["ACTIONS_ZIP_SHA256"]
+          assert art["size_in_bytes"] == 45015804
+          print("Verified exact previously built source, native job and artifact digest.")
+          PY
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$MAC_ARTIFACT/zip" > artifact.zip
+          printf '%s  artifact.zip\n' "$ACTIONS_ZIP_SHA256" | shasum -a 256 -c -
+          python - <<'PY'
+          import hashlib, json, os, plistlib, zipfile
+          from pathlib import Path
+          with zipfile.ZipFile("artifact.zip") as outer:
+              assert outer.namelist() == ["Uwa-tauri-mac-arm64.zip"]
+              assert outer.testzip() is None
+              inner = outer.read("Uwa-tauri-mac-arm64.zip")
+          assert hashlib.sha256(inner).hexdigest() == os.environ["PACKAGE_SHA256"]
+          package = Path("Uwa-tauri-mac-arm64.zip")
+          package.write_bytes(inner)
+          with zipfile.ZipFile(package) as app:
+              assert app.testzip() is None
+              plist = plistlib.loads(app.read("Uwa.app/Contents/Info.plist"))
+              assert plist["CFBundleIdentifier"] == "studio.orbit.desktop"
+              assert plist["CFBundleExecutable"] == "uwa"
+              assert plist["CFBundleShortVersionString"] == "2.0.16"
+              for path in ("MacOS/uwa", "Resources/sidecar/node", "Resources/sidecar/sidecar.cjs",
+                           "Resources/sidecar/cli.cjs", "Resources/sidecar/node_modules/node-pty/prebuilds/darwin-arm64/pty.node",
+                           "Resources/sidecar/node_modules/node-pty/prebuilds/darwin-arm64/spawn-helper"):
+                  assert "Uwa.app/Contents/" + path in app.namelist()
+          print("Verified identical inner signed package:", hashlib.sha256(inner).hexdigest())
+          Path("native-provenance/retry.json").write_text(json.dumps({
+              "source": os.environ["SOURCE_SHA"], "original_run": int(os.environ["ORIGINAL_RUN"]),
+              "original_job": int(os.environ["ORIGINAL_MAC_JOB"]), "artifact_id": int(os.environ["MAC_ARTIFACT"]),
+              "outer_artifact_sha256": os.environ["ACTIONS_ZIP_SHA256"], "inner_package_sha256": os.environ["PACKAGE_SHA256"],
+              "diagnostic_workflow_sha": os.environ["GITHUB_SHA"], "diagnostic_run_id": int(os.environ["GITHUB_RUN_ID"]),
+          }, indent=2) + "\n")
+          PY
+      - name: Launch exact package normally from a canonical real path and measure native titlebar
+        shell: bash
+        run: |
+          set -euo pipefail
+          python checks/macos-titlebar-probe.test.py
+          python checks/macos-titlebar-probe.py Uwa-tauri-mac-arm64.zip --source "$SOURCE_SHA" --output mac-titlebar-probe
+      - name: Upload native screenshots, stdout/stderr, scoped crash evidence and exact provenance
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-preview17-service-titlebar-recheck
+          if-no-files-found: warn
+          path: |
+            mac-titlebar-probe/
+            native-provenance/

@@ -97,6 +97,20 @@ class ProbeTest(unittest.TestCase):
         with self.assertRaises(probe["ProbeFailure"]):
             probe["assert_aligned"](self.measure(shifted_name=True))
 
+    def test_actual_visible_health_sources_and_fail_closed(self):
+        ax_partial = {"status": "available", "records": [{"role": "AXWebArea", "texts": [""]}]}
+        ocr = {"status": "available", "lines": [{"text":"从哪里开始？", "confidence":0.99},
+                {"text":"Bots 0", "confidence":0.93}]}
+        self.assertTrue(probe["visible_health"](ax_partial, ocr)["passed"])
+        self.assertEqual(probe["visible_health"](ax_partial, ocr)["sources"], ["VisionOCR"])
+        ax = {"records":[{"texts":["从哪里开始？"]},{"texts":["还没有 Bots"]}]}
+        self.assertTrue(probe["visible_health"](ax, {})["passed"])
+        self.assertFalse(probe["visible_health"](ax_partial, {})["passed"])
+        error = {"records":[{"texts":["Service API 暂不可用：undefined"]}]}
+        self.assertFalse(probe["visible_health"](error, ocr)["passed"])
+        self.assertFalse(probe["visible_health"](ax, {"lines":[{"text":"桌面后台已断开", "confidence":0.99}]})["passed"])
+        self.assertFalse(probe["visible_health"]({}, {"lines":[{"text":"Where to start", "confidence":0.9}]})["passed"])
+
     def test_unsupported_host_not_pass(self):
         report = {}
         if probe["sys"].platform != "darwin":

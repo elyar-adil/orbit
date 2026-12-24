@@ -19,6 +19,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import unicodedata
 import time
 import zlib
 
@@ -163,6 +164,29 @@ def measure(path, window):
     return {"png_size": [width, height], "scale": scale, "lights": lights,
             "toggle": toggle, "swallow": logo, "wordmark": name,
             "sidebar_heading_ink": round(sidebar_ink, 1)}
+
+
+def visible_health(ax, ocr):
+    """Accept actual text from AX or on-device OCR, not expected mock labels."""
+    def normalized(text):
+        return "".join(c for c in unicodedata.normalize("NFKC", str(text)).casefold() if c.isalnum())
+    def flags(texts):
+        items = [normalized(x) for x in texts if x]
+        combined = "".join(items)
+        welcome = (any(x in combined for x in ("从哪里开始", "wheretostart", "wheredoistart", "wheretobegin"))
+                   or ("打开本地文件夹" in combined and "ssh远程连接" in combined)
+                   or ("openlocalfolder" in combined and ("sshremoteconnection" in combined or "connectoverssh" in combined)))
+        bots = (any(re.fullmatch(r"bots[0-9o]*", item) for item in items)
+                or any(x in combined for x in ("还没有bots", "bots工作台", "nobots", "createyourfirstbot")))
+        errors = [label for label in ("serviceapi暂不可用", "桌面后台已断开", "serviceapiunavailable", "desktopbackenddisconnected")
+                  if label in combined]
+        return {"welcome": welcome, "bots": bots, "errors": errors}
+    ax_flags = flags(text for record in ax.get("records", []) for text in record.get("texts", []))
+    ocr_flags = flags(line["text"] for line in ocr.get("lines", []) if line.get("confidence", 0) >= 0.35)
+    evidence = [kind for kind, f in (("AX", ax_flags), ("VisionOCR", ocr_flags)) if f["welcome"] and f["bots"]]
+    errors = sorted(set(ax_flags["errors"] + ocr_flags["errors"]))
+    return {"passed": bool(evidence) and not errors, "sources": evidence, "errors": errors,
+            "ax": ax_flags, "ocr": ocr_flags}
 
 
 def assert_aligned(data):
@@ -415,48 +439,6 @@ def native_probe(archive, source, output, report):
             window = discovery["window"]
             report["window_server"] = discovery
             window_id = window["id"]
-            # Do not create this DB via CLI before verifying the actual
-            # welcome UI's bot.import IPC. The fixture's fresh state directory
-            # was empty and private; only the launched GUI could create it.
-            db = state / "state.sqlite"
-            deadline = time.monotonic() + 12
-            while not db.is_file() and time.monotonic() < deadline:
-                require(child.poll() is None, "app exited before initial service import")
-                time.sleep(0.3)
-            require(db.is_file() and not db.is_symlink(), "actual GUI boot did not initialize private service DB")
-            require(stat.S_IMODE(db.stat().st_mode) == 0o600 and db.stat().st_uid == os.getuid(),
-                    "GUI-created service database must be mode 0600 and owned by fixture account")
-            with sqlite3.connect(db.as_uri() + "?mode=ro", uri=True, timeout=5) as connection:
-                tables = {row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-                require({"profiles", "service_meta", "primary_sessions"} <= tables, "GUI-created DB lacks expected service schema")
-                require(connection.execute("SELECT COUNT(*) FROM profiles").fetchone()[0] == 0,
-                        "isolated GUI fixture unexpectedly contains profiles")
-            health = helper_call("health", child.pid, window_id)
-            report["native_accessibility_health"] = health
-            if health.get("status") == "unavailable":
-                raise ProbeUnavailable(health["reason"])
-            require(health.get("status") == "available" and health.get("welcome") and health.get("bots") and not health.get("errors"),
-                    f"actual native welcome/Service API unready: {health}")
-            report["initial_gui_service_import"] = {"status": "passed", "state_mode": "0700", "db_mode": "0600",
-                "schema": sorted({"profiles", "service_meta", "primary_sessions"}), "profiles": 0, "welcome_visible": True}
-            # Now and only now prove the identical packaged Node can read
-            # this GUI-created state through its real CLI service route.
-            cli = subprocess.run([str(resources / "sidecar/node"), str(resources / "sidecar/cli.cjs"), "bot", "list"],
-                                 env=env, cwd=work, timeout=12, capture_output=True, text=True)
-            (output / "bundled-bot-list.log").write_text(cli.stdout + "\n" + cli.stderr)
-            require(cli.returncode == 0, f"same GUI state service read failed: {cli.stderr[-1500:]}")
-            require(json.loads(cli.stdout) == [], "same GUI state has unexpected Bot list")
-            report["same_gui_state_service_read"] = "passed"
-            # Separate sidecar fixture checks the actual signed bundle's
-            # request protocol, SQLite, Node native PTY round trip (not an
-            # unbundled build-stage substitute), in its own isolated state.
-            smoke = subprocess.run([str(resources / "sidecar/node"), str(Path(__file__).resolve().with_name("sidecar-smoke.cjs")),
-                                    str(resources / "sidecar")], env=env, cwd=work, timeout=30,
-                                   capture_output=True, text=True)
-            (output / "bundled-sidecar-smoke.log").write_text(smoke.stdout + "\n" + smoke.stderr)
-            require(smoke.returncode == 0 and "Uwa backend and terminal passed" in smoke.stdout,
-                    f"packaged sidecar smoke failed: {smoke.stderr[-1500:]}")
-            report["packaged_sidecar_ipc_pty"] = "passed"
             def screenshot(label, expected_sidebar):
                 path = output / (label + ".png")
                 deadline = time.monotonic() + 15
@@ -491,6 +473,57 @@ def native_probe(archive, source, output, report):
                     raise ProbeUnavailable(f"WindowServer window-only capture unavailable: {last_error}")
                 raise ProbeFailure(f"actual {label} capture did not show expected UI: {last_error}")
             expanded = screenshot("expanded", True)
+            # The real WindowServer image is retained before any AX/health
+            # assertion. WebKit may expose a partial/attributed AX tree; Vision
+            # reads the exact captured pixels independently, no waiver.
+            try:
+                health = helper_call("health", child.pid, window_id)
+            except (subprocess.SubprocessError, ValueError, OSError) as error:
+                health = {"status": "unavailable", "reason": str(error)}
+            (output / "native-ax-tree.json").write_text(json.dumps(health, ensure_ascii=False, indent=2) + "\n")
+            report["native_accessibility_health"] = {k:v for k,v in health.items() if k != "records"}
+            try:
+                ocr = helper_call("ocr", output.resolve() / "expanded.png")
+            except (subprocess.SubprocessError, ValueError, OSError) as error:
+                ocr = {"status": "unavailable", "reason": str(error)}
+            (output / "native-window-ocr.json").write_text(json.dumps(ocr, ensure_ascii=False, indent=2) + "\n")
+            report["native_visible_health"] = visible_health(health, ocr)
+            # Do not create this DB via CLI before verifying the actual
+            # welcome UI's bot.import IPC. The fixture's fresh state directory
+            # was empty and private; only the launched GUI could create it.
+            db = state / "state.sqlite"
+            deadline = time.monotonic() + 12
+            while not db.is_file() and time.monotonic() < deadline:
+                require(child.poll() is None, "app exited before initial service import")
+                time.sleep(0.3)
+            require(db.is_file() and not db.is_symlink(), "actual GUI boot did not initialize private service DB")
+            require(stat.S_IMODE(db.stat().st_mode) == 0o600 and db.stat().st_uid == os.getuid(),
+                    "GUI-created service database must be mode 0600 and owned by fixture account")
+            with sqlite3.connect(db.as_uri() + "?mode=ro", uri=True, timeout=5) as connection:
+                tables = {row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+                require({"profiles", "service_meta", "primary_sessions"} <= tables, "GUI-created DB lacks expected service schema")
+                require(connection.execute("SELECT COUNT(*) FROM profiles").fetchone()[0] == 0,
+                        "isolated GUI fixture unexpectedly contains profiles")
+            report["initial_gui_service_import"] = {"status": "passed", "state_mode": "0700", "db_mode": "0600",
+                "schema": sorted({"profiles", "service_meta", "primary_sessions"}), "profiles": 0}
+            # Now and only now prove the identical packaged Node can read
+            # this GUI-created state through its real CLI service route.
+            cli = subprocess.run([str(resources / "sidecar/node"), str(resources / "sidecar/cli.cjs"), "bot", "list"],
+                                 env=env, cwd=work, timeout=12, capture_output=True, text=True)
+            (output / "bundled-bot-list.log").write_text(cli.stdout + "\n" + cli.stderr)
+            require(cli.returncode == 0, f"same GUI state service read failed: {cli.stderr[-1500:]}")
+            require(json.loads(cli.stdout) == [], "same GUI state has unexpected Bot list")
+            report["same_gui_state_service_read"] = "passed"
+            # Separate sidecar fixture checks the actual signed bundle's
+            # request protocol, SQLite, Node native PTY round trip (not an
+            # unbundled build-stage substitute), in its own isolated state.
+            smoke = subprocess.run([str(resources / "sidecar/node"), str(Path(__file__).resolve().with_name("sidecar-smoke.cjs")),
+                                    str(resources / "sidecar")], env=env, cwd=work, timeout=30,
+                                   capture_output=True, text=True)
+            (output / "bundled-sidecar-smoke.log").write_text(smoke.stdout + "\n" + smoke.stderr)
+            require(smoke.returncode == 0 and "Uwa backend and terminal passed" in smoke.stdout,
+                    f"packaged sidecar smoke failed: {smoke.stderr[-1500:]}")
+            report["packaged_sidecar_ipc_pty"] = "passed"
             assert_aligned(expanded)
             report["alignment_expanded"] = "passed"
             # Capture UI state before/after actual AXPress or a targeted
@@ -506,6 +539,12 @@ def native_probe(archive, source, output, report):
             m = report["measurements"]
             assert_fixed(m["expanded"], m["collapsed"], m["restored"])
             report["native_sidebar_toggle"] = "passed"
+            # Do not hide geometry behind an AX-only false negative. But
+            # both observed visible UI health and native geometry are required
+            # for the final PASS, with no permission or recognition waiver.
+            require(report["native_visible_health"]["passed"],
+                    f"actual native welcome/Service API unready: {report['native_visible_health']}")
+            report["initial_gui_service_import"]["welcome_visible"] = True
         finally:
             exited_early = child is None or child.poll() is not None
             if child:
