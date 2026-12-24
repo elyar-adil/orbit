@@ -33,6 +33,7 @@ const assertCliFails=(fn,re)=>assert.throws(fn,e=>re.test(e.stdout?.toString()||
     address[side]={ssh,key,binding:{nodeId,root,repoRoot:root,base:git(root,"rev-parse","HEAD"),branch:"main"},botId,primaryId:session.id};
   }
   const {a,b}=address;assert.notEqual(a.binding.nodeId,b.binding.nodeId);
+  if(process.env.UWA_MAINTENANCE_FENCE==="1")await require("./maintenance-fence.cjs")({a,owner,cli,wait,dir});
   const call=(side,method,extra={})=>backend.request({op:"remotePeer"+method,target:side.ssh,root:side.binding.root,binding:side.binding,...extra});
   // An unpinned endpoint is never eligible for compatibility fallback, even
   // though the renderer normally persists a separate required flag.
@@ -64,6 +65,22 @@ const assertCliFails=(fn,re)=>assert.throws(fn,e=>re.test(e.stdout?.toString()||
   await wait(()=>events().includes("offline"));
   assert.equal((await call(a,"Get",{id:first.id})).state,"pending");
   assert(!fs.existsSync(path.join(b.binding.root,"received-order")));
+  if(process.env.UWA_MAINTENANCE_FENCE==="1"){
+    const exact=["--node",b.binding.nodeId,"--runtime",require("../remote-daemon.cjs").runtimeFingerprint()];
+    const seal=owner("b","maintenance","seal",...exact,"--key","peer-receiver-seal");
+    assert(seal.admissionSealed);
+    const priorFrames=events().filter(x=>x==="encrypted-frame").length;
+    rm("offline");
+    await wait(()=>events().filter(x=>x==="encrypted-frame").length>priorFrames);
+    await pause(500);
+    assert(!fs.existsSync(path.join(b.binding.root,"received-order")));
+    assert.equal(owner("b","peer","receipt",first.id,"--route-id",d.id),null,"sealed receiver did not admit peer message");
+    assert((await call(a,"Get",{id:first.id})).state==="pending");
+    // Keep the source temporarily offline while explicitly releasing, then
+    // run the original encrypted reply-loss recovery deterministically.
+    touch("offline");
+    owner("b","maintenance","release",seal.epoch.id,...exact);
+  }
   touch("drop-reply");
   rm("offline");
   channel.closeAll();
@@ -78,6 +95,23 @@ const assertCliFails=(fn,re)=>assert.throws(fn,e=>re.test(e.stdout?.toString()||
   assert(events().includes("encrypted-frame"));
   assert(events().includes("lost-reply"),"lost a real encrypted receipt after actual submission");
   assert(!events().some(t=>["legacy","forbidden-legacy","plaintext","bad-greeting"].includes(t)));
+  if(process.env.UWA_MAINTENANCE_FENCE==="1"){
+    const runtime=require("../remote-daemon.cjs").runtimeFingerprint();
+    const exactA=["--node",a.binding.nodeId,"--runtime",runtime],exactB=["--node",b.binding.nodeId,"--runtime",runtime];
+    const sa=await wait(()=>{const st=owner("a","maintenance","status");return Object.values(st.blockers).every(n=>n===0)&&st});
+    const sb=await wait(()=>{const st=owner("b","maintenance","status");return Object.values(st.blockers).every(n=>n===0)&&st});
+    assert(!sa.admissionSealed&&!sb.admissionSealed);
+    const sealA=owner("a","maintenance","seal",...exactA,"--key","peer-source-seal");
+    const sealB=owner("b","maintenance","seal",...exactB,"--key","peer-completed-seal");
+    assert.equal((await call(a,"Offer",offer)).id,d.id,"same-key route replay read-only");
+    await assert.rejects(call(a,"Offer",{...offer,key:"sealed-new-offer"}),/REMOTE_UNCONFIRMED:.*admission sealed/);
+    await assert.rejects(call(a,"Revoke",{id:d.id}),/REMOTE_UNCONFIRMED:.*admission sealed/);
+    assert.equal((await call(a,"Get",{id:first.id})).state,"completed");
+    assert.equal(owner("b","peer","receipt",first.id,"--route-id",d.id).state,"completed","completed receipt readable while sealed");
+    owner("a","maintenance","release",sealA.epoch.id,...exactA);
+    owner("b","maintenance","release",sealB.epoch.id,...exactB);
+    console.log("PASS sealed actual peer delivery rejected, completed receipt and same-key offer retained, new offer/revoke fenced");
+  }
   owner("a","server","unpin","--ssh","source-owned-b","--node",b.binding.nodeId);
   const priorEvents=events().length;
   cli("bot","start",a.botId,"--root",a.binding.root,"--prompt","SCOPED_SEND_SECOND","--background","--key","scoped-second-task","--ssh",a.ssh,"--node",a.binding.nodeId);

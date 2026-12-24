@@ -169,3 +169,59 @@ exit. Reproduce the combined old SSH and desktop regression with
 This is Linux Electron/SSH evidence and native sidecar smoke, not macOS/Tauri
 desktop package or physical host verification. CI runs both scoped peer and
 old compatibility acceptance before any separately requested packaging.
+
+### Staged current-runtime durable application admission seal
+
+This is **not** an upgrade command or OS-exclusive quiescence proof. A Server
+which already runs this exact new runtime can be sealed by its OS-account
+owner's local terminal only:
+
+```sh
+uwa maintenance status
+uwa maintenance seal --node <exact-node-id> --runtime <exact-sha256> --key <unique-durable-key>
+uwa maintenance release <exact-epoch-id> --node <same-node-id> --runtime <same-sha256>
+```
+
+The owner must first resolve pending, running, cancelling, blocked, manual,
+unconfirmed and unknown work. Seal only observes, never force-cancels,
+deletes or alters tasks. It rejects when any durable task, primary queue,
+message, worker job, delegation, waiter, credential, unresolved peer outbox /
+inbound record or missing final task event remains. A new admission commits
+either before seal (visible to blocker checks) or after it (denied). The
+SQLite write transaction also gates schema initialization: a sealed existing
+schema executes no DDL. The durable seal epoch has no automatic expiry;
+a stale request key or old release cannot affect a newer epoch. The owner
+may release only the exact epoch at the exact runtime/node, never by a
+timeout or PID snapshot. No remote typed mutation or generic UI action for
+seal/release is exposed; the verified channel can report the current
+admission status and epoch.
+
+Every shared service transaction and internal tracked execution path meets
+the same SQLite `BEGIN IMMEDIATE` gate. While sealed non-maintenance
+transactions set SQLite `query_only`; no new profile, queue, primary, task,
+worker, delegation, route, key or message write can commit. Existing exact
+durable replays that require no write, signed completed receipts and reads
+are available. A refused write on the authenticated channel is reported
+uncertain (keep the exact key for reconciliation), rather than implying
+that a preceding same-key submission was definitely never accepted.
+Daemon background consumers cannot reserve or dispatch fresh work while
+the gate is sealed. The epoch does not authorize a runtime exchange.
+
+Reproduce:
+```sh
+UWA_MAINTENANCE_FENCE=1 UWA_SCOPED_PEER_GUI=1 UWA_HEADLESS=1 \
+  RUNNER_TEMP="$PWD" bash checks/scoped-peer-ssh-ci.sh
+```
+This uses two actual OpenSSH listener accounts and two independent desktop
+clients authenticated before the seal. It also tests a real task blocking
+seal, explicit cancellation/final event before sealing, accepted IPC answer
+discarded and recovered by exact key on the second channel, direct owner CLI
+and concurrent typed mutations denied, no sealed SQLite bytes changed, epoch preserved through an explicit same-runtime daemon restart,
+exact epoch releases and stale-key tombstones, independent encrypted peer
+delivery refused at a sealed receiver then same-packet completion after
+release, completed receipt and exact route replays retained while sealed.
+A full runtime exchange still requires an independently justified same-session
+authorization, exclusion of all unsupported old executables, complete OS
+process/channel and filesystem quiescence, safe atomic staging and health/
+rollback. The published exact 2.0.18 runtime cannot be retrofitted by this
+new application gate; its explicit compatibility mode remains available.

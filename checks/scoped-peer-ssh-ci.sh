@@ -134,6 +134,11 @@ const fs=require("node:fs"),cp=require("node:child_process");
 const uwa=(...args)=>JSON.parse(cp.execFileSync("uwa",args,{encoding:"utf8"}));
 let prompt="";
 process.stdin.setEncoding("utf8").on("data",s=>prompt+=s).on("end",()=>{
+  if(prompt.includes("MAINT_HOLD")){
+    fs.writeFileSync("maintenance-hold","1");
+    console.log(JSON.stringify({type:"text",sessionID:"maintenance-hold",part:{text:"MAINT_HOLD"}}));
+    setTimeout(()=>{},30000);return;
+  }
   const send=prompt.match(/SCOPED_SEND_([A-Z]+)/);
   if(send){
     const routes=uwa("peer","routes");

@@ -72,7 +72,12 @@ async function dispatch(method,data,node,runtime){
   if(require("./remote-daemon.cjs").runtimeFingerprint()!==runtime)
     throw Error("Installed server runtime changed during the verified channel; reconnect");
   const live=await liveStatus(runtime);
-  if(method==="server.status"){select(data,[]);return {nodeId:node,runtime,active:live.active,daemon:"running"};}
+  if(method==="server.status"){
+    select(data,[]);
+    const gate=service("maintenance.peek",{},{maintenanceOwner:true,expectedNode:node});
+    return {nodeId:node,runtime,active:live.active,daemon:"running",admissionSealed:gate.admissionSealed,
+      maintenanceEpoch:gate.admissionSealed?gate.epoch.id:null,upgradeSupported:false};
+  }
   if(method==="node.info"||method==="workspace.inspect"){
     select(data,method==="node.info"?[]:["root"]);
     const value=method==="node.info"?require("./nodes.cjs").nodeInfo():require("./nodes.cjs").workspaceInfo(data.root);
@@ -139,7 +144,7 @@ async function serve(clientNonce,clientPublicKey){
     // Each request completes independently, including a bounded local
     // daemon status check. Owner service transactions remain serialized.
     void dispatch(r.method,r.data,owner.nodeId,runtime).then(value=>send({id:r.id,value}))
-      .catch(error=>send({id:r.id,error:String(error.message||error).slice(0,1000)}))
+      .catch(error=>send({id:r.id,error:String(error.message||error).slice(0,1000),...(error.maintenanceFence?{uncertain:true}:{})}))
       .finally(()=>{active--;});
   },close);
   process.stdin.on("end",()=>{closing=true;stopLines();});

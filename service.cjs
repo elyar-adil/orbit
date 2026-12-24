@@ -90,8 +90,14 @@ function database() {
       );
   }
   const db = new DatabaseSync(file);
-  db.exec(`PRAGMA busy_timeout=5000;
-    CREATE TABLE IF NOT EXISTS profiles (id TEXT PRIMARY KEY, name TEXT COLLATE NOCASE NOT NULL UNIQUE, data TEXT NOT NULL);
+  try {
+    db.exec("PRAGMA busy_timeout=5000; BEGIN IMMEDIATE");
+    // The existing maintenance epoch is checked under the same transaction
+    // before any schema statement (even CREATE IF NOT EXISTS). An exact
+    // sealed runtime always has the complete schema it sealed; no DDL.
+    const hasEpochs=db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='maintenance_epochs'").get();
+    if(hasEpochs&&sealedEpoch(db))return db;
+    db.exec(`CREATE TABLE IF NOT EXISTS profiles (id TEXT PRIMARY KEY, name TEXT COLLATE NOCASE NOT NULL UNIQUE, data TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS deleted_profiles (id TEXT PRIMARY KEY);
     CREATE TABLE IF NOT EXISTS service_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS task_credentials (digest TEXT PRIMARY KEY, taskId TEXT NOT NULL UNIQUE REFERENCES tasks(id));
@@ -183,16 +189,36 @@ function database() {
   db.exec(memory.schema);
   db.exec(peers.schema);
   db.exec(serverIdentity.schema);
-  return db;
+  db.exec(`CREATE TABLE IF NOT EXISTS maintenance_epochs (
+    id TEXT PRIMARY KEY, requestKey TEXT NOT NULL UNIQUE, nodeId TEXT NOT NULL,
+    runtime TEXT NOT NULL, state TEXT NOT NULL CHECK(state IN ('sealed','released')),
+    created INTEGER NOT NULL, released INTEGER
+  );
+  CREATE UNIQUE INDEX IF NOT EXISTS maintenance_one_seal ON maintenance_epochs(state) WHERE state='sealed';`);
+    return db;
+  } catch(error) {
+    try{db.exec("ROLLBACK");}catch{}
+    db.close();throw error;
+  }
 }
-function withDb(fn) {
+function sealedEpoch(db) {
+  return db.prepare("SELECT * FROM maintenance_epochs WHERE state='sealed'").get()||null;
+}
+function fenceError() {
+  return Object.assign(Error("Server admission sealed for maintenance; preserve the same durable key and reconcile after explicit release"),{uncertain:true,maintenanceFence:true});
+}
+function withDb(fn,{maintenanceAdmin=false}={}) {
   const db = database();
+  let fence=null;
   try {
-    db.exec("BEGIN IMMEDIATE");
+    // A transaction obtains the same cross-process write serialization as
+    // seal. No admission can observe open and then commit after seal.
+    fence=sealedEpoch(db);
+    if(fence&&!maintenanceAdmin)db.exec("PRAGMA query_only=ON");
     const before = db
       .prepare("SELECT COALESCE(MAX(seq),0) AS seq FROM delegation_events")
       .get().seq;
-    const result = fn(db);
+    const result = fn(db,fence);
     const after = db
       .prepare("SELECT COALESCE(MAX(seq),0) AS seq FROM delegation_events")
       .get().seq;
@@ -203,6 +229,7 @@ function withDb(fn) {
     try {
       db.exec("ROLLBACK");
     } catch {}
+    if(fence&&/readonly database/i.test(error.message)&&String(error.code||"").includes("SQLITE"))throw fenceError();
     throw error;
   } finally {
     db.close();
@@ -548,9 +575,9 @@ function expire(db) {
 }
 const digest = (value) => createHash("sha256").update(value).digest("hex");
 function nodeId(db) {
-  db.prepare("INSERT OR IGNORE INTO service_meta VALUES ('nodeId',?)").run(
-    randomUUID(),
-  );
+  const prior=db.prepare("SELECT value FROM service_meta WHERE key='nodeId'").get();
+  if(prior)return prior.value;
+  db.prepare("INSERT OR IGNORE INTO service_meta VALUES ('nodeId',?)").run(randomUUID());
   return db.prepare("SELECT value FROM service_meta WHERE key='nodeId'").get()
     .value;
 }
@@ -1223,11 +1250,65 @@ function workerService(db, method, data) {
   }
   throw Error("Unsupported remote worker operation");
 }
+// Only an idle application can be sealed. Unrecognized states fail closed;
+// manual/unknown/pending work is never implicitly dropped to obtain a seal.
+function maintenanceBlockers(db) {
+  const queries={
+    tasks:"SELECT COUNT(*) n FROM tasks WHERE state NOT IN ('completed','failed','cancelled')",
+    queues:"SELECT COUNT(*) n FROM primary_queue WHERE state NOT IN ('completed','failed','cancelled','withdrawn','rejected')",
+    messages:"SELECT COUNT(*) n FROM messages WHERE state NOT IN ('completed','received','failed','rejected','cancelled','dismissed')",
+    delegations:"SELECT COUNT(*) n FROM delegations WHERE state NOT IN ('completed','failed','cancelled','rejected')",
+    workers:"SELECT COUNT(*) n FROM worker_jobs WHERE state NOT IN ('completed','failed','cancelled','rejected')",
+    peerOutbound:"SELECT COUNT(*) n FROM peer_outbox WHERE state NOT IN ('completed','received','failed','rejected','cancelled')",
+    peerInbound:"SELECT COUNT(*) n FROM peer_inbound p LEFT JOIN messages m ON m.id=p.id WHERE p.state NOT IN ('rejected') AND (m.id IS NULL OR m.state NOT IN ('completed','received','failed','rejected','cancelled','dismissed'))",
+    credentials:"SELECT COUNT(*) n FROM task_credentials",
+    waiters:"SELECT COUNT(*) n FROM delegation_waiters WHERE state='waiting'",
+    finalEvents:"SELECT COUNT(*) n FROM tasks t WHERE t.state IN ('completed','failed','cancelled') AND NOT EXISTS (SELECT 1 FROM task_events e WHERE e.taskId=t.id AND json_extract(e.event,'$.state')=t.state AND (json_extract(e.event,'$.done')=1 OR (json_extract(e.event,'$.kind')='done' AND json_extract(e.event,'$.truncated')=1)))"
+  };
+  return Object.fromEntries(Object.entries(queries).map(([k,q])=>[k,Number(db.prepare(q).get().n)]));
+}
+function maintenanceService(db,method,data,context) {
+  if(Object.hasOwn(context,"credential"))throw Error("Bot credential cannot manage maintenance admission");
+  if(!context.maintenanceOwner)throw Error("Explicit local owner maintenance command required");
+  const epoch=sealedEpoch(db),runtime=require("./remote-daemon.cjs").runtimeFingerprint();
+  const node=epoch?db.prepare("SELECT value FROM service_meta WHERE key='nodeId'").get()?.value:nodeId(db);
+  if(!node||(epoch&&epoch.nodeId!==node))throw Error("Sealed maintenance identity is invalid; refuse mutation");
+  if(context.expectedNode&&context.expectedNode!==node)throw Error("Maintenance node identity mismatch");
+  const report=(row=epoch)=>({state:row?.state||"open",epoch:row||null,nodeId:node,runtime,
+    blockers:maintenanceBlockers(db),admissionSealed:!!sealedEpoch(db),quiescenceVerified:false,upgradeSupported:false});
+  if(method==="maintenance.peek")return {nodeId:node,runtime,epoch:epoch?{id:epoch.id}:null,admissionSealed:!!epoch,upgradeSupported:false};
+  if(method==="maintenance.status")return report();
+  if(data.nodeId!==node||data.runtime!==runtime)throw Error("Exact maintenance node and current runtime required");
+  if(method==="maintenance.seal"){
+    if(typeof data.key!=="string"||!/^[\w.-]{1,160}$/.test(data.key))throw Error("Durable maintenance request key required");
+    const prior=db.prepare("SELECT * FROM maintenance_epochs WHERE requestKey=?").get(data.key);
+    if(prior){
+      if(prior.nodeId!==node||prior.runtime!==runtime)throw Error("Maintenance key belongs to another node/runtime");
+      return report(prior);
+    }
+    if(epoch)throw Error("Another maintenance admission epoch already sealed");
+    const blockers=maintenanceBlockers(db);
+    if(Object.values(blockers).some(n=>n!==0))throw Error("Maintenance admission busy; reconcile without mutation: "+JSON.stringify(blockers));
+    const id=randomUUID();
+    db.prepare("INSERT INTO maintenance_epochs VALUES (?,?,?,?,?,?,NULL)").run(id,data.key,node,runtime,"sealed",Date.now());
+    return report(sealedEpoch(db));
+  }
+  if(method==="maintenance.release"){
+    const prior=db.prepare("SELECT * FROM maintenance_epochs WHERE id=?").get(data.id);
+    if(!prior||prior.nodeId!==node||prior.runtime!==runtime)throw Error("Exact maintenance epoch, node and runtime required");
+    if(prior.state==="released")return report(prior);
+    if(epoch?.id!==prior.id)throw Error("Maintenance epoch changed");
+    db.prepare("UPDATE maintenance_epochs SET state='released',released=? WHERE id=?").run(Date.now(),prior.id);
+    return report(db.prepare("SELECT * FROM maintenance_epochs WHERE id=?").get(prior.id));
+  }
+  throw Error("Unknown maintenance method");
+}
 function service(method, data = {}, context = {}) {
-  return withDb((db) => {
+  if(method.startsWith("maintenance."))return withDb(db=>maintenanceService(db,method,data,context),{maintenanceAdmin:true});
+  return withDb((db,fence) => {
     if(context.expectedNode && nodeId(db)!==context.expectedNode)
       throw Error("Pinned SSH node identity mismatch; refusing service operation");
-    expire(db);
+    if(!fence)expire(db);
     // The owner transport is local OS-user access. Bot requests are scoped to
     // the run credential, never an ID supplied in the command.
     const actor = Object.hasOwn(context, "credential")
@@ -1435,10 +1516,10 @@ function service(method, data = {}, context = {}) {
 function begin(q, credential) {
   if (!engines.includes(q.agent) || typeof q.root !== "string" || !q.root)
     throw Error("Invalid engine or workspace");
-  return withDb((db) => {
+  return withDb((db,fence) => {
     if(q.expectedNode && nodeId(db)!==q.expectedNode)
       throw Error("Pinned SSH node identity mismatch; refusing daemon admission");
-    expire(db);
+    if(!fence)expire(db);
     const primary=managedConversationForRun(db,q);
     let fingerprint;
     if (q.requestKey !== undefined) {
