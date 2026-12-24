@@ -93,7 +93,7 @@ function modal(title, fields, run) {
     const inp = el("input", box);
     inp.name = key;
     inp.value = value || "";
-    inp.required = !["port", "memory", "model"].includes(key);
+    inp.required = !["port", "memory", "model", "role"].includes(key);
   }
   form.onsubmit = async (e) => {
     e.preventDefault();
@@ -403,8 +403,9 @@ $("#createBot").onclick = async () => {
     [
       ["name", "名称", defaultName()],
       ["memory", "工作偏好（可选）"],
+      ["role", "角色（可选）"],
     ],
-    async ({ name, memory, engine }) => {
+    async ({ name, memory, engine, role }) => {
       name = name.trim();
       if (
         !name ||
@@ -422,6 +423,7 @@ $("#createBot").onclick = async () => {
         agent: engine,
         name,
         memory,
+        role,
         avatar,
         color: list.length % teamPortraits.length,
       };
@@ -1117,6 +1119,7 @@ function editBot(profile) {
     dirty,
   );
   const memory = field("工作偏好", "textarea", profile.memory);
+  const role = field("角色", "input", profile.role || "");
   memory.rows = 4;
   const actions = row(form);
   const remove = btn(actions, "trash-2", "删除 Bot", () => deleteBot(profile));
@@ -1134,6 +1137,7 @@ function editBot(profile) {
       name: name.value.trim(),
       agent: engine.value,
       memory: memory.value.trim(),
+      role: role.value.trim(),
       avatar,
     };
     const list = profiles();
@@ -1869,7 +1873,7 @@ function soloProfile() {
     model: $("#soloModel").value.trim(),
     color: Object.keys(engines).indexOf(engine),
     memory: chatTab.profile?.memory || "",
-    role: "根据用户要求完成当前项目的开发任务，说明改动和实际验证结果。",
+    role: chatTab.profile?.role || "根据用户要求完成当前项目的开发任务，说明改动和实际验证结果。",
   };
 }
 
@@ -2339,6 +2343,7 @@ function run(g, b, message, taskType = "chat", room) {
     casual
       ? "自然回应当前消息。问候和闲聊直接回答，不要调用工具或检查项目。只有用户的请求需要时才操作工作区。"
       : "职责：" + b.role,
+    casual && b.role ? "职责：" + b.role : null,
     b.memory ? "工作偏好：" + b.memory : null,
     room?.context ? "近期群聊记录（供参考）：\n" + room.context : null,
     !casual && message !== g.title ? "协作目标：" + g.title : null,

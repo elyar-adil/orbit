@@ -221,11 +221,15 @@ function parseEvent(e, emit) {
 }
 function runBot(q, output) {
   const [bin, args, input] = invocation(q);
+  const env = { ...process.env, NO_COLOR: "1" };
+  delete env.UWA_BOT_TOKEN;
+  // Unnamed local agents are deliberately unbound; they may not use owner CLI methods.
+  if (!q.target) env.UWA_BOT_TOKEN = q.serviceCredential || "unbound";
   const child = spawn(bin, args, {
     cwd: q.target ? require("os").homedir() : q.root,
     windowsHide: true,
     detached: process.platform !== "win32",
-    env: { ...process.env, NO_COLOR: "1" },
+    env,
   });
   let diag = "",
     error = "",
