@@ -7,7 +7,8 @@
   const hero = document.querySelector('[data-flight]');
   const canvas = hero?.querySelector('[data-orbit]');
   if (!hero || !canvas) return;
-  const media = matchMedia('(min-width: 761px) and (prefers-reduced-motion: no-preference)');
+  const compact = matchMedia('(max-width: 760px), (max-aspect-ratio: 6/5)');
+  const media = matchMedia('(prefers-reduced-motion: no-preference)');
   const context = canvas.getContext('2d', { alpha: true });
   if (!context) return;
   let width = 0, height = 0, scale = 1, dpr = 1, centerX = 0, centerY = 0;
@@ -20,7 +21,7 @@
   ];
   const tau = Math.PI * 2;
   const clamp = (v, min, max) => Math.max(min, Math.min(max, v));
-  const allowed = () => media.matches && !navigator.connection?.saveData;
+  const allowed = () => !compact.matches && media.matches && !navigator.connection?.saveData;
   function transformPoint(ring, angle) {
     // Tilt and roll each three-dimensional ring, then rotate the camera
     // about the x/y axes. Coordinates and perspective vary with true depth.
@@ -121,6 +122,7 @@
     new IntersectionObserver(([entry]) => { visible = entry.isIntersecting && entry.intersectionRatio > 0.001; update(); }, { threshold: [0, 0.001] }).observe(hero);
   }
   media.addEventListener('change', update);
+  compact.addEventListener('change', update);
   document.addEventListener('visibilitychange', update);
   window.addEventListener('resize', () => { if (allowed()) resize(); update(); }, { passive: true });
   update();
