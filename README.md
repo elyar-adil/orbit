@@ -151,7 +151,7 @@ uwa bot start BOT_ID --root /absolute/workspace --primary --prompt "Continue in 
 uwa bot start BOT_ID --root /absolute/workspace --prompt "Independent task"
 ```
 
-`--primary` 是显式主会话入口，普通 CLI start 仍是隔离任务；主会话查询为所有者操作，Bot 凭据不能读取他人的历史。固定节点 SSH CLI 可以查询/使用远端自身 Service 中的主会话，必须先通过明确配置的 SSH 主机取得节点 ID，再用远端实际注册的 Bot ID 查询主会话；启动时同时携带观察到的主会话 ID 与持久 key。远端主会话生命周期和同节点自动收件不依赖本地 GUI；本地主会话和任何远程主会话不合并。远程代理仍仅委派，旧 SSH 桌面会话仍是独立任务路径。已提交且固定 Git 基线的 SSH 项目可在侧栏「SSH Bots」显式读取该节点真实已注册主会话，查看最近用户记录、Bot 来信及回执；本地 Bot 和远端目录分离，失败不会继续显示旧历史为实时数据。目前远端主会话桌面只读，尚未启用 GUI 发送/任务创建、自动同步或跨节点 Bot 消息，不冒充本地主会话。
+`--primary` 是显式主会话入口，普通 CLI start 仍是隔离任务；主会话查询为所有者操作，Bot 凭据不能读取他人的历史。固定节点 SSH CLI 可以查询/使用远端自身 Service 中的主会话，必须先通过明确配置的 SSH 主机取得节点 ID，再用远端实际注册的 Bot ID 查询主会话；启动时同时携带观察到的主会话 ID 与持久 key。远端主会话生命周期和同节点自动收件不依赖本地 GUI；本地主会话和任何远程主会话不合并。远程代理仍仅委派，旧 SSH 桌面会话仍是独立任务路径。已提交且固定 Git 基线的 SSH 项目可在侧栏「SSH Bots」显式读取该节点真实已注册主会话，查看最近用户记录、Bot 来信及回执；本地 Bot 和远端目录分离，失败不会继续显示旧历史为实时数据。远端主会话在核对节点、主会话及 Git 绑定后使用远端 Service 持久发送队列；同一个请求 key 只接受一次，忙碌时按顺序等待，接受后关闭 GUI 或断开 SSH 不会重复派发。撤回尚未开始的消息恢复草稿；已确认运行可停止，失败/取消/未知或旧 Git 基线暂停后续队列。未知提交保留本地原请求，明确核对同一 key，不生成新的发送。若远端事务确认该 key 尚未接受、节点和规范工作区仍吻合而 Git 基线已变化，则持久写入不可执行的拒绝回执；即使旧基线恢复或旧请求迟到也不会运行，草稿回到用户手中，须在明确新基线后主动重发。独立远端任务「+」、跨节点 Bot 消息和自动同步仍待实现，不冒充本地主会话。
 
 ```sh
 # 远端须已通过兼容版本 service start 初始化；先观察准确节点身份。
@@ -165,7 +165,7 @@ uwa task events TASK_ID --after CURSOR --ssh HOST --node NODE_ID
 uwa bot stop TASK_ID --ssh HOST --node NODE_ID
 ```
 
-远端启动仅在本机核对的 SSH 主机/节点以及已观察到的主会话身份和规范根目录吻合时接受；SSH 返回不确定时使用同一 key 核对，不能换 key 重放。该显式 CLI 入口固定节点与规范根路径，不替代桌面文件/Git 工作区的分支基线保护。远端 GUI 目录和读取在远端 Service 事务内核对 Git worktree/root/HEAD/branch。发送接入仍需在实际远端 daemon admission 中核对 Git revision、持久队列/草稿、断线恢复及完整验收。两个节点同路径、同 Bot ID 仍有独立主会话。
+远端启动仅在本机核对的 SSH 主机/节点以及已观察到的主会话身份和规范根目录吻合时接受；SSH 返回不确定时使用同一 key 核对，不能换 key 重放。该显式 CLI 入口固定节点与规范根路径，不替代桌面文件/Git 工作区的分支基线保护。远端 GUI 目录和读取在远端 Service 事务内核对 Git worktree/root/HEAD/branch；队列首次接受及实际 daemon admission 再次校验完整绑定。捕获的旧基线不能被静默改写，需撤回后重新发送。远端节点保存队列和执行历史；本地仅保存该节点/根目录/Bot/主会话的未发送草稿及未确认请求，不能串到其他节点。两个节点同路径、同 Bot ID 仍有独立主会话。
 
 ### Local delegation preview (ORB-081)
 

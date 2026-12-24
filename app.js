@@ -473,8 +473,13 @@ $("#createBot").onclick = async () => {
     () => {},
   ).name = "engine";
 };
-$("#collapse").onclick = $("#expand").onclick = () =>
-  document.body.classList.toggle("leftOff");
+$("#collapse").onclick = () => {
+  const hidden = document.body.classList.toggle("leftOff");
+  const toggle = $("#collapse");
+  toggle.setAttribute("aria-expanded", String(!hidden));
+  toggle.title = hidden ? "展开侧栏" : "收起侧栏";
+  toggle.setAttribute("aria-label", toggle.title);
+};
 $("#side").onclick = () => document.body.classList.toggle("rightOff");
 preferences(() => tasks);
 function task(label, symbol) {
@@ -1716,10 +1721,10 @@ function remotePrimarySection(p,box,control){
     return;
   }
   if(!state?.catalog){
-    hint.textContent=state?.loading?"正在核对节点、路径与 Git 基线…":"读取此节点已注册的主会话（只读）。";
+    hint.textContent=state?.loading?"正在核对节点、路径与 Git 基线…":"读取此节点已注册的主会话。";
     return;
   }
-  hint.textContent="已验证节点 "+p.binding.nodeId.slice(0,8)+" · 只读 · "+new Date(state.readAt).toLocaleTimeString();
+  hint.textContent="已验证节点 "+p.binding.nodeId.slice(0,8)+" · "+new Date(state.readAt).toLocaleTimeString();
   const list=el("div",box);list.className="sidebar-card-list remote-primary-cards";
   list.setAttribute("aria-label","SSH Bots");
   if(!state.catalog.bots.length){
@@ -1741,11 +1746,11 @@ function remotePrimarySection(p,box,control){
     const open=control(btn(line,"message-circle","主会话",()=>openRemotePrimary(p,bot)),bot.primaryId,"remote-primary");
     open.className="thread"+(active?.remotePrimaryId===bot.primaryId&&active?.remoteIdentity===id?" active":"");
     open.setAttribute("aria-label",bot.name+" · 远端主会话");
-    open.title="读取此节点的实际主会话 · 只读";
+    open.title="打开此节点的实际主会话";
   }
 }
 function remoteStatus(value){
-  return {pending:"等待处理",queued:"排队",running:"运行中",cancelling:"取消中",completed:"已完成",unknown:"状态未知",failed:"失败",cancelled:"已取消",received:"已接收"}[value]||String(value||"未知");
+  return {pending:"等待处理",queued:"排队",running:"运行中",cancelling:"取消中",completed:"已完成",unknown:"状态未知",failed:"失败",cancelled:"已取消",received:"已接收",blocked:"基线已变化",withdrawn:"已撤回",rejected:"未接收"}[value]||String(value||"未知");
 }
 function openRemotePrimary(p,bot){
   if(!remotePrimaryReady(p))return notice("SSH 节点未固定，请重新连接");
@@ -1753,7 +1758,7 @@ function openRemotePrimary(p,bot){
   if(!catalog?.bots.some(x=>x.id===bot.id&&x.primaryId===bot.primaryId))
     return notice("远端主会话目录已过期，请重新读取");
   let t=tasks.find(x=>x.remotePrimaryId===bot.primaryId&&x.remoteNode===p.binding.nodeId&&x.remoteRoot===p.binding.root);
-  if(t){t.remoteIdentity=id;t.remoteSnapshot=remoteSnapshot(p);show(p,t);void t.refresh();return;}
+  if(t){if(t.remoteIdentity!==id)t.invalidate?.();t.remoteIdentity=id;t.remoteSnapshot=remoteSnapshot(p);show(p,t);void t.refresh();return;}
   t=task(bot.name+" · SSH 主会话","message-circle");
   t.remotePrimaryId=bot.primaryId;t.remoteNode=p.binding.nodeId;t.remoteRoot=p.binding.root;
   t.remoteIdentity=id;t.remoteSnapshot=remoteSnapshot(p);
@@ -1767,21 +1772,158 @@ function openRemotePrimary(p,bot){
   const refresh=btn(header,"refresh-cw","刷新",()=>void t.refresh());
   const status=el("div",t.surface);status.className="remote-primary-status";
   const log=el("div",t.surface);log.className="remote-primary-log";log.setAttribute("role","log");
-  const footer=el("div",t.surface);footer.className="remote-primary-footer";
-  el("strong",footer,"只读远端主会话");
-  el("div",footer,"目前可查看实际用户消息、Bot 来信及执行回执。桌面发送与新建远端任务尚未启用；可通过已固定节点的 Uwa CLI 执行。");
-  let generation=0,disposed=false;
-  t.dispose=()=>{disposed=true;generation++;};
-  t.refresh=async()=>{
+  const queuePane=el("div",t.surface);queuePane.className="remote-primary-queue";queuePane.hidden=true;
+  const footer=el("div",t.surface);footer.className="remote-primary-footer remote-primary-composer";
+  const composerLabel=el("small",footer,"正在验证远端身份，发送暂不可用");
+  const input=el("textarea",footer);input.rows=2;input.placeholder="给 "+bot.name+" 发送消息…";input.disabled=true;
+  input.setAttribute("aria-label","远端主会话消息");
+  const actions=row(footer,"remote-primary-actions");
+  const detail=small(actions,"远端持久队列 · 独立远端任务创建尚未启用");
+  el("b",actions);
+  const retryWithdraw=btn(actions,"rotate-cw","核对撤回",()=>void queueAction("Withdraw",{id:persisted.withdraw.id},true));retryWithdraw.hidden=true;
+  const retry=btn(actions,"rotate-cw","核对同一请求",()=>void submit(true));retry.hidden=true;
+  const send=btn(actions,"arrow-up","发送",()=>void submit(false));send.disabled=true;
+  const draftKey="uwa.remote.primary:"+JSON.stringify([t.remoteNode,t.remoteRoot,bot.id,bot.primaryId]);
+  let persisted={draft:"",intent:null,withdraw:null,restored:[]},storageOk=true;
+  try{
+    const raw=localStorage.getItem(draftKey);
+    if(raw){
+      persisted=JSON.parse(raw);
+      if(typeof persisted.draft!=="string"||!Array.isArray(persisted.restored)||(persisted.intent&&(!persisted.intent.binding||typeof persisted.intent.key!=="string")))throw Error("Invalid stored remote draft");
+    }
+  }catch(error){storageOk=false;notice("无法读取远端草稿，发送已禁用");}
+  input.value=persisted.draft||"";
+  const guard=imeGuard(input);
+  let generation=0,disposed=false,verified=false,sending=false,queueView=null,refreshing=false;
+  function save(next){
+    try{localStorage.setItem(draftKey,JSON.stringify(next));persisted=next;storageOk=true;t.dirty=false;return true;}
+    catch(error){storageOk=false;t.dirty=true;notice("无法保存远端草稿/请求，未进行新的发送");return false;}
+  }
+  function controls(){
+    const currentBinding=remoteCatalogKey(t.p)===t.remoteIdentity;
+    input.disabled=!verified||!currentBinding;
+    send.disabled=!verified||!currentBinding||!storageOk||sending||!!persisted.intent||!!persisted.withdraw||!input.value.trim();
+    retry.hidden=!persisted.intent;
+    retryWithdraw.hidden=!persisted.withdraw;
+    retryWithdraw.disabled=!verified||!currentBinding||sending||!storageOk;
+    retry.disabled=!verified||!currentBinding||sending||!storageOk;
+    composerLabel.textContent=persisted.intent?"发送确认未完成；仅可核对同一请求，不会生成新的发送。":
+      persisted.withdraw?"撤回结果未确认；核对原请求可恢复正文。":
+      !verified||!currentBinding?"SSH 主会话未验证，发送已禁用":
+      "消息提交到此节点的持久队列；关闭窗口不会取消已接受的请求。";
+    send.title=send.disabled?"先核对连接、草稿及上一次发送":"提交远端持久队列";
+  }
+  input.addEventListener("input",()=>{save({...persisted,draft:input.value});controls();});
+  input.onkeydown=e=>{if(guard.blocks(e))return;if(sends(e)){e.preventDefault();void submit(false);}};
+  async function submit(reconcile){
+    if(!verified||remoteCatalogKey(t.p)!==t.remoteIdentity||!storageOk||sending||guard.active)return;
+    let intent=persisted.intent;
+    if(!reconcile){
+      if(intent||persisted.withdraw||!input.value.trim())return;
+      const text=input.value.trim();
+      if(new TextEncoder().encode(text).length>16384)return notice("远端消息最多 16 KB");
+      intent={key:"ssh-primary:"+crypto.randomUUID(),body:text,raw:input.value,binding:{...t.remoteSnapshot.binding}};
+      if(!save({...persisted,draft:input.value,intent}))return;
+    }else if(!intent)return;
+    if(intent.binding.nodeId!==t.remoteNode||intent.binding.root!==t.remoteRoot){notice("未确认请求身份不匹配");return;}
+    sending=true;controls();
+    try{
+      const snapshot={...t.remoteSnapshot,root:intent.binding.root,binding:intent.binding};
+      const accepted=await api(snapshot,"remotePrimaryEnqueue",{primaryId:bot.primaryId,botId:bot.id,body:intent.body,requestKey:intent.key});
+      if(accepted.requestKey!==intent.key)throw Error("远端确认不匹配");
+      if(disposed)return; // Reopened pane owns the persisted intent; do not overwrite its draft.
+      if(accepted.state==="rejected"){
+        if(accepted.taskId)throw Error("未接收确认含有执行 ID，需核对");
+        // Remote transaction confirmed that this exact key has a permanent
+        // negative receipt, so a delayed submission cannot be executed.
+        const draft=input.value===intent.raw?input.value:
+          input.value?intent.raw+"\n\n"+input.value:intent.raw;
+        input.value=draft;
+        if(save({...persisted,draft,intent:null})){
+          detail.textContent="旧请求确认未执行；正文保留，请确认新基线后重新发送。";
+          if(remoteCatalogKey(t.remoteSnapshot)===remoteCatalogKey({binding:intent.binding}))verified=false;
+        }
+        void t.refresh();
+      }else{
+        const draft=input.value===intent.raw?"":input.value;
+        if(save({...persisted,draft,intent:null}))input.value=draft;
+        detail.textContent="远端已确认 · "+remoteStatus(accepted.state);void t.refresh();
+      }
+    }catch(error){
+      const reason=String(error.message||error);
+      // A known first rejection did not enqueue anything. After an unknown
+      // transport, retain the exact request until same-key confirmation.
+      if(!disposed&&!reconcile&&reason.includes("REMOTE_REJECTED:"))save({...persisted,draft:input.value,intent:null});
+      if(!disposed){detail.textContent=reason.includes("REMOTE_REJECTED:")?"远端拒绝："+reason.split("REMOTE_REJECTED:").at(-1):"发送状态未知；草稿及请求已保留，请核对同一请求。";}
+    }finally{sending=false;if(!disposed){controls();paint();}}
+  }
+  async function queueAction(verb,entry,reconcile=false){
+    if(!verified||sending||remoteCatalogKey(t.p)!==t.remoteIdentity)return;
+    if(verb==="Withdraw"){
+      if(!reconcile){
+        if(persisted.withdraw||persisted.intent||!confirm("撤回尚未开始的消息？正文将返回此主会话草稿。"))return;
+        if(!save({...persisted,withdraw:{id:entry.id}}))return;
+      }else if(persisted.withdraw?.id!==entry.id)return;
+    }
+    sending=true;controls();
+    try{
+      const result=await api(t.remoteSnapshot,"remotePrimary"+verb,{primaryId:bot.primaryId,botId:bot.id,queueId:entry?.id});
+      if(disposed)return;
+      if(verb==="Withdraw"){
+        const draft=persisted.restored.includes(result.id)?input.value:input.value?input.value+"\n\n"+result.body:result.body;
+        input.value=draft;
+        save({...persisted,draft,withdraw:null,restored:[...persisted.restored,result.id].slice(-100)});
+      }
+      void t.refresh();
+    }catch(error){
+      if(!disposed&&verb==="Withdraw"&&!reconcile&&String(error.message||error).includes("REMOTE_REJECTED:"))save({...persisted,withdraw:null});
+      if(!disposed){notice(error);void t.refresh();}
+    }
+    finally{sending=false;if(!disposed){controls();paint();}}
+  }
+  function renderQueue(view){
+    queueView=view;queuePane.replaceChildren();
+    const items=Array.isArray(view.queue)?view.queue:[];
+    queuePane.hidden=!items.length&&!view.queuePaused;
+    if(queuePane.hidden)return;
+    const h=row(queuePane,"remote-queue-title");
+    el("strong",h,"远端队列 · "+items.filter(q=>q.state==="pending").length+" 待发送");
+    el("b",h);
+    if(view.queuePaused){
+      const resume=btn(h,"play","继续",()=>void queueAction("Resume"));
+      resume.disabled=items.some(q=>["blocked","unknown"].includes(q.state));
+      small(queuePane,"暂停："+view.queuePaused).className="remote-queue-pause";
+    }
+    const list=el("div",queuePane);list.className="remote-queue-list";
+    for(const entry of items){
+      const line=row(list,"remote-queue-row");line.dataset.state=entry.state;line.dataset.queueId=entry.id;
+      const text=el("span",line,entry.body);text.title=entry.body;
+      small(line,remoteStatus(entry.state));el("b",line);
+      if(["pending","blocked"].includes(entry.state))btn(line,"x","撤回",()=>void queueAction("Withdraw",entry));
+      if(entry.state==="running")btn(line,"square","停止",()=>void queueAction("Stop",entry));
+    }
+  }
+  const poll=setInterval(()=>{if(!disposed&&active===t&&verified&&!refreshing&&!sending)void t.refresh(true);},2500);
+  t.dispose=()=>{disposed=true;generation++;clearInterval(poll);};
+  t.invalidate=()=>{verified=false;generation++;log.replaceChildren();queuePane.replaceChildren();queuePane.hidden=true;controls();};
+  t.refresh=async(quiet=false)=>{
+    if(refreshing)return;
     const token=++generation,snapshot=t.remoteSnapshot;
-    log.replaceChildren();
-    if(remoteCatalogKey(t.p)!==t.remoteIdentity){status.textContent="工作区基线已更新，请从当前远端目录重新打开主会话。";return;}
-    refresh.disabled=true;status.textContent="正在核对远端身份与读取真实历史…";
+    if(remoteCatalogKey(t.p)!==t.remoteIdentity){
+      verified=false;log.replaceChildren();queuePane.replaceChildren();queuePane.hidden=true;
+      status.textContent="工作区基线已更新，请从当前远端目录重新打开主会话。";controls();return;
+    }
+    refreshing=true;refresh.disabled=true;
+    if(!quiet)status.textContent="正在核对远端身份与读取真实历史…";
     try{
       const result=await api(snapshot,"remotePrimaryView",{primaryId:bot.primaryId,botId:bot.id});
       if(disposed||token!==generation)return;
-      if(remoteCatalogKey(t.p)!==t.remoteIdentity){status.textContent="工作区已变化，请重新打开主会话。";return;}
+      if(remoteCatalogKey(t.p)!==t.remoteIdentity||remoteCatalogKey(snapshot)!==t.remoteIdentity){verified=false;log.replaceChildren();queuePane.replaceChildren();queuePane.hidden=true;status.textContent="工作区已变化，请重新打开主会话。";controls();return;}
+      verified=result.canSend===true;
+      renderQueue(result);controls();
       status.textContent="读取于 "+new Date().toLocaleTimeString()+" · 最近 "+result.limit+" 条用户记录与 "+result.limit+" 条 Bot 来信；历史保留在远端";
+      const beforeTop=log.scrollTop,atBottom=log.scrollHeight-log.clientHeight-log.scrollTop<50;
+      log.replaceChildren();
       const entries=[...result.turns.map(turn=>({kind:"owner",time:turn.started,row:turn})),...result.messages.map(message=>({kind:"peer",time:message.created,row:message}))].sort((a,b)=>a.time-b.time);
       if(!entries.length)el("div",log,"此主会话暂无消息").className="remote-primary-empty";
       for(const entry of entries){
@@ -1796,16 +1938,17 @@ function openRemotePrimary(p,bot){
         if(r.error||r.reason)el("div",receipt,r.error||r.reason);
         if(r.clipped?.length)small(receipt,"内容过长，当前只显示开头；原记录保留在远端。");
       }
-      log.scrollTop=log.scrollHeight;
+      log.scrollTop=atBottom||!quiet?log.scrollHeight:beforeTop;
     }catch(error){
       if(!disposed&&token===generation){
-        log.replaceChildren();status.textContent="SSH 主会话不可用："+String(error.message||error);
+        verified=false;log.replaceChildren();queuePane.replaceChildren();queuePane.hidden=true;controls();
+        status.textContent="SSH 主会话不可用："+String(error.message||error);
         remotePrimaryCatalogs.set(t.remoteIdentity,{error:String(error.message||error)});
         if(current===t.p)records(t.p);
       }
-    }finally{if(!disposed&&token===generation){refresh.disabled=false;paint();}}
+    }finally{refreshing=false;if(!disposed){refresh.disabled=false;paint();if(token!==generation)void t.refresh();}}
   };
-  records(p);paint();void t.refresh();
+  controls();records(p);paint();void t.refresh();
 }
 function records(p) {
   const box = $("#records");
@@ -3137,7 +3280,9 @@ function renderLog(b) {
   const projection=g&&primaryViews.get(g.id);
   const peers=(projection?.messages||[]).flatMap(m=>[
     {kind:"peer",label:m.senderName+" → "+b.name,body:m.body,time:m.created},
-    {kind:"peerReceipt",body:({pending:({manual:"等待手动处理",unreachable:"不可达",blocked:"等待核对"}[m.delivery]||"等待处理"),running:"运行中",completed:"已完成",unknown:"状态未知",failed:"失败",received:"已接收"}[m.state]||m.state)+(m.result?"\n"+m.result:"")+(m.error?"\n"+m.error:m.reason?"\n"+m.reason:""),time:m.updated}
+    {kind:"peerReceipt",label:b.name+" · 回执",state:m.state,
+      status:({pending:({manual:"等待手动处理",unreachable:"不可达",blocked:"等待核对"}[m.delivery]||"等待处理"),running:"运行中",completed:"已完成",unknown:"状态未知",failed:"失败",received:"已接收"}[m.state]||m.state),
+      body:m.result||"",error:m.error||m.reason||"",time:m.updated}
   ]);
   const localTaskIds=new Set(b.log.map(m=>m.taskId).filter(Boolean));
   const cliTurns=(projection?.turns||[]).filter(t=>!localTaskIds.has(t.id)&&t.id!==b.taskId).flatMap(t=>[
@@ -3160,14 +3305,36 @@ function renderLog(b) {
 
     if (m.kind === "reply") {
       renderReply(block, m.body, !busy(m.sender || b));
-    } else if(m.kind==="peer"){
-      el("strong",block,m.label).className="peer-label";
-      el("div",block,m.body);
+    } else if(m.kind==="peer" || m.kind==="peerReceipt"){
+      const heading=el("div",block);
+      heading.className="peer-heading";
+      el("strong",heading,m.label).className="peer-label";
+      if(m.kind==="peerReceipt"){
+        const status=el("span",heading);
+        status.className="peer-status";
+        status.dataset.state=m.state;
+        const glyph={completed:"check",running:"loader-circle",unknown:"circle-alert",failed:"circle-alert",pending:"clock",received:"check"}[m.state];
+        if(glyph) status.append(icon(glyph));
+        el("small",status,m.status);
+      }
+      // Only actual persisted timestamps are shown; absent means no timestamp.
+      if(typeof m.time==="number" && Number.isFinite(m.time) && m.time>0){
+        const date=new Date(m.time);
+        if(!Number.isNaN(date.getTime())){
+          const time=el("time",heading,date.toLocaleTimeString([], {hour:"2-digit",minute:"2-digit"}));
+          time.dateTime=date.toISOString();
+          time.title=date.toLocaleString();
+        }
+      }
+      if(m.body) el("div",block,m.body).className="peer-body";
+      if(m.error) el("div",block,m.error).className="peer-error";
     } else {
       block.append(m.body);
     }
   }
   if (busy(b) && b.log.at(-1)?.kind !== "reply") small(log, "正在处理…");
+  // Primary projections can repaint without the surrounding team view.
+  if (peers.length) createIcons({ icons, root: log });
   if (bottom) log.scrollTop = log.scrollHeight;
 }
 async function review(g, b) {

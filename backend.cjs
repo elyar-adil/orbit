@@ -65,22 +65,37 @@ function command({ target, root, port, binding }, interactive = false, args = []
 
 function request(q) {
   if (q.op === "service") return require("./service.cjs").service(q.method, q.data);
-  if (q.op === "remotePrimaryCatalog" || q.op === "remotePrimaryView") {
-    const binding=q.binding;
+  const primaryOps={remotePrimaryCatalog:"catalog",remotePrimaryView:"view",remotePrimaryEnqueue:"enqueue",
+    remotePrimaryWithdraw:"withdraw",remotePrimaryStop:"stop",remotePrimaryResume:"resume"};
+  if (Object.hasOwn(primaryOps,q.op)) {
+    const binding=q.binding,verb=primaryOps[q.op];
     if(!q.target || !binding || q.root!==binding.root || !binding.nodeId || !binding.repoRoot ||
        !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(binding.base||""))
-      throw Error("Verified committed SSH workspace required; reconnect before reading remote primary");
-    if(q.op==="remotePrimaryView" && (typeof q.primaryId!=="string"||typeof q.botId!=="string"))
+      throw Error("Verified committed SSH workspace required; reconnect before remote primary operation");
+    if(verb!=="catalog" && (typeof q.primaryId!=="string"||typeof q.botId!=="string"))
       throw Error("Observed remote Bot and primary identity required");
-    const args=q.op==="remotePrimaryCatalog"?["session","catalog"]:["session","view",q.primaryId,"--bot="+q.botId];
+    const args=verb==="catalog"?["session","catalog"]:["session",verb,q.primaryId,"--bot="+q.botId];
     args.push("--binding-json="+JSON.stringify(binding));
+    if(verb==="enqueue")args.push("--body="+q.body,"--key="+q.requestKey);
+    if(["withdraw","stop"].includes(verb))args.push("--queue-id="+q.queueId);
     return require("./remote-daemon.cjs").remoteRpc(q.target,q.port,args,binding.nodeId).then(response=>{
       const view=response.result;
-      if(response.nodeId!==binding.nodeId || !view?.binding ||
-         ["nodeId","root","repoRoot","base","branch"].some(field=>view.binding[field]!==binding[field]) ||
-         (q.op==="remotePrimaryView" && (view.id!==q.primaryId||view.botId!==q.botId)))
-        throw Error("Remote primary identity mismatch");
+      if(response.nodeId!==binding.nodeId)throw Error("Remote primary node identity mismatch");
+      if(["catalog","view"].includes(verb)){
+        if(!view?.binding||["nodeId","root","repoRoot","base","branch"].some(field=>view.binding[field]!==binding[field]) ||
+          (verb==="view" && (view.id!==q.primaryId||view.botId!==q.botId)))
+          throw Error("Remote primary identity mismatch");
+      }else if(verb==="resume"){
+        if(view?.id!==q.primaryId||!view.resumed)throw Error("Remote primary resume acknowledgement mismatch");
+      }else if(view?.sessionId!==q.primaryId||view.botId!==q.botId||view.nodeId!==binding.nodeId||view.root!==binding.root||
+        (verb==="enqueue"&&view.requestKey!==q.requestKey)||(verb!=="enqueue"&&view.id!==q.queueId))
+        throw Error("Remote primary queue acknowledgement mismatch");
       return view;
+    }).catch(error=>{
+      // IPC serialization preserves the error message, not arbitrary fields.
+      // Only a definite remote rejection permits the sender to abandon intent.
+      if(!["catalog","view"].includes(verb))throw Error((error.known&&!error.uncertain?"REMOTE_REJECTED: ":"REMOTE_UNCONFIRMED: ")+error.message);
+      throw error;
     });
   }
   if (q.op === "opencodeModels") {

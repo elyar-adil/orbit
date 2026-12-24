@@ -176,8 +176,24 @@ function create() {
         if (mac) {
           const controls = win.getWindowButtonPosition();
           const safe = await win.webContents.executeJavaScript(`
-            document.querySelector("aside header svg").getBoundingClientRect().left >= 84 &&
-            getComputedStyle(document.querySelector("#collapse")).webkitAppRegion === "no-drag"
+            (() => {
+              const toggle = document.querySelector("#collapse");
+              const logo = document.querySelector(".window-chrome .wordmark svg");
+              const rect = el => { const r = el.getBoundingClientRect(); return [r.x,r.y,r.width,r.height]; };
+              const before = rect(toggle), brand = rect(logo);
+              toggle.focus();
+              toggle.click();
+              const unchanged = document.querySelector("#collapse") === toggle &&
+                document.activeElement === toggle &&
+                JSON.stringify(rect(toggle)) === JSON.stringify(before) &&
+                JSON.stringify(rect(logo)) === JSON.stringify(brand) &&
+                toggle.getAttribute("aria-expanded") === "false";
+              toggle.click();
+              return unchanged && toggle.getAttribute("aria-expanded") === "true" &&
+                before[0] >= 92 && before[1] + before[3] / 2 === 26 &&
+                brand[0] >= before[0] + 40 && brand[1] + brand[3] / 2 === 26 &&
+                getComputedStyle(toggle).webkitAppRegion === "no-drag";
+            })()
           `);
           if (!safe || controls?.x !== 16 || controls?.y !== 19)
             throw new Error("Window control layout failed");

@@ -43,7 +43,8 @@ function kickInbox() {
   try {
     // Bound dispatch work per tick, independent recipients can run concurrently.
     for (let i = 0; i < 4; i++) {
-      const q = service("inbox.next");
+      const inbox=service("inbox.next"),owner=service("primary.queueNext");
+      const q=!inbox?owner:!owner?inbox:inbox.queuedAt<=owner.queuedAt?inbox:owner;
       if (!q) return;
       const handle = trackedRun(q, event => {
         if (event.done) handles.delete(event.taskId);

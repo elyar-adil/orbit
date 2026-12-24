@@ -324,7 +324,15 @@ let prompt="";
 const reply=text=>console.log(JSON.stringify({type:"text",sessionID:"remote-primary-provider",part:{text}}));
 process.stdin.setEncoding("utf8").on("data",v=>prompt+=v).on("end",()=>{
   const uwa=(...args)=>JSON.parse(cp.execFileSync("uwa",args,{encoding:"utf8"}));
-  if(prompt.includes("PRIMARY_BUSY")){
+  if(prompt.includes("Current owner message:")){
+    const body=prompt.split("Current owner message:\n").at(-1).split("\n\nUwa")[0].trim();
+    fs.appendFileSync("gui-order","start:"+body+"\n");
+    const done=()=>{fs.appendFileSync("gui-order","done:"+body+"\n");reply("GUI_REPLY_"+body);};
+    if(body==="GUI_HOLD"||body==="GUI_STOP"){
+      const timer=setInterval(()=>{if(fs.existsSync("release-"+body)){clearInterval(timer);done();}},70);
+    }else if(body==="GUI_FAIL"){setTimeout(()=>{console.error("fixture failure");process.exitCode=4;},800);}
+    else done();
+  }else if(prompt.includes("PRIMARY_BUSY")){
     fs.appendFileSync("primary-order","busy-start\n");
     setTimeout(()=>{fs.appendFileSync("primary-order","busy-end\n");reply("BUSY_DONE");},10000);
   }else if(prompt.includes("PRIMARY_SEND")){
@@ -424,7 +432,7 @@ const {request}=require("./backend.cjs");
  assert.equal(other.bots.find(x=>x.id===f.botId).primaryId,f.primary2);
  const view=await request({...a,op:"remotePrimaryView",botId:f.botId,primaryId:f.primary1});
  assert.deepEqual(view.messages.map(x=>x.result),["REMOTE_REPLY_first","REMOTE_REPLY_second"]);
- assert(view.readOnly);
+ assert(view.canSend===true && view.queue.length===0);
  await assert.rejects(request({...b,op:"remotePrimaryView",botId:f.botId,primaryId:f.primary1}),/identity mismatch|not registered/);
  await assert.rejects(request({...a,target:"uwa-ci-2",op:"remotePrimaryCatalog"}),/identity mismatch/);
  await assert.rejects(Promise.resolve().then(()=>request({...a,binding:null,op:"remotePrimaryCatalog"})),/Verified committed SSH/);
@@ -434,11 +442,56 @@ const {request}=require("./backend.cjs");
 NODE
 if [[ "${UWA_PINNED_GUI:-0}" == 1 ]]; then
   export UWA_REMOTE_PRIMARY_FIXTURE="$temp/remote-primary-desktop.json"
+  mkdir "$temp/gui-loss-bin"
+  cat > "$temp/gui-loss-bin/ssh" <<'NODE'
+#!/usr/bin/env node
+const fs=require("node:fs"),cp=require("node:child_process");
+const input=fs.readFileSync(0);let q={};try{q=JSON.parse(input)}catch{}
+if(q.method==="rpc"&&q.argv?.[0]==="session"&&q.argv?.[1]==="enqueue"&&q.argv.includes("--body=GUI_LOST_BEFORE")&&!fs.existsSync(process.env.UWA_GUI_BEFORE_ACK)){
+  const get=flag=>q.argv.find(x=>x.startsWith(flag+"="))?.slice(flag.length+1);
+  fs.writeFileSync(process.env.UWA_GUI_BEFORE_ACK,JSON.stringify({key:get("--key"),binding:JSON.parse(get("--binding-json")),body:get("--body")}));
+  process.stderr.write("fixture disconnected before SSH submission reached remote\n");process.exit(255);
+}
+const result=cp.spawnSync("/usr/bin/ssh",process.argv.slice(2),{input,maxBuffer:4*1024*1024});
+if(q.method==="rpc"&&q.argv?.[0]==="session"&&q.argv?.[1]==="enqueue"&&q.argv.includes("--body=GUI_LOST")&&result.status===0&&!fs.existsSync(process.env.UWA_GUI_LOST_ACK)){
+  const answer=JSON.parse(result.stdout.toString());
+  if(answer.value?.result?.id){fs.writeFileSync(process.env.UWA_GUI_LOST_ACK,answer.value.result.id);process.stderr.write("fixture lost GUI enqueue acknowledgement\n");process.exit(255);}
+}
+process.stdout.write(result.stdout||"");process.stderr.write(result.stderr||"");process.exit(result.status??1);
+NODE
+  chmod 700 "$temp/gui-loss-bin/ssh"
+  export UWA_GUI_LOST_ACK="$temp/gui-lost-ack"
+  export UWA_GUI_BEFORE_ACK="$temp/gui-before-ack"
   if [[ "${UWA_HEADLESS:-0}" == 1 ]]; then
-    node_modules/.bin/electron --no-sandbox --headless --ozone-platform=headless --ozone-override-screen-size=1600,1000 checks/remote-primary-desktop.cjs
+    PATH="$temp/gui-loss-bin:$PATH" node_modules/.bin/electron --no-sandbox --headless --ozone-platform=headless --ozone-override-screen-size=1600,1000 checks/remote-primary-desktop.cjs
   else
-    xvfb-run -a node_modules/.bin/electron --no-sandbox checks/remote-primary-desktop.cjs
+    PATH="$temp/gui-loss-bin:$PATH" xvfb-run -a node_modules/.bin/electron --no-sandbox checks/remote-primary-desktop.cjs
   fi
+fi
+if [[ "${UWA_PINNED_GUI:-0}" == 1 ]]; then
+  # Reconcile the tombstoned old key after the entire remote daemon restarts
+  # and even after restoring the exact old Git revision in this disposable repo.
+  test -s "$temp/gui-before-ack"
+  node cli.cjs service stop --ssh uwa-ci >/dev/null
+  node cli.cjs service start --ssh uwa-ci >/dev/null
+  old_key=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["key"])' "$temp/gui-before-ack")
+  old_binding=$(python3 -c 'import json,sys;print(json.dumps(json.load(open(sys.argv[1]))["binding"]))' "$temp/gui-before-ack")
+  old_base=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["binding"]["base"])' "$temp/gui-before-ack")
+  git -C "$primary_root" reset --hard "$old_base" >/dev/null
+  node cli.cjs session enqueue "$primary_id" --bot "$bot" --body GUI_LOST_BEFORE --key "$old_key" --binding-json="$old_binding" --ssh uwa-ci-alias --node "$remote_node" > "$temp/late-rejected"
+  if node cli.cjs session enqueue "$primary_id" --bot "$bot" --body GUI_LOST_BEFORE --key "$old_key" --binding-json="$old_binding" --ssh uwa-ci-2 --node "$remote_node" > "$temp/late-wrong-node"; then
+    echo "Wrong node accepted replay of rejected old key"; exit 1
+  fi
+  python3 - "$temp" "$primary_root" <<'PYCODE'
+import json,sys
+from pathlib import Path
+p=Path(sys.argv[1]);r=json.loads((p/"late-rejected").read_text())["result"]
+assert r["state"]=="rejected" and r["taskId"] is None
+assert r["requestKey"]==json.loads((p/"gui-before-ack").read_text())["key"]
+lines=(Path(sys.argv[2])/"gui-order").read_text().splitlines()
+assert lines.count("start:GUI_LOST_BEFORE")==1,lines
+PYCODE
+  echo "PASS real SSH lost-before-admission negative receipt survives daemon restart, restored old Git, late exact-key replay and wrong-node rejection"
 fi
 node cli.cjs service stop --ssh uwa-ci-2 >/dev/null
 python3 - "$temp" "$primary_root" "$remote_node" "$remote_node2" <<'PYCODE'

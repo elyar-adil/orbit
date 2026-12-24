@@ -45,6 +45,7 @@ async function main() {
       primary: { type: "boolean" },
       "primary-id": { type: "string" },
       "binding-json": { type: "string" },
+      "queue-id": { type: "string" },
       ssh: { type: "string" },
       port: { type: "string" },
       after: { type: "string" },
@@ -116,6 +117,10 @@ async function main() {
     "session.primary": ["root", "ssh", "port", "node"],
     "session.catalog": ["binding-json", "ssh", "port", "node"],
     "session.view": ["binding-json", "bot", "ssh", "port", "node"],
+    "session.enqueue": ["binding-json","bot","body","key","ssh","port","node"],
+    "session.withdraw": ["binding-json","bot","queue-id","ssh","port","node"],
+    "session.stop": ["binding-json","bot","queue-id","ssh","port","node"],
+    "session.resume": ["binding-json","bot","ssh","port","node"],
     "message.send": ["body", "key"],
     "message.inbox": [],
     "message.list": [],
@@ -151,6 +156,10 @@ async function main() {
     "bot.start",
     "session.primary",
     "session.view",
+    "session.enqueue",
+    "session.withdraw",
+    "session.stop",
+    "session.resume",
     "bot.stop",
     "task.get",
     "task.events",
@@ -317,7 +326,7 @@ async function main() {
     }
   }
   if (values.ssh && !method.startsWith("service.")) {
-    if(["session.catalog","session.view"].includes(method)&&(!values.node||!values["binding-json"]))
+    if(["session.catalog","session.view","session.enqueue","session.withdraw","session.stop","session.resume"].includes(method)&&(!values.node||!values["binding-json"]))
       throw Error("Remote desktop primary view requires pinned --node and --binding-json");
     if((method==="session.primary" || values.primary) && (!values.node || !values.root?.startsWith("/")))
       throw Error("Remote primary requires pinned --node ID and an absolute remote --root");
@@ -451,10 +460,13 @@ async function main() {
         inboxModel: values["inbox-model"],
       }),
     );
-  if(["session.catalog","session.view"].includes(method)){
+  if(["session.catalog","session.view","session.enqueue","session.withdraw","session.stop","session.resume"].includes(method)){
     if(!values["binding-json"])throw Error("--binding-json is required");
-    return print(request(method==="session.catalog"?"primary.desktopCatalog":"primary.desktopView",
-      {binding:JSON.parse(values["binding-json"]),botId:values.bot,id}));
+    const serviceMethod={"session.catalog":"primary.desktopCatalog","session.view":"primary.desktopView",
+      "session.enqueue":"primary.queueEnqueue","session.withdraw":"primary.queueWithdraw",
+      "session.stop":"primary.queueStop","session.resume":"primary.queueResume"}[method];
+    return print(request(serviceMethod,{binding:JSON.parse(values["binding-json"]),botId:values.bot,id,
+      body:values.body,key:values.key,queueId:values["queue-id"]}));
   }
   if(method==="session.primary") {
     if(!values.root)throw Error("--root is required");

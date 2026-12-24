@@ -88,8 +88,9 @@ app.on("browser-window-created", (_, w) => {
     console.log("CAPTURE",name,png.getSize());
   }
   async function verifyLayout(label) {
-    const data = await js(`(()=>{const sidebar=document.querySelector('body>aside'), h=document.querySelector('.sidebar-titlebar'), header=document.querySelector('main>header'), logo=document.querySelector('.wordmark svg'), collapse=document.querySelector('#collapse'), rec=document.querySelector('#records'), tabs=document.querySelector('#openTabs'), body=document.body;const rect=e=>{const r=e.getBoundingClientRect();return {left:r.left,right:r.right,top:r.top,bottom:r.bottom,width:r.width,height:r.height}};return {viewport:[innerWidth,innerHeight],sidebar:rect(sidebar),header:rect(header),titlebar:rect(h),logo:rect(logo),collapse:rect(collapse),records:[rec.scrollWidth,rec.clientWidth],tabs:[tabs.scrollWidth,tabs.clientWidth],threadLabels:[...rec.querySelectorAll('.thread u')].filter(x=>x.getBoundingClientRect().width>0).map(x=>x.getBoundingClientRect().width),draggable:getComputedStyle(header).webkitAppRegion,buttonDrag:getComputedStyle(collapse).webkitAppRegion};})()`);
-    assert(data.logo.right <= data.collapse.left - 4,label+": brand and collapse overlap");
+    const data = await js(`(()=>{const sidebar=document.querySelector('body>aside'), h=document.querySelector('.window-chrome'), header=document.querySelector('main>header'), logo=document.querySelector('.wordmark svg'), collapse=document.querySelector('#collapse'), rec=document.querySelector('#records'), tabs=document.querySelector('#openTabs'), body=document.body;const rect=e=>{const r=e.getBoundingClientRect();return {left:r.left,right:r.right,top:r.top,bottom:r.bottom,width:r.width,height:r.height}};return {viewport:[innerWidth,innerHeight],sidebar:rect(sidebar),header:rect(header),titlebar:rect(h),logo:rect(logo),collapse:rect(collapse),records:[rec.scrollWidth,rec.clientWidth],tabs:[tabs.scrollWidth,tabs.clientWidth],threadLabels:[...rec.querySelectorAll('.thread u')].filter(x=>x.getBoundingClientRect().width>0).map(x=>x.getBoundingClientRect().width),draggable:getComputedStyle(header).webkitAppRegion,buttonDrag:getComputedStyle(collapse).webkitAppRegion};})()`);
+    assert(data.collapse.right <= data.logo.left - 7,label+": brand and collapse overlap");
+    assert(Math.abs((data.logo.top+data.logo.bottom)/2-(data.collapse.top+data.collapse.bottom)/2)<=0.5,label+": logo and toggle centerline");
     assert(Math.abs(data.titlebar.height-data.header.height)<=1,label+": titlebar misalignment");
     assert(data.records[0] <= data.records[1]+1,label+": sidebar horizontal overflow");
     assert(data.threadLabels.every(x=>x>=12),label+": unreadable thread label");
@@ -186,14 +187,39 @@ app.on("browser-window-created", (_, w) => {
       w.setContentSize(920,600);
       await wait("innerWidth===920 && innerHeight===600");
       await theme("light"); await verifyLayout("light 920x600"); await js("{const q=document.querySelector('#sendQueue .queueList');q.scrollTop=q.scrollHeight}"); await screenshot("uwa-sidebar-narrow");
-      // Simulate the platform class only to test the CSS/native-control safe
-      // area. Do not represent this as a real macOS screenshot.
+      // The same single hit target, focus, branding and layout survive
+      // collapse/expand on the actual desktop at both widths; then assert
+      // the Mac CSS safe area without fabricating native macOS controls.
+      const toggleState = () => js(`(()=>{const e=document.querySelector('#collapse'),mark=document.querySelector('.wordmark svg'),chrome=document.querySelector('.window-chrome'),head=document.querySelector('main>header');const rect=x=>{const r=x.getBoundingClientRect();return [r.x,r.y,r.width,r.height]};return {button:rect(e),mark:rect(mark),chrome:rect(chrome),aria:e.getAttribute('aria-expanded'),hidden:getComputedStyle(document.querySelector('#botSidebar')).display==='none',focus:document.activeElement===e,same:e===window.__fixtureSidebarToggle,count:document.querySelectorAll('#collapse,#expand').length,drag:getComputedStyle(chrome).webkitAppRegion,noDrag:getComputedStyle(e).webkitAppRegion,headPadding:parseFloat(getComputedStyle(head).paddingLeft),headLeft:head.getBoundingClientRect().left,hit:document.elementFromPoint(e.getBoundingClientRect().x+16,e.getBoundingClientRect().y+16)?.closest('#collapse')===e}})()`);
+      async function fixedToggle(label,mac=false){
+        await js("window.__fixtureSidebarToggle=document.querySelector('#collapse');window.__fixtureSidebarToggle.focus()");
+        const first=await toggleState();
+        assert.equal(first.count,1);assert.equal(first.aria,"true");assert(!first.hidden);assert(first.hit);
+        assert.equal(first.drag,"drag");assert.equal(first.noDrag,"no-drag");
+        if(mac)assert(first.button[0]>=92 && first.mark[0]>=first.button[0]+40);
+        assert.equal(first.button[1]+first.button[3]/2,26);
+        assert.equal(first.mark[1]+first.mark[3]/2,26);
+        c.sendInputEvent({type:"keyDown",keyCode:"Space"});c.sendInputEvent({type:"char",keyCode:" "});c.sendInputEvent({type:"keyUp",keyCode:"Space"});
+        await wait("document.body.classList.contains('leftOff')");
+        await frame();
+        const second=await toggleState();
+        assert.deepEqual(second.button,first.button);assert.deepEqual(second.mark,first.mark);
+        assert(second.same && second.focus && second.hit && second.hidden);assert.equal(second.aria,"false");
+        assert(second.headLeft+second.headPadding>=second.chrome[2]+11,label+": collapsed tabs overlap chrome");
+        await screenshot(label+"-collapsed");
+        c.sendInputEvent({type:"keyDown",keyCode:"Space"});c.sendInputEvent({type:"char",keyCode:" "});c.sendInputEvent({type:"keyUp",keyCode:"Space"});
+        await wait("!document.body.classList.contains('leftOff')");
+        const third=await toggleState();
+        assert.deepEqual(third.button,first.button);assert.deepEqual(third.mark,first.mark);assert(third.same&&third.focus&&third.hit&&!third.hidden);
+        console.log("FIXED TITLEBAR",label,JSON.stringify({first,second,third}));
+      }
+      await fixedToggle("uwa-titlebar-narrow");
+      w.setContentSize(1360,880);await wait("innerWidth===1360");
+      await theme("dark");await fixedToggle("uwa-titlebar-wide");
       await js("document.body.classList.remove('overlay');document.body.classList.add('mac')");
-      await frame();
-      assert(await js(`(()=>{const mark=document.querySelector('.wordmark svg').getBoundingClientRect(), btn=document.querySelector('#collapse').getBoundingClientRect();return mark.left>=92 && mark.right<=btn.left-6})()`),"Mac traffic-light safe inset");
-      await js("document.querySelector('#collapse').click()");
-      assert(await js("document.querySelector('#expand').getBoundingClientRect().left>=92"));
-      await js("document.querySelector('#expand').click();document.body.classList.remove('mac');document.body.classList.add('overlay')");
+      await frame();await screenshot("uwa-titlebar-mac-css-expanded");
+      await fixedToggle("uwa-titlebar-mac-css",true);
+      await js("document.body.classList.remove('mac');document.body.classList.add('overlay')");
       // Stop is separate from the send control, so a running task can be
       // stopped without losing the visible pending messages.
       await js("document.querySelector('#stopDispatch').click()");

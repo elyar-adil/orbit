@@ -110,9 +110,12 @@ app.on("browser-window-created", (_, w) => {
           document.querySelector("#side").getBoundingClientRect().right <= innerWidth - 150
         `),
         );
+        const toggleRect=await js('JSON.stringify(document.querySelector("#collapse").getBoundingClientRect())');
+        await js('window.__fixtureToggle=document.querySelector("#collapse");window.__fixtureToggle.click()');
+        assert(await js('document.body.classList.contains("leftOff") && document.querySelector("#collapse")===window.__fixtureToggle && window.__fixtureToggle.getAttribute("aria-expanded")==="false"'));
+        assert.equal(await js('JSON.stringify(document.querySelector("#collapse").getBoundingClientRect())'),toggleRect);
         await js('document.querySelector("#collapse").click()');
-        assert(await js('document.querySelector("#expand").offsetWidth > 0'));
-        await js('document.querySelector("#expand").click()');
+        assert(await js('!document.body.classList.contains("leftOff")'));
         if (process.env.UWA_SHOTS)
           await js(
             "new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>r(true))))",

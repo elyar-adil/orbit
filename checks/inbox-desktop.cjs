@@ -90,6 +90,16 @@ app.on("browser-window-created",(_,window)=>{
       assert.equal(task.botId,pico.id);assert.equal(task.origin,"bot-inbox");assert.equal(task.state,"completed");assert.equal(task.sessionId,primary.id);
       await js(`${picoCard}.querySelector('.primary-thread .thread').click()`);
       await wait("document.querySelector('.lane .log')?.innerText.includes('Luna → Pico') && document.querySelector('.lane .log').innerText.includes('请复核缓存失效边界，并汇报验证结果。') && document.querySelector('.lane .log').innerText.includes('已完成缓存失效边界检查。两个测试场景均符合预期，无需修改公共接口。')");
+      // Actual peer/receipt content, timestamps and state must survive visual
+      // restyling. No border stripe, filled card or indentation is permitted.
+      const presentation=await js(`(()=>{const peer=document.querySelector('.log .msg.peer'),receipt=document.querySelector('.log .msg.peerReceipt'); const descriptor=e=>({border:getComputedStyle(e).borderLeftWidth,background:getComputedStyle(e).backgroundColor,padding:getComputedStyle(e).paddingLeft,x:e.getBoundingClientRect().left,body:e.querySelector('.peer-body')?.textContent,time:e.querySelector('time')?.dateTime});return {peer:descriptor(peer),receipt:descriptor(receipt),status:receipt.querySelector('.peer-status')?.dataset.state,label:peer.querySelector('.peer-label').textContent}})()`);
+      assert.equal(presentation.label,"Luna → Pico");assert.equal(presentation.status,"completed");
+      for(const block of [presentation.peer,presentation.receipt]){
+        assert.equal(block.border,"0px");assert.equal(block.padding,"0px");assert.equal(block.background,"rgba(0, 0, 0, 0)");assert(block.time&&Date.parse(block.time)>0);
+      }
+      assert.equal(presentation.peer.x,presentation.receipt.x);
+      assert.equal(presentation.peer.body,messages[0].body);
+      assert.equal(presentation.receipt.body,messages[0].result);
       assert(!await js(`${picoCard}.querySelector('.primary-thread .removeThread')`));
       await js(`${picoCard}.querySelector('.newThread').click()`);
       await wait("!!document.querySelector('#soloEngine')");

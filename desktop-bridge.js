@@ -64,7 +64,7 @@ if (!window.uwa && window.__TAURI_INTERNALS__) {
   if (window.uwa.mac) {
     document.addEventListener("mousedown", (event) => {
       if (event.button !== 0 || event.target.closest("button, select, input, [popover], #location")) return;
-      if (!event.target.closest("body > aside > header, main > header, .starting main")) return;
+      if (!event.target.closest("body > .window-chrome, main > header, .starting main")) return;
       if (event.target.closest("#panes, footer")) return;
       const windowHandle = getCurrentWindow();
       const action = event.detail === 2 ? windowHandle.toggleMaximize() : windowHandle.startDragging();

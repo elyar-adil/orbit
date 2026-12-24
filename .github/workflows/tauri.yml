@@ -75,3 +75,19 @@ jobs:
             Uwa-tauri-mac-arm64.zip
             src-tauri/target/release/bundle/nsis/*.exe
             src-tauri/target/release/bundle/deb/*.deb
+      # Native pixels are optional diagnostic evidence, not a package gate.
+      # Reuse the already-signed ZIP on this very same ARM64 runner.
+      - name: Optional native macOS titlebar evidence (no rebuild)
+        if: runner.os == 'macOS'
+        continue-on-error: true
+        timeout-minutes: 4
+        shell: bash
+        run: python checks/macos-titlebar-probe.py Uwa-tauri-mac-arm64.zip --source "$GITHUB_SHA" --output mac-titlebar-probe
+      - name: Upload native titlebar evidence, including explicit unavailable result
+        if: always() && runner.os == 'macOS' && hashFiles('mac-titlebar-probe/result.json') != ''
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: diagnostics-mac-titlebar
+          if-no-files-found: warn
+          path: mac-titlebar-probe/

@@ -1,6 +1,6 @@
 {
-  "version": "2.0.15",
-  "tag": "v2.0.15-preview.16",
+  "version": "2.0.16",
+  "tag": "v2.0.16-preview.17",
   "publish_mode": "manual",
-  "notes": "### Uwa 2.0.15 · Tauri Preview\n\n- 每个已注册本地 Bot 在每个规范工作区唯一持久主会话，固定在卡片第一行，无误删/关闭验收入口；+ 创建独立任务，旧历史一律保留为任务。\n- Bot 间消息路由到收件人主会话，显示发送者、实际执行状态和报告，通过源任务/收件任务 ID 持久关联；用户主会话和后台收件串行领取，忙碌 FIFO，未知不会重放。\n- 主会话 Provider continuation 由 Service 核对，独立任务不混用上下文；CLI 新增 session primary 与 bot start --primary 显式入口。\n- Bots/Groups 卡片始终展开，去掉折叠控制，头像设置与 + 任务按钮对齐；主会话与任务图标、选中态及 Bot 来信视觉明确。\n- 31 项 unit/service 测试，真实 Linux Electron 主会话来信、任务隔离、旧 IndexedDB 记录原样、完整进程重启、IME/FIFO、团队、Memory、1360×880 明暗和 920×600 截图；实际两 OpenSSH 节点隔离 fixture 验收。真实模型、物理 macOS/Windows 及远程主会话同步仍未验收/支持。\n- macOS Apple Silicon、Windows x64、Linux x64 预览包；macOS 临时签名，未经 Apple 公证。"
+  "notes": "### Uwa 2.0.16 · Tauri Preview\n\n- macOS 工作台：侧栏展开/收起统一为固定位置的一枚标题栏控制，原生交通灯安全区与 wordmark 对齐；来信和回复采用简洁排版，去掉厚重卡片和蓝色竖线。真实 Linux Electron 验证宽窄、明暗、Mac CSS 安全区；实际 Mac WindowServer 诊断作为独立打包证据，物理 Mac/Windows 尚需实机验收。\n- SSH Bots：远端实际注册的 Bot/主会话 ID 与节点、规范 Git 工作区独立；同名或同 ID、同路径不同节点不混合，本地独立任务历史保留。远端主会话显示实际用户消息、Bot 来信及执行回执。\n- 远端主会话 GUI 发送：权威 SQLite 持久多条 FIFO、单条撤回恢复草稿、独立停止、失败/取消后明确继续；同节点已授权 Bot 消息仍由远端 daemon 处理。实际发送及 admission 校验节点、根目录、Git worktree/HEAD/branch，过期基线不执行。\n- 丢失 SSH 回执：原请求 key 持久化并在重启/重连后核对；已接受的请求不重复派发。未接受且基线已变的旧 key 由远端事务持久拒绝，基线恢复或旧请求迟到仍不会执行；保留原草稿，仅用户明确新提交才运行。\n- 32 项 Node 测试、真实双 OpenSSH 节点及 Electron 远端队列/失败/停止/过期 Git/丢回执/重启隔离验收，本地 IME/FIFO、团队、Memory、标题栏及侧栏回归通过。远端独立任务 +、跨节点 Bot 自动消息、真实模型及独立物理节点仍待实现/验收。\n- macOS Apple Silicon、Windows x64、Linux x64 预览包；macOS 临时签名，未经 Apple 公证。"
 }

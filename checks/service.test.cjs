@@ -1179,3 +1179,69 @@ test("primary sessions use immutable node/workspace/Bot scope and authoritative 
   assert.equal(service("task.get",{id:isolated.id}).sessionId,"independent-task");
   assert.equal(service("task.get",{id:second.id}).sessionId,primary.id);
 });
+
+test("remote primary owner queue persists FIFO, exact request identity, stale admission and unknown lease",t=>{
+  const temp=fs.mkdtempSync(path.join(os.tmpdir(),"uwa-primary-queue-")),prior=process.env.UWA_STATE_DIR;
+  const root=path.join(temp,"repo");fs.mkdirSync(root);
+  process.env.UWA_STATE_DIR=path.join(temp,"state");
+  t.after(()=>{if(prior===undefined)delete process.env.UWA_STATE_DIR;else process.env.UWA_STATE_DIR=prior;fs.rmSync(temp,{recursive:true,force:true});});
+  const git=(...args)=>require("node:child_process").execFileSync("git",["-C",root,...args],{encoding:"utf8"}).trim();
+  git("init","-q","--initial-branch=main");
+  git("-c","user.name=Fixture","-c","user.email=fixture@example.invalid","commit","--allow-empty","-qm","initial");
+  const bot=service("bot.create",{name:"Owner Queue",agent:"opencode",inboxRoot:root});
+  const primary=service("primary.ensure",{botId:bot.id,root});
+  const binding={nodeId:primary.nodeId,root:fs.realpathSync(root),repoRoot:fs.realpathSync(root),base:git("rev-parse","HEAD"),branch:"main"};
+  const scope={id:primary.id,botId:bot.id,binding};
+  const enqueue=(key,body,bind=binding)=>service("primary.queueEnqueue",{...scope,binding:bind,key,body});
+  const a=enqueue("one","ONE"),b=enqueue("two","TWO"),c=enqueue("three","THREE");
+  assert.equal(enqueue("one","ONE").id,a.id);
+  assert.throws(()=>enqueue("one","DIFFERENT"),/key reused/);
+  assert.equal(service("primary.queueWithdraw",{...scope,queueId:b.id}).state,"withdrawn");
+  assert.equal(service("primary.queueWithdraw",{...scope,queueId:b.id}).state,"withdrawn");
+  const {trackedRun}=require("../service.cjs");
+  const q=service("primary.queueNext");
+  assert.equal(q.primaryQueueId,a.id);
+  let finish,credential;
+  const run=trackedRun(q,()=>{},(data,emit)=>{finish=emit;credential=data.serviceCredential;return {kill(){}};});
+  try{
+    assert.equal(service("primary.queueNext"),null);
+    assert.throws(()=>service("primary.queueEnqueue",{...scope,key:"foreign",body:"NO"},{credential}),/owner operation/);
+    assert.throws(()=>trackedRun(q,()=>{},()=>{throw Error("must not replay")}),/busy|changed/);
+    assert.equal(service("primary.desktopView",scope).queue.find(x=>x.id===a.id).taskId,run.id);
+  }finally{finish({done:true,error:"fixture failure",exitCode:4});}
+  assert(service("primary.desktopView",scope).queuePaused);
+  assert.equal(service("primary.queueNext"),null);
+  service("primary.queueResume",scope);
+  const stale=service("primary.queueNext");
+  assert.equal(stale.primaryQueueId,c.id);
+  git("-c","user.name=Fixture","-c","user.email=fixture@example.invalid","commit","--allow-empty","-qm","external");
+  assert.throws(()=>trackedRun(stale,()=>{},()=>{throw Error("must not run")}),/changed/);
+  assert.equal(service("primary.queueNext"),null);
+  const current={...binding,base:git("rev-parse","HEAD")};
+  const currentScope={...scope,binding:current};
+  assert.equal(service("primary.desktopView",currentScope).queue.find(x=>x.id===c.id).state,"blocked");
+  assert.equal(enqueue("three","THREE").id,c.id);
+  const rejected=enqueue("stale","NO");
+  assert.equal(rejected.state,"rejected");assert.equal(rejected.taskId,null);assert.match(rejected.error,/base or branch changed/);
+  assert.equal(enqueue("stale","NO").id,rejected.id);
+  assert.throws(()=>enqueue("stale","DIFFERENT"),/key reused/);
+  // Restore the old revision in this disposable fixture: a delayed original
+  // key must still be a negative receipt, not a new execution.
+  git("reset","--hard",binding.base);
+  assert.equal(enqueue("stale","NO").state,"rejected");
+  git("reset","--hard",current.base);
+  assert.throws(()=>service("primary.queueResume",currentScope),/blocked/);
+  service("primary.queueWithdraw",{...currentScope,queueId:c.id});
+  service("primary.queueResume",currentScope);
+  const fresh=enqueue("fresh","FRESH",current);
+  let finishFresh;
+  const admitted=trackedRun(service("primary.queueNext"),()=>{},(_,emit)=>{finishFresh=emit;return {kill(){}};});
+  try{
+    const {DatabaseSync}=require("node:sqlite"),db=new DatabaseSync(path.join(process.env.UWA_STATE_DIR,"state.sqlite"));
+    db.prepare("UPDATE tasks SET updated=0 WHERE id=?").run(admitted.id);db.close();
+    const view=service("primary.desktopView",currentScope);
+    assert.equal(view.queue.find(x=>x.id===fresh.id).state,"unknown");
+    assert(view.queuePaused);assert.equal(service("primary.queueNext"),null);
+    assert.throws(()=>service("primary.queueResume",currentScope),/unknown/);
+  }finally{finishFresh({done:true,error:"fixture reconciled",exitCode:4});}
+});

@@ -5,6 +5,9 @@ body {
   --shell-side: 258px;
   --shell-inset: 12px;
   --shell-radius: 10px;
+  --chrome-leading: 12px;
+  /* 32px action + 8px gap + 70px brand + 8px breathing room. */
+  --chrome-width: calc(var(--chrome-leading) + 118px);
   --base: #171a20;
   --panel: #1b2028;
   --hover: #272e39;
@@ -82,42 +85,47 @@ body > aside {
   width: var(--shell-side);
   flex: 0 0 var(--shell-side);
   min-width: 0;
-  padding: 0 var(--shell-inset) 12px;
+  padding: calc(var(--shell-header) + 4px) var(--shell-inset) 12px;
   background: var(--sidebar-bg);
   border-right: 1px solid var(--line);
   overflow: visible;
 }
 body.light > aside {background: var(--sidebar-bg)}
 body.leftOff > aside {display: none}
-body > aside > header.sidebar-titlebar {
+/* Persistent native-chrome accessory strip. It is positioned relative to the
+ * window, rather than whichever pane happens to occupy the left edge.
+ * Native AppKit traffic lights are independent of this DOM and are never drawn
+ * here. In the 52pt header they are centered at y=26 (Tauri y=38 container
+ * inset, Electron y=19 top inset). A 92pt leading safe zone clears all lights. */
+body.mac {--chrome-leading: max(92px, env(titlebar-area-x, 92px))}
+body > header.window-chrome {
+  position: absolute;
+  inset: 0 auto auto 0;
+  z-index: 8;
+  width: var(--chrome-width);
+  height: var(--shell-header);
   display: flex;
   align-items: center;
-  height: var(--shell-header);
-  min-height: var(--shell-header);
-  padding: 0 2px 0 4px;
   gap: 8px;
+  padding: 0 8px 0 var(--chrome-leading);
   border: 0;
-  margin-bottom: 4px;
+  background: transparent;
+  user-select: none;
   -webkit-app-region: drag;
 }
-/* Native controls are positioned x=16,y=19 in Electron/Tauri. The logo
- * begins after the complete control footprint, never centered over it. */
-body.mac {--lights: max(92px, env(titlebar-area-x, 92px))}
-body.mac > aside > header.sidebar-titlebar {padding-left: calc(var(--lights) - var(--shell-inset));}
-body > aside .sidebar-titlebar .wordmark {
-  flex: 1;
+body > .window-chrome .wordmark {
+  display: flex;
+  flex: none;
   min-width: 0;
-  justify-content: flex-start;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
   color: var(--ink);
   line-height: 1;
   pointer-events: none;
 }
-body > aside .sidebar-titlebar .wordmark svg {width: 20px;height: 20px;display: block;stroke: none;flex-shrink: 0}
-body > aside .sidebar-titlebar .wordmark strong {font-size: 17px;font-weight: 710;letter-spacing: -.55px;line-height: 20px;white-space: nowrap}
-body > aside #collapse,
-main > header > #expand,
+body > .window-chrome .wordmark svg {width: 18px;height: 20px;display: block;stroke: none;flex-shrink: 0}
+body > .window-chrome .wordmark strong {font-size: 16px;font-weight: 650;letter-spacing: -.45px;line-height: 20px;white-space: nowrap}
+body > .window-chrome #collapse,
 main > header > #forward,
 main > header > #shell,
 main > header > #side {
@@ -128,16 +136,15 @@ main > header > #side {
   justify-content: center;
   align-items: center;
   color: var(--sidebar-action);
-  border-radius: 7px;
+  border-radius: 6px;
   -webkit-app-region: no-drag;
 }
-body > aside #collapse:hover,
-main > header > #expand:hover,
+body > .window-chrome #collapse:hover,
 main > header > #forward:hover,
 main > header > #shell:hover,
 main > header > #side:hover {background: var(--hover);color: var(--ink)}
-body > aside #collapse svg,
-main > header > button svg {width: 17px;height: 17px;stroke-width: 1.8}
+body > .window-chrome #collapse svg,
+main > header > button svg {width: 17px;height: 17px;stroke-width: 1.65}
 body > aside .sidebar-heading {
   height: 40px;
   flex: 0 0 40px;
@@ -440,9 +447,11 @@ body > aside #attention:not(:empty) {display: grid;place-items: center;position:
 body > aside #attention:empty {display: none}
 /* Same titlebar baseline and button footprint on both sides of the window. */
 main > header {height: var(--shell-header);min-height: var(--shell-header);flex: 0 0 var(--shell-header);gap: 8px;padding-inline: 16px;border-bottom: 1px solid var(--line);background: var(--base)}
-body.mac.leftOff main > header {padding-left: var(--lights)}
+body.leftOff main > header {padding-left: calc(var(--chrome-width) + 12px)}
+@media (max-width: 680px) {main > header {padding-left: calc(var(--chrome-width) + 12px)}}
 body.overlay:not(.tauri) main > header {padding-right: max(156px, calc(100vw - env(titlebar-area-width, 100vw) + 12px))}
 body.tauri.overlay main > header {padding-right: 16px}
+body.starting.leftOff main::before {display: block;flex: 0 0 var(--shell-header)}
 main > header > :is(#title,#location) {font-size: 13px;font-weight: 600;color: var(--subtle);gap: 5px;min-width: 0}
 main > header #chatTools button {padding: 5px 7px;gap: 5px;border-radius: 6px;color: var(--sidebar-action)}
 main > header #chatTools button:hover {color: var(--ink);background: var(--hover)}
@@ -460,7 +469,7 @@ main > header > #openTabs {min-height: 36px;gap: 4px;padding: 1px 0;align-items:
 #openTabs .tabItem button.tab-close u {display: none}
 #openTabs .tabItem button.tab-close svg {width: 12px;height: 12px;stroke-width: 1.9}
 #openTabs .tabItem button.tab-close:is(:hover,:focus-visible) {color: var(--ink);background: var(--hover)}
-#openTabs button:focus-visible,main > header button:focus-visible,body > aside :is(#collapse,#settings,#inbox):focus-visible {outline: 2px solid var(--focus-ring);outline-offset: 1px}
+#openTabs button:focus-visible,main > header button:focus-visible,body > .window-chrome #collapse:focus-visible,body > aside :is(#settings,#inbox):focus-visible {outline: 2px solid var(--focus-ring);outline-offset: 1px}
 /* Project inspector matches the shell; file and terminal internals stay intact. */
 body > article {background: var(--base);border-left: 1px solid var(--line)}
 body > article > header {height: var(--shell-header);min-height: var(--shell-header);padding-inline: 8px;gap: 4px;border-bottom: 1px solid var(--line)}
@@ -491,32 +500,54 @@ body > article > header button svg {width: 15px;height: 15px;stroke-width: 1.75}
    composer-specific layout and queue controls belong to their own module. */
 @media (max-width: 1100px) {body {--shell-side: 248px}}
 @media (max-width: 680px) {body {--shell-side: min(258px, 86vw)}body > aside{width:var(--shell-side)}}
-@media (prefers-reduced-motion: reduce) {#records *,#openTabs *,body > aside > header * {transition: none !important;animation: none !important}}
+@media (prefers-reduced-motion: reduce) {#records *,#openTabs *,body > .window-chrome * {transition: none !important;animation: none !important}}
 
-/* Teammate messages are neither the owner's input bubble nor a fabricated
-   provider reply. Distinguish their provenance in the primary conversation. */
-#board .lane .log .msg.peer {
-  border: 1px solid var(--line);
-  border-left: 3px solid var(--sidebar-accent);
-  background: var(--panel);
-  border-radius: 8px;
-  padding: 10px 13px;
-  margin: 12px 0 7px;
+/* Teammate messages and their real receipts share the normal conversation
+ * baseline. Identity and state are typography, not Material-like callouts. */
+#board .lane .log .msg:is(.peer,.peerReceipt) {
+  border: 0;
+  border-radius: 0;
+  background: none;
+  padding: 0;
+  margin: 20px 0 14px;
+  color: var(--ink);
+}
+#board .lane .log .msg.peerReceipt {margin: 3px 0 22px}
+#board .lane .log .peer-heading {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 5px 8px;
+  margin: 0 0 5px;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--muted);
 }
 #board .lane .log .peer-label {
-  display: block;
-  margin-bottom: 5px;
-  color: var(--sidebar-accent);
-  font-size: 11px;
-  font-weight: 650;
-}
-#board .lane .log .msg.peerReceipt {
-  border-left: 1px solid var(--line);
-  color: var(--muted);
-  padding: 3px 13px;
-  margin: 0 0 16px 12px;
   font-size: 12px;
+  font-weight: 620;
+  letter-spacing: -.1px;
+  color: var(--ink);
 }
+#board .lane .log .peer-heading time {
+  font-size: 11px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+#board .lane .log .peer-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  color: var(--muted);
+}
+#board .lane .log .peer-status svg {width: 12px;height: 12px;stroke-width: 1.7}
+#board .lane .log .peer-status small {margin: 0;font-size: 11px;color: inherit}
+#board .lane .log .peer-status[data-state=completed] {color: var(--sidebar-run)}
+#board .lane .log .peer-status[data-state=failed],#board .lane .log .peer-error {color: var(--danger)}
+#board .lane .log .peer-status[data-state=unknown] {color: var(--sidebar-review)}
+#board .lane .log .peer-body {white-space: pre-wrap;overflow-wrap: anywhere}
+#board .lane .log .peer-error {margin-top: 5px;font-size: .9em;white-space: pre-wrap;overflow-wrap: anywhere}
 
 /* A remote registered Bot catalog is intentionally separate from local
    profiles running isolated SSH tasks. No fake writable composer. */
@@ -534,9 +565,28 @@ body > article > header button svg {width: 15px;height: 15px;stroke-width: 1.75}
 .remote-primary-log {flex:1;min-height:0;overflow:auto;padding:4px 8px;display:flex;flex-direction:column;gap:14px}
 .remote-primary-message {border:1px solid var(--line);border-radius:10px;padding:12px 14px;white-space:pre-wrap;overflow-wrap:anywhere;background:var(--panel)}
 .remote-primary-message strong {color:var(--sidebar-accent);font-size:12px;display:block;margin-bottom:7px}
-.remote-primary-message.peer {border-left:3px solid var(--sidebar-accent)}
+.remote-primary-message.peer {border:0;border-radius:0;background:none;padding:0;margin-block:6px 12px}
+.remote-primary-message.peer > strong {color:var(--ink);font-size:12px;font-weight:620;letter-spacing:-.1px;margin-bottom:5px}
+.remote-primary-message.peer > .remote-primary-receipt {border:0;padding:0;margin-top:12px;color:var(--ink)}
+.remote-primary-message.peer .remote-primary-receipt small {color:var(--muted)}
 .remote-primary-receipt {margin-top:10px;padding-top:8px;border-top:1px solid var(--line);font-size:13px;color:var(--muted)}
 .remote-primary-receipt small {display:block;font-size:11px;margin-bottom:4px}
 .remote-primary-empty {font-size:12px;color:var(--muted);padding:10px}
 .remote-primary-footer {flex:none;border:1px solid var(--line);border-radius:10px;background:var(--panel);padding:12px 14px;line-height:1.55;font-size:12px;color:var(--muted)}
 .remote-primary-footer strong {display:block;color:var(--ink);margin-bottom:3px;font-size:13px}
+
+.remote-primary-composer {padding:10px 12px}
+.remote-primary-composer textarea {width:100%;display:block;resize:vertical;min-height:48px;max-height:120px;margin:5px 0 4px;border:0;background:transparent;color:var(--ink);font:14px/1.5 system-ui;outline:none}
+.remote-primary-composer textarea:disabled {opacity:.65}
+.remote-primary-actions {gap:6px;align-items:center}
+.remote-primary-actions small {overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.remote-primary-actions button {min-height:28px;padding:4px 10px}
+.remote-primary-actions button:last-child:not(:disabled) {background:var(--sidebar-accent);color:white}
+.remote-primary-queue {flex:none;background:var(--panel);border:1px solid var(--line);border-radius:9px;padding:6px 10px}
+.remote-queue-title strong {font-size:12px}
+.remote-queue-list {max-height:112px;overflow:auto}
+.remote-queue-row {gap:8px;min-height:28px;border-top:1px solid var(--line);font-size:12px}
+.remote-queue-row span {flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.remote-queue-row small {flex:none;color:var(--muted)}
+.remote-queue-row button {height:26px;padding:2px 6px;font-size:11px}
+.remote-queue-pause {color:var(--muted);font-size:11px}
