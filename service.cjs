@@ -121,6 +121,11 @@ function database() {
     );
     CREATE INDEX IF NOT EXISTS delegate_queue ON delegations(parentTaskId,state,created);
     CREATE TABLE IF NOT EXISTS delegation_retries (id TEXT PRIMARY KEY, priorId TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS delegation_remote (id TEXT PRIMARY KEY, binding TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS worker_jobs (
+      id TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, request TEXT NOT NULL,
+      state TEXT NOT NULL, childTaskId TEXT, result TEXT, error TEXT, updated INTEGER NOT NULL
+    );
     CREATE TABLE IF NOT EXISTS delegation_events (
       seq INTEGER PRIMARY KEY AUTOINCREMENT, delegationId TEXT NOT NULL, parentTaskId TEXT NOT NULL,
       state TEXT NOT NULL, childTaskId TEXT, time INTEGER NOT NULL
@@ -192,6 +197,31 @@ function profile(input) {
     throw Error("Delegation requires an owner-approved verification argv");
   for (const field of ["color", "avatar"])
     if (Number.isInteger(input[field])) result[field] = input[field];
+  if (input.remote !== undefined) {
+    const r = input.remote;
+    if (
+      !r ||
+      !/^([\w.-]+@)?[a-zA-Z0-9_][\w.-]*$/.test(r.target || "") ||
+      (r.port && (!/^[1-9]\d{0,4}$/.test(r.port) || +r.port > 65535)) ||
+      !/^[\w-]{1,100}$/.test(r.botId || "") ||
+      !/^[\w-]{1,100}$/.test(r.nodeId || "") ||
+      typeof r.root !== "string" ||
+      !r.root.startsWith("/") ||
+      r.root.includes("\0") ||
+      !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(r.base || "")
+    )
+      throw Error("Invalid pinned remote worker binding");
+    if (result.delegateEnabled)
+      throw Error("Remote worker proxy cannot act as a local parent");
+    result.remote = {
+      target: r.target,
+      port: r.port || null,
+      botId: r.botId,
+      nodeId: r.nodeId,
+      root: r.root,
+      base: r.base,
+    };
+  }
   return result;
 }
 const listProfiles = (db) =>
@@ -224,6 +254,9 @@ function expire(db) {
     `UPDATE delegations SET state='unknown',updated=?,error='Parent execution interrupted; reconcile before retry'
     WHERE state IN ('queued','running','cancelling') AND parentTaskId IN (SELECT id FROM tasks WHERE state='unknown')`,
   ).run(Date.now());
+  db.prepare(
+    "UPDATE worker_jobs SET state='unknown',error='Remote worker heartbeat expired; reconcile before retry' WHERE state IN ('running','cancelling') AND updated<?",
+  ).run(Date.now() - expiry);
 }
 const digest = (value) => createHash("sha256").update(value).digest("hex");
 function nodeId(db) {
@@ -266,14 +299,18 @@ function discovery(db) {
       name: bot.name,
       role: bot.role || "developer",
       agent: bot.agent,
-      capabilities: [
-        "chat",
-        "structured-events",
-        "workspace",
-        "cancel-request",
-      ],
-      nodeId: node,
-      status,
+      capabilities: bot.remote
+        ? ["delegation", "workspace", "cancel-request"]
+        : ["chat", "structured-events", "workspace", "cancel-request"],
+      nodeId: bot.remote?.nodeId || node,
+      ...(bot.remote ? { remote: true } : {}),
+      status: bot.remote
+        ? db
+            .prepare(
+              "SELECT state FROM delegations WHERE recipientId=? AND state IN ('running','cancelling','unknown') ORDER BY updated DESC LIMIT 1",
+            )
+            .get(bot.id)?.state || "unverified"
+        : status,
       targets: [...new Set(running.map((t) => t.target || "local"))],
     };
   });
@@ -308,7 +345,8 @@ function messageService(db, method, data, actor) {
         throw Error("Idempotency key reused with different message");
       return existing;
     }
-    getProfile(db, data.recipientId);
+    if (getProfile(db, data.recipientId).remote)
+      throw Error("Remote inbox delivery is not supported yet");
     const id = randomUUID(),
       now = Date.now();
     db.prepare("INSERT INTO messages VALUES (?,?,?,?,?,?,?,?,?)").run(
@@ -398,6 +436,12 @@ function delegation(db, id) {
   if (!row) throw Error("Delegation not found");
   return {
     ...row,
+    remoteBinding: (() => {
+      const r = db
+        .prepare("SELECT binding FROM delegation_remote WHERE id=?")
+        .get(row.id);
+      return r ? JSON.parse(r.binding) : null;
+    })(),
     checkArgv: JSON.parse(row.checkArgv),
     result: row.result ? JSON.parse(row.result) : null,
     retryOf:
@@ -487,7 +531,7 @@ function delegationService(db, method, data, actor) {
         throw Error("Idempotency key reused with different delegation");
       return row;
     }
-    getProfile(db, data.recipientId);
+    const recipient = getProfile(db, data.recipientId);
     if (
       db
         .prepare(
@@ -519,6 +563,11 @@ function delegationService(db, method, data, actor) {
       now,
       now,
     );
+    if (recipient.remote)
+      db.prepare("INSERT INTO delegation_remote VALUES (?,?)").run(
+        id,
+        JSON.stringify(recipient.remote),
+      );
     return delegation(db, id);
   }
   if (["delegate.get", "delegate.events", "delegate.wait"].includes(method)) {
@@ -706,6 +755,97 @@ function logEvent(id, event) {
     return Number(r.lastInsertRowid);
   });
 }
+function workerJob(db, id) {
+  const row = db.prepare("SELECT * FROM worker_jobs WHERE id=?").get(id);
+  if (!row) throw Error("Remote worker job not found");
+  return {
+    ...row,
+    request: JSON.parse(row.request),
+    result: row.result ? JSON.parse(row.result) : null,
+  };
+}
+function workerService(db, method, data) {
+  if (method === "worker.get") return workerJob(db, data.id);
+  if (method === "worker.reserve") {
+    const q = data;
+    if (
+      !/^[a-zA-Z0-9_-]{1,100}$/.test(q.id || "") ||
+      typeof q.root !== "string" ||
+      !q.root.startsWith("/") ||
+      q.root.includes("\0") ||
+      !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(q.base || "") ||
+      typeof q.body !== "string" ||
+      !q.body.trim() ||
+      Buffer.byteLength(q.body) > 65536 ||
+      !validCheck(q.checkArgv)
+    )
+      throw Error("Invalid remote worker request");
+    const request = {
+      id: q.id,
+      recipientId: q.recipientId,
+      root: q.root,
+      base: q.base,
+      body: q.body,
+      checkArgv: q.checkArgv,
+    };
+    const fingerprint = digest(JSON.stringify(request));
+    const existing = db
+      .prepare("SELECT fingerprint FROM worker_jobs WHERE id=?")
+      .get(q.id);
+    if (existing) {
+      if (existing.fingerprint !== fingerprint)
+        throw Error("Remote worker key belongs to a different request");
+      return { fresh: false, job: workerJob(db, q.id) };
+    }
+    if (getProfile(db, q.recipientId).remote)
+      throw Error("Remote worker cannot relay recursively");
+    db.prepare("INSERT INTO worker_jobs VALUES (?,?,?,?,?,?,?,?)").run(
+      q.id,
+      fingerprint,
+      JSON.stringify(request),
+      "running",
+      null,
+      null,
+      null,
+      Date.now(),
+    );
+    return { fresh: true, job: workerJob(db, q.id) };
+  }
+  if (method === "worker.heartbeat") {
+    db.prepare(
+      "UPDATE worker_jobs SET updated=? WHERE id=? AND state IN ('running','cancelling')",
+    ).run(Date.now(), data.id);
+    return workerJob(db, data.id);
+  }
+  if (method === "worker.cancel") {
+    const row = workerJob(db, data.id);
+    if (row.state === "running")
+      db.prepare(
+        "UPDATE worker_jobs SET state='cancelling',updated=? WHERE id=?",
+      ).run(Date.now(), data.id);
+    return workerJob(db, data.id);
+  }
+  if (method === "worker.record") {
+    const row = workerJob(db, data.id);
+    if (!["running", "cancelling", "unknown"].includes(row.state)) return row;
+    if (data.childTaskId)
+      db.prepare(
+        "UPDATE worker_jobs SET childTaskId=?,updated=? WHERE id=?",
+      ).run(data.childTaskId, Date.now(), data.id);
+    if (data.result || data.error)
+      db.prepare(
+        "UPDATE worker_jobs SET state=?,result=?,error=?,updated=? WHERE id=?",
+      ).run(
+        data.terminalState || (data.error ? "failed" : "completed"),
+        data.result ? JSON.stringify(data.result) : null,
+        data.error || null,
+        Date.now(),
+        data.id,
+      );
+    return workerJob(db, data.id);
+  }
+  throw Error("Unsupported remote worker operation");
+}
 function service(method, data = {}, context = {}) {
   return withDb((db) => {
     expire(db);
@@ -722,8 +862,16 @@ function service(method, data = {}, context = {}) {
     if (method === "task.events") return taskEvents(db, data, actor);
     if (method.startsWith("message."))
       return messageService(db, method, data, actor);
-    if (method.startsWith("delegate."))
-      return delegationService(db, method, data, actor);
+    if (method.startsWith("delegate.")) {
+      const result = delegationService(db, method, data, actor);
+      // A Bot sees the remote identity but not the transport alias or port.
+      function redact(r) {
+        if (!actor || !r?.remoteBinding) return r;
+        const { nodeId, botId, base } = r.remoteBinding;
+        return { ...r, remoteBinding: { nodeId, botId, base } };
+      }
+      return Array.isArray(result) ? result.map(redact) : redact(result);
+    }
     if (actor) {
       if (method === "bot.whoami") return actor;
       if (method === "bot.discover") return discovery(db);
@@ -749,6 +897,7 @@ function service(method, data = {}, context = {}) {
     }
     if (data.senderId !== undefined)
       throw Error("Owner requests cannot claim a Bot identity");
+    if (method.startsWith("worker.")) return workerService(db, method, data);
     switch (method) {
       case "bot.whoami":
         return { kind: "owner", nodeId: nodeId(db) };
@@ -760,6 +909,8 @@ function service(method, data = {}, context = {}) {
         return getProfile(db, data.id);
       case "bot.create": {
         const bot = profile(data);
+        if (bot.remote && bot.remote.nodeId === nodeId(db))
+          throw Error("Cannot bind a remote proxy to the same node");
         if (
           db.prepare("SELECT id FROM deleted_profiles WHERE id=?").get(bot.id)
         )
@@ -791,8 +942,16 @@ function service(method, data = {}, context = {}) {
         return listProfiles(db);
       }
       case "bot.update": {
-        getProfile(db, data.id);
-        const bot = profile(data);
+        const previous = getProfile(db, data.id);
+        if (
+          previous.remote &&
+          data.remote &&
+          JSON.stringify(previous.remote) !== JSON.stringify(data.remote)
+        )
+          throw Error("Create a new proxy to change its pinned remote binding");
+        if (!previous.remote && data.remote)
+          throw Error("Create a separate remote worker proxy instead");
+        const bot = profile({ ...data, remote: previous.remote });
         db.prepare("UPDATE profiles SET name=?,data=? WHERE id=?").run(
           bot.name,
           JSON.stringify(bot),
@@ -810,6 +969,14 @@ function service(method, data = {}, context = {}) {
             .get(data.id)
         )
           throw Error("Bot has an active or unconfirmed task");
+        if (
+          db
+            .prepare(
+              "SELECT id FROM delegations WHERE recipientId=? AND state IN ('queued','running','cancelling','unknown')",
+            )
+            .get(data.id)
+        )
+          throw Error("Bot has an active or unconfirmed delegation");
         db.prepare("DELETE FROM profiles WHERE id=?").run(data.id);
         db.prepare(
           "UPDATE messages SET state='failed',updated=?,error='Recipient deleted' WHERE recipientId=? AND state='pending'",
@@ -880,7 +1047,8 @@ function begin(q, credential) {
         return { ...task(db, prior.taskId), reused: true };
       }
     }
-    if (q.botId) getProfile(db, q.botId);
+    if (q.botId && getProfile(db, q.botId).remote)
+      throw Error("Remote worker proxy can only be delegated to");
     const id = randomUUID(),
       now = Date.now();
     db.prepare(
@@ -1015,7 +1183,10 @@ function trackedRun(q, emit, runner) {
       }
       const next = claimDelegation(entry.id);
       if (!next) return;
-      delegationRun = require("./delegations.cjs").execute(next, q, {
+      const dispatch = next.remoteBinding
+        ? require("./remote-daemon.cjs").executeRemote
+        : require("./delegations.cjs").execute;
+      delegationRun = dispatch(next, q, {
         getBot: (id) => service("bot.get", { id }),
         start: (data, output) => trackedRun(data, output, runner),
         record: recordDelegation,

@@ -8,7 +8,7 @@ const botContext = Object.hasOwn(process.env, "UWA_BOT_TOKEN")
   : {};
 const request = (method, data) => service(method, data, botContext);
 const usage =
-  "uwa bot create --name NAME --engine ENGINE [--memory TEXT] [--role ROLE]\nuwa bot list | get ID | discover | whoami | start ID --root DIR --prompt TEXT [--background --key UNIQUE_KEY] [--ssh HOST --port PORT] [--allow-delegation --verify-json JSON_ARGV] | stop TASK_ID\nuwa service start | status | stop [--ssh HOST --port PORT]\nuwa task list | get ID | events ID --after CURSOR\nuwa session list\nuwa message send BOT_ID --body TEXT --key UNIQUE_KEY | inbox | list | get ID | ack ID | fail ID --reason TEXT\nuwa delegate create BOT_ID --body TEXT --key KEY --check-json JSON | get ID | wait ID | events ID | waiters | cancel ID | retry ID --key KEY | list";
+  "uwa bot create --name NAME --engine ENGINE [--memory TEXT] [--role ROLE]\nuwa bot bind REMOTE_BOT_ID --ssh HOST --name NAME --root REMOTE_GIT_ROOT --base SHA\nuwa bot list | get ID | discover | whoami | start ID --root DIR --prompt TEXT [--background --key UNIQUE_KEY] [--ssh HOST --port PORT] [--allow-delegation --verify-json JSON_ARGV] | stop TASK_ID\nuwa service start | status | stop [--ssh HOST --port PORT]\nuwa task list | get ID | events ID --after CURSOR\nuwa worker get | cancel JOB_ID --ssh HOST --node NODE_ID\nuwa session list\nuwa message send BOT_ID --body TEXT --key UNIQUE_KEY | inbox | list | get ID | ack ID | fail ID --reason TEXT\nuwa delegate create BOT_ID --body TEXT --key KEY --check-json JSON | get ID | wait ID | events ID | waiters | cancel ID | retry ID --key KEY | list";
 const print = (value) => process.stdout.write(JSON.stringify(value) + "\n");
 async function main() {
   const argv =
@@ -37,6 +37,9 @@ async function main() {
       "check-json": { type: "string" },
       "verify-json": { type: "string" },
       root: { type: "string" },
+      base: { type: "string" },
+      node: { type: "string" },
+      "job-json": { type: "string" },
       prompt: { type: "string" },
       model: { type: "string" },
       help: { type: "boolean" },
@@ -50,6 +53,11 @@ async function main() {
   if (rest.length) throw Error(usage);
   const method = noun + "." + verb;
   const allowed = {
+    "bot.bind": ["name", "ssh", "port", "root", "base"],
+    "worker.start": ["job-json"],
+    "worker.inspect": ["root"],
+    "worker.get": ["ssh", "port", "node"],
+    "worker.cancel": ["ssh", "port", "node"],
     "bot.create": ["name", "engine", "memory", "role", "ssh", "port"],
     "bot.list": ["ssh", "port"],
     "bot.get": ["ssh", "port"],
@@ -97,6 +105,9 @@ async function main() {
   )
     throw Error(usage);
   const requiresId = [
+    "bot.bind",
+    "worker.get",
+    "worker.cancel",
     "bot.get",
     "bot.start",
     "bot.stop",
@@ -117,6 +128,97 @@ async function main() {
   if (Object.hasOwn(values, "ssh") && !values.ssh)
     throw Error("--ssh requires a nonempty host");
   if (values.port && !values.ssh) throw Error("--port requires --ssh");
+  if (method === "bot.bind") {
+    if (Object.hasOwn(botContext, "credential"))
+      throw Error("Bot credential cannot bind remote nodes");
+    if (
+      !values.ssh ||
+      !values.name ||
+      !values.root?.startsWith("/") ||
+      !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(values.base || "")
+    )
+      throw Error(
+        "Bind requires SSH host, name, absolute root and exact Git base SHA",
+      );
+    const remote = await require("./remote-daemon.cjs").remoteRpc(
+      values.ssh,
+      values.port,
+      ["bot", "get", id],
+    );
+    if (remote.result.remote) throw Error("Cannot bind a recursive proxy");
+    const inspection = await require("./remote-daemon.cjs").remoteRpc(
+      values.ssh,
+      values.port,
+      ["worker", "inspect", "--root=" + values.root],
+      remote.nodeId,
+    );
+    if (inspection.result.base !== values.base)
+      throw Error(
+        "Remote worktree HEAD does not match the supplied pinned base",
+      );
+    const binding = {
+      target: values.ssh,
+      port: values.port,
+      nodeId: remote.nodeId,
+      botId: remote.result.id,
+      root: inspection.result.root,
+      base: values.base,
+    };
+    return print(
+      request("bot.create", {
+        name: values.name,
+        agent: remote.result.agent,
+        role: remote.result.role,
+        remote: binding,
+      }),
+    );
+  }
+  if (method.startsWith("worker.")) {
+    if (Object.hasOwn(botContext, "credential"))
+      throw Error("Bot credential cannot administer remote workers");
+    if (values.ssh && ["worker.get", "worker.cancel"].includes(method)) {
+      if (!values.node)
+        throw Error("Remote job access requires its pinned --node ID");
+      return print(
+        await require("./remote-daemon.cjs").remoteRpc(
+          values.ssh,
+          values.port,
+          [noun, verb, id],
+          values.node,
+        ),
+      );
+    }
+    if (values.node && !values.ssh) throw Error("--node requires --ssh");
+    if (method === "worker.get") return print(request(method, { id }));
+    if (method === "worker.inspect") {
+      if (!values.root?.startsWith("/"))
+        throw Error("Absolute remote workspace is required");
+      const root = fs.realpathSync(values.root);
+      const git = (...args) =>
+        require("node:child_process")
+          .execFileSync("git", ["-C", root, ...args], {
+            encoding: "utf8",
+            timeout: 10000,
+            maxBuffer: 65536,
+          })
+          .trim();
+      if (git("rev-parse", "--show-toplevel") !== root)
+        throw Error("Remote workspace must be the Git worktree root");
+      return print({ root, base: git("rev-parse", "--verify", "HEAD") });
+    }
+    const daemon = require("./daemon-client.cjs");
+    try {
+      return print(
+        await daemon.request(
+          method,
+          method === "worker.start" ? JSON.parse(values["job-json"]) : { id },
+        ),
+      );
+    } catch (error) {
+      if (!error.known && method === "worker.start") error.uncertain = true;
+      throw error;
+    }
+  }
   if (values.ssh && !method.startsWith("service.")) {
     if (Object.hasOwn(botContext, "credential"))
       throw Error("Bot credential cannot administer remote nodes");

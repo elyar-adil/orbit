@@ -100,6 +100,10 @@ function execute(record, parent, api, limits = {}) {
         await git(parent.root, "rev-parse", "--show-toplevel")
       ).trim();
       const base = (await git(repo, "rev-parse", "--verify", "HEAD")).trim();
+      if (parent.base && parent.base !== base)
+        throw Error(
+          "Remote workspace base changed; reconcile pinned SHA before dispatch",
+        );
       const stateDir =
         process.env.UWA_STATE_DIR || path.join(os.homedir(), ".uwa", "service");
       const folder = path.join(stateDir, "delegated-workspaces");

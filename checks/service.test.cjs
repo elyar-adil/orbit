@@ -864,3 +864,48 @@ process.stdin.resume();process.stdin.on("end",()=>{
     assert.equal(fs.existsSync(path.join(state, "daemon.json")), false);
   },
 );
+
+test("remote worker reservations remain idempotent when execution becomes unknown", (t) => {
+  const temp = fs.mkdtempSync(
+    path.join(os.tmpdir(), "uwa-worker-reservation-"),
+  );
+  const old = process.env.UWA_STATE_DIR;
+  process.env.UWA_STATE_DIR = path.join(temp, "state");
+  t.after(() => {
+    if (old === undefined) delete process.env.UWA_STATE_DIR;
+    else process.env.UWA_STATE_DIR = old;
+    fs.rmSync(temp, { recursive: true, force: true });
+  });
+  const bot = service("bot.create", {
+    name: "RemoteWorker",
+    agent: "opencode",
+  });
+  const q = {
+    id: "request-fixture",
+    recipientId: bot.id,
+    root: temp,
+    base: "a".repeat(40),
+    body: "work",
+    checkArgv: ["node", "--version"],
+  };
+  assert.equal(service("worker.reserve", q).fresh, true);
+  assert.equal(service("worker.reserve", q).fresh, false);
+  assert.throws(
+    () => service("worker.reserve", { ...q, body: "different" }),
+    /different request/,
+  );
+  const { DatabaseSync } = require("node:sqlite");
+  const db = new DatabaseSync(
+    path.join(process.env.UWA_STATE_DIR, "state.sqlite"),
+  );
+  db.prepare("UPDATE worker_jobs SET updated=0 WHERE id=?").run(q.id);
+  db.close();
+  assert.equal(service("worker.get", { id: q.id }).state, "unknown");
+  const retry = service("worker.reserve", q);
+  assert.equal(retry.fresh, false);
+  assert.equal(retry.job.state, "unknown");
+  assert.throws(
+    () => service("worker.reserve", q, { credential: "nope" }),
+    /credential/,
+  );
+});

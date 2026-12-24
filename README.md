@@ -228,4 +228,25 @@ uwa task events <TASK_ID> --after <NEXT_CURSOR> --ssh my-linux-host
 uwa bot stop <TASK_ID> --ssh my-linux-host
 ```
 
-Commands return the selected SSH target, the stable remote node ID and a result; all task and profile IDs belong to that node. The remote start requires a caller-chosen durable key. The key and task ID are bound atomically in SQLite. Reissue the same key with the same parameters after an unconfirmed submission and the existing task is returned, even after daemon restart. A different payload with the same key is rejected; an unknown execution is never silently replayed. Run on the intended remote workspace, not a local path. Background operations continue after the SSH session exits, and event pages use a durable cursor. The remote shell only accepts the explicit owner command set; a Bot-scoped credential cannot perform remote owner administration. This is a CLI transport prerequisite for automatic A→remote B delegation; cross-node isolated Git worktrees, verified artifacts, UI routing and autonomous A→B→A are not yet complete.
+Commands return the selected SSH target, the stable remote node ID and a result; all task and profile IDs belong to that node. The remote start requires a caller-chosen durable key. The key and task ID are bound atomically in SQLite. Reissue the same key with the same parameters after an unconfirmed submission and the existing task is returned, even after daemon restart. A different payload with the same key is rejected; an unknown execution is never silently replayed. Run on the intended remote workspace, not a local path. Background operations continue after the SSH session exits, and event pages use a durable cursor. The remote shell only accepts the explicit owner command set; a Bot-scoped credential cannot perform remote owner administration. The transport also supports an owner-pinned remote worker proxy for automatic A→remote B delegation.
+
+### Automatic local → remote delegation
+
+First start the daemon on the approved SSH host and create B's profile there. Import a *proxy* for that exact remote Bot into the local catalog, with the exact Git worktree root and its current committed SHA (verify separately before binding):
+
+```sh
+uwa bot bind <REMOTE_BOT_ID> --name Remote-B --ssh my-linux-host --root /absolute/remote/project --base <FULL_GIT_HEAD_SHA>
+uwa bot start <LOCAL_A_ID> --root /absolute/local/project --prompt "Delegate the fix to Remote-B and report evidence" --background --allow-delegation --verify-json '["npm","test"]'
+uwa delegate list
+```
+
+The owner chooses the SSH host, remote Bot identity, worktree and base at bind time, and the verification argv at parent start. A only discovers and selects the proxy, supplies a task body and idempotency key, and waits for the delegation result through its scoped CLI. A cannot change the routing, baseline or approved check. The remote daemon checks the pinned node ID before mutating state and checks the Git base before cloning an isolated detached worktree. B runs in that private clone, and the daemon runs the owner-approved check and returns the actual base, head, diff, SHA-256, provider exit code and check exit code. It never integrates the patch or pushes it. Local A receives verified evidence; the original remote and local worktrees stay untouched. Remote discovery status is unverified unless an active delegation is observed; direct remote inbox delivery is not implemented.
+
+SSH is only a transport: a lost submission acknowledgement triggers reconciliation using the same durable remote job ID. A known cancellation is reported only after the remote side confirms termination; unknown execution is not automatically replayed. To reconcile an uncertain job, inspect the local owner delegation record for its pinned node and remote job ID and use:
+
+```sh
+uwa worker get <DELEGATION_ID> --ssh my-linux-host --node <PINNED_NODE_ID>
+uwa worker cancel <DELEGATION_ID> --ssh my-linux-host --node <PINNED_NODE_ID>
+```
+
+A changed Git base requires a new owner-approved proxy binding. The same OS user's malicious processes are not isolated from their own files. Actual independent physical nodes, real two-provider runs and native desktop routing remain to be accepted. See [ORB-087 acceptance](checks/ORB-087.md).

@@ -110,7 +110,7 @@ async function remoteService(method, target, port) {
   }
   return exchange(target, port, { method, manifest });
 }
-async function remoteRpc(target, port, argv) {
+async function remoteRpc(target, port, argv, expectedNode) {
   if (!target) throw Error("SSH target is required");
   const { manifest } = bundle();
   try {
@@ -118,14 +118,163 @@ async function remoteRpc(target, port, argv) {
       method: "rpc",
       manifest,
       argv,
+      expectedNode,
     });
     return { target, port: port || null, ...response };
   } catch (error) {
     // An error during transport may occur after remote submission. Never
     // silently retry a different key or give a false failure confirmation.
-    if (!error.known && argv[0] === "bot" && argv[1] === "start")
+    if (
+      !error.known &&
+      ["bot", "worker"].includes(argv[0]) &&
+      argv[1] === "start"
+    )
       error.uncertain = true;
     throw error;
   }
 }
-module.exports = { remoteService, remoteRpc, runtimeFingerprint };
+// Only the owner-bound node, remote Bot ID, worktree and SHA are used.
+// The parent controls the task body, not routing or verification argv.
+function executeRemote(record, _parent, api, limits = {}) {
+  const b = record.remoteBinding;
+  const d = Date.now() + (limits.totalMs ?? 5 * 60 * 1000);
+  let cancelled = false,
+    attempted = false,
+    admitted = false,
+    uncertainSubmission = false;
+  const call = (args) =>
+    remoteRpc(b.target, b.port, args, b.nodeId).then((r) => r.result);
+  const delay = () => new Promise((resolve) => setTimeout(resolve, 500));
+  const request = {
+    id: record.id,
+    recipientId: b.botId,
+    root: b.root,
+    base: b.base,
+    body: record.body,
+    checkArgv: record.checkArgv,
+  };
+  const done = (async () => {
+    let lastError;
+    while (Date.now() < d) {
+      if (cancelled && !attempted) {
+        api.record(
+          record.id,
+          null,
+          "Cancelled before remote dispatch",
+          null,
+          "cancelled",
+        );
+        return;
+      }
+      try {
+        if (!admitted && !cancelled) {
+          attempted = true;
+          const ack = await call([
+            "worker",
+            "start",
+            "--job-json=" + JSON.stringify(request),
+          ]);
+          if (ack.id !== record.id) throw Error("Remote request ID mismatch");
+          admitted = true;
+        }
+        if (cancelled) await call(["worker", "cancel", record.id]);
+        const job = await call(["worker", "get", record.id]);
+        if (job.id !== record.id) throw Error("Remote request ID mismatch");
+        admitted = true;
+        if (["running", "cancelling"].includes(job.state)) {
+          await delay();
+          continue;
+        }
+        if (job.state === "completed") {
+          const r = job.result;
+          if (
+            !r ||
+            r.base !== b.base ||
+            r.checkExitCode !== 0 ||
+            r.workerExitCode !== 0 ||
+            !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(r.head || "") ||
+            !/^[\w-]{1,100}$/.test(r.childTaskId || "") ||
+            JSON.stringify(r.checkArgv) !== JSON.stringify(record.checkArgv) ||
+            typeof r.diff !== "string" ||
+            createHash("sha256").update(r.diff).digest("hex") !== r.diffSha256
+          ) {
+            api.record(
+              record.id,
+              null,
+              "Remote result failed evidence validation; reconcile job " +
+                record.id,
+              null,
+              "unknown",
+            );
+            return;
+          }
+          api.record(
+            record.id,
+            {
+              ...r,
+              nodeId: b.nodeId,
+              remoteBotId: b.botId,
+              remoteJobId: record.id,
+            },
+            null,
+            null,
+          );
+        } else {
+          api.record(
+            record.id,
+            job.result
+              ? { ...job.result, nodeId: b.nodeId, remoteJobId: record.id }
+              : null,
+            job.error || "Remote job " + job.state,
+            null,
+            ["failed", "cancelled", "unknown"].includes(job.state)
+              ? job.state
+              : "unknown",
+          );
+        }
+        return;
+      } catch (error) {
+        lastError = error;
+        if (attempted && (!error.known || error.uncertain))
+          uncertainSubmission = true;
+        // Definitive rejection before an admission (e.g. host version, base or
+        // identity mismatch) is a failure. After uncertain transport or admission
+        // reconcile by the SAME id and never resubmit a different request.
+        if (
+          !admitted &&
+          !uncertainSubmission &&
+          !cancelled &&
+          error.known &&
+          !error.uncertain
+        ) {
+          api.record(record.id, null, error.message, null, "failed");
+          return;
+        }
+        await delay();
+      }
+    }
+    api.record(
+      record.id,
+      null,
+      "Remote outcome unconfirmed; reconcile job " +
+        record.id +
+        " before retry" +
+        (lastError ? ": " + lastError.message : ""),
+      null,
+      "unknown",
+    );
+  })();
+  return {
+    id: record.id,
+    done,
+    cancel() {
+      cancelled = true;
+    },
+  };
+}
+module.exports = {
+  remoteService,
+  remoteRpc,
+  runtimeFingerprint,
+  executeRemote,
+};

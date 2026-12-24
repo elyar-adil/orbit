@@ -114,7 +114,8 @@ def process():
     if method == "rpc":
         argv = q.get("argv")
         allowed = {("bot", "create"), ("bot", "list"), ("bot", "get"), ("bot", "whoami"),
-                   ("bot", "start"), ("bot", "stop"), ("task", "list"), ("task", "get"), ("task", "events")}
+                   ("bot", "start"), ("bot", "stop"), ("task", "list"), ("task", "get"), ("task", "events"),
+                   ("worker", "start"), ("worker", "get"), ("worker", "cancel"), ("worker", "inspect")}
         if not isinstance(argv, list) or not all(isinstance(x, str) for x in argv) or tuple(argv[:2]) not in allowed:
             raise ValueError("Unsupported remote owner command")
         if any(x == "--ssh" or x.startswith("--ssh=") or x == "--port" or x.startswith("--port=") or x == "--_stdin" for x in argv[2:]):
@@ -131,6 +132,13 @@ def process():
                 raise OwnerCommandError(response.get("error", "Remote owner command failed"), response.get("state") == "unknown")
             return response
         identity = owner(["bot", "whoami"])
+        if q.get("expectedNode") and identity["nodeId"] != q["expectedNode"]:
+            raise ValueError("Pinned SSH node identity mismatch; refusing remote operation")
+        if argv[:2] in (["worker", "start"], ["worker", "cancel"]):
+            if not q.get("expectedNode"):
+                raise ValueError("Remote worker mutation requires pinned node identity")
+            if call("status").get("runtime") != fingerprint:
+                raise ValueError("Running daemon version mismatch")
         return {"nodeId": identity["nodeId"], "result": owner(argv)}
 
     # A running daemon may have been started from a different install. Do not

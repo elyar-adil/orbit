@@ -12,6 +12,7 @@ const token = randomBytes(32).toString("hex");
 // Fingerprint the actual running code at boot, not the files found by a later client.
 const runtime = require("./remote-daemon.cjs").runtimeFingerprint();
 const handles = new Map();
+const workerJobs = new Map();
 let ownsLock = false,
   stopping = false;
 const privateWrite = (p, data, flag = "w") =>
@@ -36,14 +37,82 @@ function authorized(value) {
 }
 function action(method, data) {
   if (method === "status")
-    return { pid: process.pid, version: 1, active: handles.size, runtime };
+    return {
+      pid: process.pid,
+      version: 1,
+      active: handles.size + workerJobs.size,
+      runtime,
+    };
   if (method === "stop") {
     if (data?.runtime && data.runtime !== runtime)
       throw Error("Daemon runtime version mismatch");
-    if (handles.size)
+    if (handles.size || workerJobs.size)
       throw Error("Daemon has active tasks; stop those explicitly first");
     stopping = true;
     return { stopped: true };
+  }
+  if (method === "worker.start") {
+    if (stopping) throw Error("Daemon is stopping");
+    const q = { ...data };
+    if (typeof q.root !== "string" || fs.realpathSync(q.root) !== q.root)
+      throw Error(
+        "Remote workspace path changed; reconcile the pinned worktree",
+      );
+    const reservation = service("worker.reserve", q);
+    if (reservation.fresh) {
+      const entry = reservation.job;
+      const run = require("./delegations.cjs").execute(
+        {
+          id: entry.id,
+          recipientId: q.recipientId,
+          body: q.body,
+          checkArgv: q.checkArgv,
+        },
+        { root: q.root, base: q.base },
+        {
+          getBot: (id) => service("bot.get", { id }),
+          start: (data, output) => trackedRun(data, output, runBot),
+          record: (id, result, error, childTaskId, terminalState) =>
+            service("worker.record", {
+              id,
+              result,
+              error,
+              childTaskId,
+              terminalState,
+            }),
+        },
+      );
+      workerJobs.set(entry.id, run);
+      const heartbeat = setInterval(() => {
+        try {
+          if (
+            service("worker.heartbeat", { id: entry.id }).state === "cancelling"
+          )
+            run.cancel();
+        } catch (error) {
+          console.error("Remote worker heartbeat failed", error.message);
+        }
+      }, 1000);
+      run.done
+        .catch((error) =>
+          console.error(
+            "Remote worker result persistence failed",
+            error.message,
+          ),
+        )
+        .finally(() => {
+          clearInterval(heartbeat);
+          workerJobs.delete(entry.id);
+        });
+    }
+    // Return an acknowledgement only; full result is paged through the owner
+    // CLI/SSH read, not the daemon's small command response.
+    return { id: reservation.job.id, state: reservation.job.state };
+  }
+  if (method === "worker.cancel") {
+    const row = service("worker.cancel", { id: data.id });
+    workerJobs.get(row.id)?.cancel();
+    return { id: row.id, state: row.state };
   }
   if (method === "start") {
     if (stopping) throw Error("Daemon is stopping");
@@ -121,6 +190,7 @@ async function main() {
     process.once(signal, () => {
       stopping = true;
       for (const handle of handles.values()) handle.kill();
+      for (const job of workerJobs.values()) job.cancel();
       server.close();
       setTimeout(() => {
         cleanup();

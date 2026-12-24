@@ -8,8 +8,21 @@ cd "$(dirname "$0")/.."
 temp=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/uwa-ssh.XXXXXX")
 pid=
 task=
+local_task=
+local_state=
+remote_job=
+remote_node=
 cleanup() {
+  if [[ -n "$local_state" ]]; then
+    if [[ -n "$local_task" ]]; then UWA_STATE_DIR="$local_state" node cli.cjs bot stop "$local_task" >/dev/null 2>&1 || true; fi
+    sleep 1
+    UWA_STATE_DIR="$local_state" node cli.cjs service stop >/dev/null 2>&1 || true
+  fi
   if [[ -f "$temp/client" ]]; then
+    if [[ -n "$remote_job" && -n "$remote_node" ]]; then
+      UWA_SSH_CONFIG="$temp/client" node cli.cjs worker cancel "$remote_job" --ssh uwa-ci --node "$remote_node" >/dev/null 2>&1 || true
+      sleep 1
+    fi
     if [[ -n "$task" ]]; then
       UWA_SSH_CONFIG="$temp/client" node cli.cjs bot stop "$task" --ssh uwa-ci >/dev/null 2>&1 || true
       sleep 1
@@ -188,3 +201,189 @@ node cli.cjs service stop --ssh uwa-ci
 echo "PASS: remote cancellation confirmed after provider exit"
 echo "PASS: remote task ID survived SSH disconnect; duplicate key reused execution; conflicting key rejected; cursor logs replayed once"
 echo "PASS: real SSH host-key rejection, clean remote HOME, reuse, reconnect, loopback listener and stop"
+
+# Automatic A → remote B → A with pinned remote node, repo, base and check.
+# A lost-ack wrapper still makes the real verified OpenSSH request; only the
+# first worker.start response is discarded after the remote side executed it.
+node cli.cjs service start --ssh uwa-ci > "$temp/delegate-daemon"
+remote_node=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["nodeId"])' "$temp/bot")
+repo="$temp/home/remote git project"
+mkdir "$repo"
+git -C "$repo" init -q
+printf 'original\n' > "$repo/README"
+git -C "$repo" add README
+git -C "$repo" -c user.name=Fixture -c user.email=fixture@example.invalid commit -qm initial
+base=$(git -C "$repo" rev-parse HEAD)
+cat > "$temp/bin/opencode" <<'EOF'
+#!/usr/bin/env node
+const fs=require("node:fs");
+let prompt="";
+process.stdin.setEncoding("utf8").on("data",v=>prompt+=v).on("end",()=>{
+  if(!prompt.includes("Write proof.txt")) process.exit(2);
+  const write=()=>{
+    fs.appendFileSync("proof.txt","remote verified\n");
+    console.log(JSON.stringify({type:"text",sessionID:"remote-worker",part:{text:"B wrote proof.txt"}}));
+  };
+  if(prompt.includes("after wait")) {
+    console.log(JSON.stringify({type:"text",part:{text:"B waiting"}}));
+    setTimeout(write,60000);
+  } else write();
+});
+EOF
+chmod 700 "$temp/bin/opencode"
+mkdir "$temp/local-bin" "$temp/local-project"
+local_state="$temp/local-state"
+cat > "$temp/local-bin/opencode" <<'EOF'
+#!/usr/bin/env node
+const {execFileSync}=require("node:child_process");
+const run=(args)=>JSON.parse(execFileSync("uwa",args,{encoding:"utf8",maxBuffer:4*1024*1024}));
+let prompt="";
+process.stdin.setEncoding("utf8").on("data",s=>prompt+=s).on("end",()=>{
+  const proxy=run(["bot","discover"]).find(x=>x.name==="Remote-B");
+  if(!proxy?.remote) process.exit(2);
+  const check=["node","-e","if(require('fs').readFileSync('proof.txt','utf8')!=='remote verified\\n')process.exit(9)"];
+  const delegation=run(["delegate","create",proxy.id,"--body",prompt.includes("Cancel remote")?"Write proof.txt after wait":"Write proof.txt","--key","remote-once","--check-json",JSON.stringify(check)]);
+  if(delegation.remoteBinding.target || delegation.remoteBinding.port) process.exit(3);
+  let result;
+  try { result=run(["delegate","wait",delegation.id]); }
+  catch(error) {
+    const final=run(["delegate","get",delegation.id]);
+    console.log(JSON.stringify({type:"text",part:{text:"A saw remote "+final.state}}));
+    return;
+  }
+  if(result.state!=="completed" || result.result.nodeId!==proxy.nodeId || result.result.checkExitCode!==0 || !result.result.diff.includes("remote verified")) process.exit(4);
+  console.log(JSON.stringify({type:"text",part:{text:"A verified remote B: "+result.result.base+" "+result.result.diffSha256}}));
+});
+EOF
+chmod 700 "$temp/local-bin/opencode"
+cat > "$temp/local-bin/ssh" <<'EOF'
+#!/usr/bin/env node
+const fs=require("node:fs"), {spawnSync}=require("node:child_process");
+const input=fs.readFileSync(0);
+const q=JSON.parse(input);
+const result=spawnSync("/usr/bin/ssh",process.argv.slice(2),{input,maxBuffer:4*1024*1024});
+if(q.method==="rpc" && q.argv?.[0]==="worker" && q.argv?.[1]==="start" && result.status===0 && !fs.existsSync(process.env.UWA_LOST_ACK_MARKER)) {
+  fs.writeFileSync(process.env.UWA_LOST_ACK_MARKER,"discarded after remote reply");
+  process.stderr.write("fixture disconnect before acknowledgement\n");
+  process.exit(255);
+}
+process.stdout.write(result.stdout||"");
+process.stderr.write(result.stderr||"");
+process.exit(result.status??1);
+EOF
+chmod 700 "$temp/local-bin/ssh"
+export UWA_STATE_DIR="$local_state"
+export UWA_LOST_ACK_MARKER="$temp/lost-ack"
+export PATH="$temp/local-bin:$PATH"
+# Pin and validate remote node and baseline before any delegation.
+node cli.cjs bot bind "$bot" --name Remote-B --ssh uwa-ci --root "$repo" --base "$base" > "$temp/proxy"
+if node cli.cjs bot bind "$bot" --name WrongBase --ssh uwa-ci --root "$repo" --base 0000000000000000000000000000000000000000 > "$temp/wrong-base"; then
+  echo "Wrong base was not rejected"; exit 1
+fi
+grep -q 'pinned base' "$temp/wrong-base"
+if node cli.cjs worker get nonexistent --ssh uwa-ci --node wrong-node > "$temp/wrong-node"; then
+  echo "Wrong node was not rejected"; exit 1
+fi
+grep -q 'identity mismatch' "$temp/wrong-node"
+node cli.cjs bot create --name Local-A --engine opencode > "$temp/parent"
+parent=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["id"])' "$temp/parent")
+check=$(node -p 'JSON.stringify(["node","-e","if(require(\x27fs\x27).readFileSync(\x27proof.txt\x27,\x27utf8\x27)!==\x27remote verified\\n\x27)process.exit(9)"])')
+node cli.cjs bot start "$parent" --root "$temp/local-project" --prompt 'Delegate to remote B' --background --allow-delegation --verify-json "$check" > "$temp/parent-task"
+local_task=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["id"])' "$temp/parent-task")
+for i in $(seq 1 80); do
+  node cli.cjs task get "$local_task" > "$temp/parent-final"
+  if grep -q '"state":"completed"' "$temp/parent-final"; then break; fi
+  if grep -q '"state":"failed"' "$temp/parent-final"; then cat "$temp/parent-final"; break; fi
+  sleep .25
+done
+node cli.cjs delegate list > "$temp/delegation-result"
+remote_job=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))[0]["id"])' "$temp/delegation-result")
+node cli.cjs worker get "$remote_job" --ssh uwa-ci --node "$remote_node" > "$temp/remote-job"
+node cli.cjs task events "$local_task" > "$temp/parent-events"
+python3 - "$temp" "$base" "$remote_node" <<'PYCODE'
+import hashlib,json
+from pathlib import Path
+import sys
+p=Path(sys.argv[1])
+base,node=sys.argv[2:]
+parent=json.loads((p/"parent-final").read_text())
+d=json.loads((p/"delegation-result").read_text())
+remote=json.loads((p/"remote-job").read_text())
+events=json.loads((p/"parent-events").read_text())["events"]
+assert parent["state"]=="completed"
+assert len(d)==1 and d[0]["state"]=="completed",d
+r=d[0]["result"]
+assert r["nodeId"]==node==remote["nodeId"] and r["base"]==base
+assert remote["result"]["id"]==d[0]["id"]==r["remoteJobId"]
+assert r["workerExitCode"]==r["checkExitCode"]==0
+assert r["diffSha256"]==hashlib.sha256(r["diff"].encode()).hexdigest()
+assert "remote verified" in r["diff"]
+assert "A verified remote B:" in "".join(x["event"].get("text","") for x in events)
+assert (Path(r["workspace"])/"proof.txt").read_text()=="remote verified\n"
+assert not (p/"home/remote git project/proof.txt").exists()
+assert not (p/"local-project/proof.txt").exists()
+assert (p/"lost-ack").exists()
+assert len(list((p/"home/.uwa/service/delegated-workspaces").iterdir()))==1
+PYCODE
+test "$(git -C "$repo" rev-parse HEAD)" = "$base"
+test -z "$(git -C "$repo" status --porcelain)"
+echo "PASS: automatic A→remote B→A, lost SSH acknowledgement reconciled, pinned node/base, verified diff and independent clone"
+# Remote delegation cancellation must reach a confirmed terminal state, not
+# infer success from a closed SSH subprocess.
+node cli.cjs bot start "$parent" --root "$temp/local-project" --prompt 'Cancel remote' --background --allow-delegation --verify-json "$check" > "$temp/parent-cancel"
+local_task=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["id"])' "$temp/parent-cancel")
+for i in $(seq 1 70); do
+  node cli.cjs delegate list > "$temp/delegations-cancel"
+  remote_job=$(python3 -c 'import json,sys;print(next((x["id"] for x in json.load(open(sys.argv[1])) if x["parentTaskId"]==sys.argv[2]),""))' "$temp/delegations-cancel" "$local_task")
+  if [[ -n "$remote_job" ]] && node cli.cjs worker get "$remote_job" --ssh uwa-ci --node "$remote_node" > "$temp/cancel-job"; then
+    if python3 -c 'import json,sys;assert json.load(open(sys.argv[1]))["result"]["childTaskId"]' "$temp/cancel-job" 2>/dev/null; then break; fi
+  fi
+  sleep .2
+done
+test -n "$remote_job"
+node cli.cjs delegate cancel "$remote_job" > "$temp/delegation-cancel"
+for i in $(seq 1 60); do
+  node cli.cjs delegate get "$remote_job" > "$temp/cancel-delegation-final"
+  if grep -q '"state":"cancelled"' "$temp/cancel-delegation-final"; then break; fi
+  sleep .2
+done
+node cli.cjs worker get "$remote_job" --ssh uwa-ci --node "$remote_node" > "$temp/cancel-job-final"
+python3 - "$temp" <<'PYCODE'
+import json,sys
+from pathlib import Path
+p=Path(sys.argv[1])
+a=json.loads((p/"cancel-delegation-final").read_text())
+b=json.loads((p/"cancel-job-final").read_text())
+assert a["state"]==b["result"]["state"]=="cancelled"
+assert not any((work/"proof.txt").exists() for work in (p/"home/.uwa/service/delegated-workspaces").iterdir() if work.name.startswith(a["id"]))
+PYCODE
+for i in $(seq 1 40); do
+  node cli.cjs task get "$local_task" > "$temp/parent-cancel-final"
+  grep -q '"state":"completed"' "$temp/parent-cancel-final" && break
+  sleep .2
+done
+# Changing the bound Git baseline after binding must fail without launching
+# another worker or altering the original workspace.
+printf 'next baseline\n' >> "$repo/README"
+git -C "$repo" add README
+git -C "$repo" -c user.name=Fixture -c user.email=fixture@example.invalid commit -qm changed
+node cli.cjs bot start "$parent" --root "$temp/local-project" --prompt 'Stale remote base' --background --allow-delegation --verify-json "$check" > "$temp/parent-stale"
+local_task=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["id"])' "$temp/parent-stale")
+for i in $(seq 1 60); do
+  node cli.cjs task get "$local_task" > "$temp/parent-stale-final"
+  grep -q '"state":"completed"' "$temp/parent-stale-final" && break
+  sleep .2
+done
+node cli.cjs delegate list > "$temp/stale-delegations"
+python3 - "$temp" "$local_task" <<'PYCODE'
+import json,sys
+from pathlib import Path
+p=Path(sys.argv[1])
+row=next(x for x in json.loads((p/"stale-delegations").read_text()) if x["parentTaskId"]==sys.argv[2])
+assert row["state"]=="failed" and "base changed" in row["error"],row
+assert len(list((p/"home/.uwa/service/delegated-workspaces").iterdir()))==2
+PYCODE
+test -z "$(git -C "$repo" status --porcelain)"
+node cli.cjs service stop
+node cli.cjs service stop --ssh uwa-ci
+echo "PASS: remote delegated cancellation confirmed and stale base rejected without extra worker"
