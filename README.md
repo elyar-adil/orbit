@@ -117,7 +117,7 @@ uwa session list
 uwa bot stop <TASK_ID>
 ```
 
-命令 stdout 是单个 JSON 值，启动任务时的 ID 显示在 stderr；错误、失败及取消返回非零退出码。运行依赖对应已安装且登录的外部 Agent。任务在 CLI 前台执行，`bot stop` 先返回 cancelling，只有执行进程退出后才确认 cancelled；未确认的远端执行标为 unknown。失去执行者心跳时标为 unknown，不自动重跑。当前版本尚无常驻服务、受限 Bot 身份凭据、消息路由或跨节点恢复（见 ORB-079–088）。
+命令 stdout 是单个 JSON 值，启动任务时的 ID 显示在 stderr；错误、失败及取消返回非零退出码。运行依赖对应已安装且登录的外部 Agent。任务在 CLI 前台执行，`bot stop` 先返回 cancelling，只有执行进程退出后才确认 cancelled；未确认的远端执行标为 unknown。失去执行者心跳时标为 unknown，不自动重跑。后台模式使用本地 Daemon；受限任务凭据、消息路由及跨节点恢复的实际边界见 ORB-079–088。
 
 GUI 的 Bot 列表和任务收件箱与 CLI 共用服务。首次启动将旧 Bot 目录导入（保留旧目录备份及已删除 ID）；历史对话正文继续保存在桌面的原有 IndexedDB 中，新执行的会话和状态写入共享索引。不同桌面和 CLI 同一 OS 用户使用 `~/.uwa/service/state.sqlite`（可通过 `UWA_STATE_DIR` 指向隔离测试目录）。此服务仅面向用户本机，不开放网络监听，也不提供不同 Bot 之间的访问隔离；不要将它当作跨用户授权接口。
 
@@ -138,6 +138,20 @@ uwa message wait <MESSAGE_ID>
 ```
 
 同一发送者的同一 key 重试返回原消息，key 冲突（目标、正文或工作区不同）明确报错。桌面中新建、引擎已检测到的本地 Bot 默认绑定当前工作区接收自动消息，可在 Bot 设置关闭或重新绑定；旧 Bot 仅在其工作区可唯一确定时自动绑定，CLI 可由所有者明确执行 `uwa bot update ID --inbox-root DIR`（`off` 关闭）。同节点、同授权工作区的接收 Bot 空闲时由后台执行器自动启动，忙碌时按接收顺序排队；发送 Bot 使用 `message wait ID` 取得真实执行回执和报告。桌面「跨项目任务」也显示消息、排队、执行、失败和不可达状态。手动 `ack` 只确认送达，不代表任务执行或验证通过。异常中断变为待核对，不自动重复执行；不明来源的旧消息保留但不能自动执行，可由原 Bot 在当前工作区使用新 key 重发，或由所有者关闭。远程代理、其他工作区与节点不支持这种自动消息执行；有明确授权的独立开发任务仍使用 delegate 流程。
+
+### Main conversation and isolated task contexts
+
+每个已注册的本地 Bot 在每个明确打开的规范工作区只有一个主会话。主会话由 Service SQLite 的节点 ID、规范路径、不可变 Bot ID 唯一约束；不是名称、引擎或某次任务的 ID。新建 Bot、导入已绑定的 Bot、打开工作区均幂等生成主会话；旧 IndexedDB 会话不被提升、覆盖或合并，仍作为任务历史。主会话固定在 Bot 卡片第一行，不提供删除或验收关闭按钮；卡片「+」新建独立任务上下文。关闭标签不删除主会话。将来的明确清空/归档需要单独设计，当前没有隐式清空入口。
+
+同一授权工作区的持久 Bot 消息直接路由到收件人的主会话（发送者、消息、发送任务 ID、收件任务 ID、状态、实际回执）。收件任务使用同一个会话 ID，和主会话中的用户运行串行领取；未知运行不重放。独立任务保留单独的 Provider session，不携入主会话；主会话的 Provider continuation 由服务核对最近同引擎已完成任务，否则只给同主会话最近的有限历史。真实模型记忆/提供商恢复仍待实机验证。
+
+```sh
+uwa session primary BOT_ID --root /absolute/workspace
+uwa bot start BOT_ID --root /absolute/workspace --primary --prompt "Continue in main"
+uwa bot start BOT_ID --root /absolute/workspace --prompt "Independent task"
+```
+
+`--primary` 是显式主会话入口，普通 CLI start 仍是隔离任务；主会话查询为所有者操作，Bot 凭据不能读取他人的历史。远程代理/旧 SSH 项目仍保留独立任务路径，未实现固定节点主会话同步或远程自动收件，不冒充本地主会话。
 
 ### Local delegation preview (ORB-081)
 

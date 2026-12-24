@@ -8,7 +8,7 @@ const botContext = Object.hasOwn(process.env, "UWA_BOT_TOKEN")
   : {};
 const request = (method, data) => service(method, data, botContext);
 const usage =
-  "uwa bot create --name NAME --engine ENGINE [--memory TEXT] [--role ROLE] [--inbox-root DIR|off] [--inbox-model MODEL]\nuwa node list [--probe] | info [--ssh HOST --node ID]\nuwa workspace list | inspect --root DIR | read --root DIR --base SHA --path REL | status --root DIR --base SHA [--ssh HOST --node ID]\nuwa bot bind REMOTE_BOT_ID --ssh HOST --name NAME --root REMOTE_GIT_ROOT --base SHA\nuwa bot list | get ID | discover | whoami | start ID --root DIR --prompt TEXT [--background --key UNIQUE_KEY] [--ssh HOST --port PORT] [--allow-delegation --verify-json JSON_ARGV] | stop TASK_ID\nuwa service start | status | stop [--ssh HOST --port PORT]\nuwa bot update ID [--engine ENGINE] [--memory-policy manual|inject|off] [--inbox-root DIR|off] [--inbox-model MODEL]\nuwa memory list|search --scope personal|project|session|task [--bot ID --root DIR --task ID --query TEXT]\nuwa memory put --scope SCOPE --key KEY --body TEXT [--source LABEL --record ID --version N --bot ID --root DIR --task ID]\nuwa memory get|delete MEMORY_ID [--bot ID --version N]\nuwa worker get | cancel JOB_ID --ssh HOST --node NODE_ID\nuwa session list\nuwa message send BOT_ID --body TEXT --key UNIQUE_KEY | inbox | list | get ID | wait ID | ack ID | fail ID --reason TEXT | dismiss ID\nuwa delegate create BOT_ID --body TEXT --key KEY --check-json JSON | get ID | wait ID | events ID | waiters | cancel ID | retry ID --key KEY | list";
+  "uwa bot create --name NAME --engine ENGINE [--memory TEXT] [--role ROLE] [--inbox-root DIR|off] [--inbox-model MODEL]\nuwa node list [--probe] | info [--ssh HOST --node ID]\nuwa workspace list | inspect --root DIR | read --root DIR --base SHA --path REL | status --root DIR --base SHA [--ssh HOST --node ID]\nuwa bot bind REMOTE_BOT_ID --ssh HOST --name NAME --root REMOTE_GIT_ROOT --base SHA\nuwa bot list | get ID | discover | whoami | start ID --root DIR --prompt TEXT [--background --key UNIQUE_KEY] [--ssh HOST --port PORT] [--allow-delegation --verify-json JSON_ARGV] | stop TASK_ID\nuwa service start | status | stop [--ssh HOST --port PORT]\nuwa bot update ID [--engine ENGINE] [--memory-policy manual|inject|off] [--inbox-root DIR|off] [--inbox-model MODEL]\nuwa memory list|search --scope personal|project|session|task [--bot ID --root DIR --task ID --query TEXT]\nuwa memory put --scope SCOPE --key KEY --body TEXT [--source LABEL --record ID --version N --bot ID --root DIR --task ID]\nuwa memory get|delete MEMORY_ID [--bot ID --version N]\nuwa worker get | cancel JOB_ID --ssh HOST --node NODE_ID\nuwa session list | primary BOT_ID --root DIR\n  bot start ID --primary --root DIR --prompt TEXT uses the main conversation; default starts an isolated task\nuwa message send BOT_ID --body TEXT --key UNIQUE_KEY | inbox | list | get ID | wait ID | ack ID | fail ID --reason TEXT | dismiss ID\nuwa delegate create BOT_ID --body TEXT --key KEY --check-json JSON | get ID | wait ID | events ID | waiters | cancel ID | retry ID --key KEY | list";
 const print = (value) => process.stdout.write(JSON.stringify(value) + "\n");
 async function main() {
   const argv =
@@ -41,6 +41,7 @@ async function main() {
       reason: { type: "string" },
       "allow-delegation": { type: "boolean" },
       background: { type: "boolean" },
+      primary: { type: "boolean" },
       ssh: { type: "string" },
       port: { type: "string" },
       after: { type: "string" },
@@ -94,6 +95,7 @@ async function main() {
       "allow-delegation",
       "verify-json",
       "background",
+      "primary",
       "key",
       "ssh",
       "port",
@@ -106,6 +108,7 @@ async function main() {
     "service.status": ["ssh", "port"],
     "service.stop": ["ssh", "port"],
     "session.list": [],
+    "session.primary": ["root"],
     "message.send": ["body", "key"],
     "message.inbox": [],
     "message.list": [],
@@ -139,6 +142,7 @@ async function main() {
     "memory.get",
     "memory.delete",
     "bot.start",
+    "session.primary",
     "bot.stop",
     "task.get",
     "task.events",
@@ -303,6 +307,7 @@ async function main() {
     }
   }
   if (values.ssh && !method.startsWith("service.")) {
+    if(values.primary)throw Error("Remote primary conversation requires a verified node binding; not supported yet");
     if (Object.hasOwn(botContext, "credential"))
       throw Error("Bot credential cannot administer remote nodes");
     if (method === "bot.start" && (!values.background || !values.key))
@@ -427,6 +432,10 @@ async function main() {
         inboxModel: values["inbox-model"],
       }),
     );
+  if(method==="session.primary") {
+    if(!values.root)throw Error("--root is required");
+    return print(request("primary.read",{botId:id,root:fs.realpathSync(path.resolve(values.root))}));
+  }
   if (method === "bot.stop") return print(request("task.stop", { id }));
   if (method !== "bot.start") return print(request(method, { id }));
   const bot = request("bot.get", { id });
@@ -435,6 +444,7 @@ async function main() {
   const root = fs.realpathSync(path.resolve(values.root));
   if (!fs.statSync(root).isDirectory())
     throw Error("Workspace is not a directory");
+  const primary=values.primary?request("primary.ensure",{botId:bot.id,root}):null;
   let delegationCheck;
   if (values["allow-delegation"]) {
     try {
@@ -467,6 +477,7 @@ async function main() {
       prompt,
       model: values.model,
       origin: "cli",
+      ...(primary?{sessionId:primary.id,primary:true,primaryInput:values.prompt}:{}),
       requestKey: values.key,
       allowDelegation: values["allow-delegation"] === true,
       delegationCheck,
@@ -484,6 +495,7 @@ async function main() {
         prompt,
         model: values.model,
         origin: "cli",
+        ...(primary?{sessionId:primary.id,primary:true,primaryInput:values.prompt}:{}),
         allowDelegation: values["allow-delegation"] === true,
         delegationCheck,
       },

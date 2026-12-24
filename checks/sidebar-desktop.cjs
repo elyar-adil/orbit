@@ -58,7 +58,6 @@ app.on("browser-window-created", (_, w) => {
   const frame = () => js("new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>r(true))))");
   const card = name => `[...document.querySelectorAll('#records .bot-card')].find(x=>x.querySelector('.botName u,.groupName u')?.textContent===${JSON.stringify(name)})`;
   const selectThread = async (name, title) => {
-    await js(`${card(name)}.querySelectorAll('.thread').length || ${card(name)}.querySelector('.botName,.groupName').click()`);
     await wait(`${card(name)}.querySelectorAll('.thread').length>0`);
     await js(`[...${card(name)}.querySelectorAll('.thread')].find(b=>b.title===${JSON.stringify(title)}).click()`);
     await wait(`${card(name)}.querySelector('.thread.active')?.title===${JSON.stringify(title)}`);
@@ -95,6 +94,10 @@ app.on("browser-window-created", (_, w) => {
     assert(data.records[0] <= data.records[1]+1,label+": sidebar horizontal overflow");
     assert(data.threadLabels.every(x=>x>=12),label+": unreadable thread label");
     assert.equal(data.draggable,"drag");assert.equal(data.buttonDrag,"no-drag");
+    const cards = await js(`[...document.querySelectorAll('#records .bot-card')].map(card=>{const head=card.querySelector('.contact'), plus=head.querySelector('.newThread'), avatar=head.querySelector('.botAvatar,.groupTile'), name=head.querySelector('.botName u,.groupName u');const rect=e=>e.getBoundingClientRect();const p=rect(plus),a=rect(avatar),n=rect(name);return {name:name.textContent,clipped:name.scrollWidth>name.clientWidth,plus:p.width,plusHeight:p.height,plusRight:p.right,iconCenter:(p.top+p.bottom)/2,avatarCenter:(a.top+a.bottom)/2,nameRight:n.right,plusLeft:p.left,headerButtons:head.querySelectorAll('button').length,headerSvg:head.querySelectorAll('.newThread svg').length,visibleThreads:[...card.querySelectorAll('.thread')].every(t=>rect(t).height>0)}})`);
+    assert(cards.every(x=>x.plus===30 && x.plusHeight===30 && Math.abs(x.iconCenter-x.avatarCenter)<1 && x.nameRight<=x.plusLeft-7 && x.visibleThreads),label+": card layout/always-visible history");
+    assert(cards.every(x=>x.plusRight===cards[0].plusRight && x.headerSvg===1 && x.headerButtons<=2),label+": plus alignment and header controls");
+    assert(cards.some(x=>x.name.includes("Long review") && x.clipped),label+": long-name truncation");
     const queue = await js(`(()=>{const q=document.querySelector('#sendQueue'),i=document.querySelector('#brief'),stop=document.querySelector('#stopDispatch'),send=document.querySelector('#dispatch'),l=q.querySelector('.queueList');const rect=e=>{const r=e.getBoundingClientRect();return {top:r.top,bottom:r.bottom,left:r.left,right:r.right}};return {queue:rect(q),input:rect(i),send:rect(send),stop:rect(stop),list:[l.scrollHeight,l.clientHeight],pending:q.querySelectorAll('.queueEntry[data-state=pending]').length}})()`);
     assert.equal(queue.pending,3,label+": wrong pending count");
     assert(queue.queue.bottom <= queue.input.top+1,label+": queue overlaps input");
@@ -108,13 +111,13 @@ app.on("browser-window-created", (_, w) => {
       await js("document.querySelector('#openLocal').click()");
       await wait("document.querySelector('#projectName').title.endsWith('/atlas')");
       await createBot("Luna","缓存实现");
-      await wait("!!document.querySelector('#soloEngine')");
+      await wait(`${card("Luna")}.querySelector('.primary-thread.selected-thread')!==null`);
       await send("检查缓存模块"); await completed();
       await js(`${card("Luna")}.querySelector('.newThread').click()`);
       await wait("!!document.querySelector('#soloEngine')");
       const title = "梳理缓存命中与失效的边界条件";
       await send(title); await completed();
-      await createBot("Koda","代码审查");
+      await createBot("Koda · Long review name for truncation","代码审查");
       await js("document.querySelector('#openTabs .current .tab-close').click()");
       await createBot("Pico","验证测试");
       await js("document.querySelector('#openTabs .current .tab-close').click()");
@@ -127,16 +130,31 @@ app.on("browser-window-created", (_, w) => {
       assert.equal(await js("document.querySelectorAll('#records .groupName').length"),1);
       assert.equal(await js("document.querySelector('.sidebar-section-heading strong').textContent"),"Groups");
       assert.equal(await js(`${card("Luna")}.querySelectorAll('.thread').length`),2);
-      // Focus the real toggle, collapse via click, restore focus on rerender,
-      // and expand via the real disclosure control's keyboard handler.
-      await js(`${card("Luna")}.querySelector('.botName').focus();${card("Luna")}.querySelector('.botName').click()`);
-      assert.equal(await js(`${card("Luna")}.querySelector('.botName').getAttribute('aria-expanded')`),"false");
-      assert(await js(`document.activeElement===${card("Luna")}.querySelector('.botName')`));
-      await js(`${card("Luna")}.querySelector('.botName').dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowRight',bubbles:true,cancelable:true}))`);
-      await wait(`${card("Luna")}.querySelector('.botName').getAttribute('aria-expanded')==='true'`);
+      // Identity headings are static, all histories are visible, and only
+      // the trailing plus creates a conversation. Empty cards remain compact.
+      const longName="Koda · Long review name for truncation";
+      assert(await js(`${card(longName)}.querySelector('.botName').textContent===${JSON.stringify(longName)}`));
+      assert(await js(`${card(longName)}.querySelectorAll('.thread').length===1 && !${card(longName)}.querySelector('.primary-thread .removeThread')`));
+      assert(await js(`!${card("Luna")}.querySelector('[aria-expanded]') && ${card("Luna")}.querySelector('.botName').tagName==='DIV'`));
+      const tabCount=await js("document.querySelectorAll('#openTabs .tabItem').length");
+      await js(`${card("Luna")}.querySelector('.botName').click()`);
+      assert.equal(await js("document.querySelectorAll('#openTabs .tabItem').length"),tabCount);
+      // Keyboard activation on avatar and plus, no dead header focus.
+      await js(`${card("Pico")}.querySelector('.botAvatar').focus()`);
+      c.sendInputEvent({type:"keyDown",keyCode:"Tab"}); c.sendInputEvent({type:"keyUp",keyCode:"Tab"});
+      await wait(`document.activeElement===${card("Pico")}.querySelector('.newThread')`);
+      c.sendInputEvent({type:"keyDown",keyCode:"Space"});c.sendInputEvent({type:"char",keyCode:" "});c.sendInputEvent({type:"keyUp",keyCode:"Space"});
+      await wait(`${card("Pico")}.querySelectorAll('.thread').length===2 && !!document.querySelector('#soloEngine')`);
+      await js("document.querySelector('#openTabs .current .tab-close').click()");
+      await wait(`${card("Pico")}.querySelectorAll('.thread').length===1`);
+      await js(`${card("Pico")}.querySelector('.botAvatar').click()`);
+      await wait("document.querySelector('.botSettings') && document.querySelector('#openTabs .current .tab-open').title.includes('Pico · 设置')");
+      await js("document.querySelector('#openTabs .current .tab-close').click()");
       // Verify history selection, contextual tabs, destructive action confirmation.
-      await selectThread("Luna","检查缓存模块");
-      assert(await js("document.querySelector('#openTabs .current .tab-open').title.includes('Luna · 检查缓存模块')"));
+      await selectThread("Luna","主会话");
+      assert(await js("document.querySelector('#openTabs .current .tab-open').title.includes('Luna · 主会话')"));
+      assert(await js(`!${card("Luna")}.querySelector('.primary-thread .removeThread') && document.querySelector('.lane .log').textContent.includes('缓存行为已验证')`));
+      await selectThread("Luna",title);
       await js(`${card("Luna")}.querySelector('.threadLine.selected-thread .removeThread').click()`);
       await wait("document.querySelector('#modal h3').textContent==='删除会话？'");
       await js("document.querySelector('#cancel').click()");
@@ -152,9 +170,7 @@ app.on("browser-window-created", (_, w) => {
       assert(await js("document.querySelector('#sendQueue .queueHeader').textContent.includes('3 条待发送')"));
       assert.deepEqual(await js("[...document.querySelectorAll('#sendQueue .queueEntry[data-state=pending] .queueText')].map(x=>x.textContent)"),queuedTexts);
       assert(await js(`${card("Luna")}.querySelector('.thread-running .running')!==null && ${card("Luna")}.querySelector('.thread-queue')!==null`));
-      await js(`${card("Luna")}.querySelector('.botName').click()`);
-      assert(await js(`${card("Luna")}.querySelector('.card-state-running')!==null && ${card("Luna")}.querySelector('.card-state-queued')?.textContent.trim()==='3 排队'`));
-      await js(`${card("Luna")}.querySelector('.botName').click()`);
+      assert.equal(await js(`${card("Luna")}.querySelectorAll('.thread').length`),2);
       assert(await js(`${card("Luna")}.querySelector('.thread-queue')?.textContent.trim()==='3 排队'`));
       // Actual screenshots at native Electron size in both themes; no photos or personal data.
       w.setContentSize(1360,880);
@@ -182,7 +198,7 @@ app.on("browser-window-created", (_, w) => {
       // stopped without losing the visible pending messages.
       await js("document.querySelector('#stopDispatch').click()");
       await wait("document.querySelector('#stopDispatch').hidden");
-      console.log("PASS actual Electron Bots/Groups cards, history, keyboard collapse/expand, context tabs, delete confirmation, running+three queued messages with composer geometry, light/dark/viewport and Mac CSS safe area");
+      console.log("PASS actual Electron Bots/Groups cards, history, static headings, keyboard create, always-visible histories, context tabs, delete confirmation, running+three queued messages with composer geometry, light/dark/viewport and Mac CSS safe area");
       clearTimeout(timeout);cleanup();app.exit(0);
     } catch(e) {console.error(e);clearTimeout(timeout);cleanup();app.exit(1);}
   });

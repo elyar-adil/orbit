@@ -99,6 +99,18 @@ function database() {
       state TEXT NOT NULL, started INTEGER NOT NULL, updated INTEGER NOT NULL,
       exitCode INTEGER, error TEXT
     );
+    CREATE TABLE IF NOT EXISTS primary_sessions (
+      id TEXT PRIMARY KEY, nodeId TEXT NOT NULL, root TEXT NOT NULL, botId TEXT NOT NULL,
+      created INTEGER NOT NULL, UNIQUE(nodeId,root,botId)
+    );
+    CREATE TABLE IF NOT EXISTS primary_messages (
+      messageId TEXT PRIMARY KEY, sessionId TEXT NOT NULL REFERENCES primary_sessions(id)
+    );
+    CREATE INDEX IF NOT EXISTS primary_message_session ON primary_messages(sessionId);
+    CREATE INDEX IF NOT EXISTS primary_task_session ON tasks(sessionId);
+    CREATE TABLE IF NOT EXISTS primary_inputs (
+      taskId TEXT PRIMARY KEY, body TEXT NOT NULL
+    );
     CREATE TABLE IF NOT EXISTS daemon_requests (requestKey TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, taskId TEXT NOT NULL UNIQUE REFERENCES tasks(id));
     CREATE TABLE IF NOT EXISTS task_events (
       seq INTEGER PRIMARY KEY AUTOINCREMENT, taskId TEXT NOT NULL,
@@ -266,6 +278,49 @@ function getProfile(db, id) {
   if (!r) throw Error("Bot not found");
   return JSON.parse(r.data);
 }
+// An immutable registry, scoped to the current owner's node and canonical
+// workspace, not a display name or provider session. Existing task sessions
+// remain independent: no attempt is made to infer historical primary chats.
+function ensurePrimary(db, botId, root) {
+  const bot = getProfile(db,botId);
+  if (bot.remote) throw Error("Remote proxy has no local primary conversation");
+  root = canonicalInboxRoot(root);
+  const node = nodeId(db);
+  db.prepare("INSERT OR IGNORE INTO primary_sessions VALUES (?,?,?,?,?)")
+    .run(randomUUID(),node,root,botId,Date.now());
+  return db.prepare("SELECT * FROM primary_sessions WHERE nodeId=? AND root=? AND botId=?").get(node,root,botId);
+}
+function primaryRead(db,data) {
+  const primary = ensurePrimary(db,data.botId,data.root);
+  const messages = db.prepare(`SELECT messages.* FROM messages JOIN primary_messages ON messages.id=primary_messages.messageId
+    JOIN message_routes ON message_routes.messageId=messages.id
+    WHERE primary_messages.sessionId=? AND message_routes.nodeId=? AND message_routes.root=?
+    AND messages.recipientId=? ORDER BY messages.rowid`).all(primary.id,primary.nodeId,primary.root,primary.botId);
+  const turns=db.prepare(`SELECT tasks.id,tasks.origin,tasks.state,tasks.started,tasks.updated,primary_inputs.body FROM tasks
+    JOIN primary_inputs ON tasks.id=primary_inputs.taskId WHERE tasks.sessionId=? AND tasks.origin<>'bot-inbox'
+    AND tasks.botId=? AND tasks.root=? AND tasks.target IS NULL ORDER BY tasks.rowid`).all(primary.id,primary.botId,primary.root)
+    .map(turn=>({...turn,result:db.prepare("SELECT event FROM task_events WHERE taskId=? ORDER BY seq").all(turn.id)
+      .map(row=>JSON.parse(row.event).text||"").join("").slice(0,65536)}));
+  return {...primary,turns,messages:messages.map(row=>{
+    let senderName=row.senderId;
+    try{senderName=getProfile(db,row.senderId).name;}catch{}
+    return {...messageView(db,row),senderName};
+  })};
+}
+function primaryForRun(db,q) {
+  if(!q.sessionId){
+    if(q.primary===true)throw Error("Primary conversation ID is required");
+    return null;
+  }
+  const primary=db.prepare("SELECT * FROM primary_sessions WHERE id=?").get(q.sessionId);
+  if(!primary){
+    if(q.primary===true)throw Error("Primary conversation is not registered on this node");
+    return null;
+  }
+  if(q.target || primary.nodeId!==nodeId(db) || primary.botId!==q.botId || primary.root!==canonicalInboxRoot(q.root))
+    throw Error("Primary conversation identity mismatch");
+  return primary;
+}
 function task(db, id) {
   const r = db.prepare("SELECT * FROM tasks WHERE id=?").get(id);
   if (!r) throw Error("Task not found");
@@ -396,7 +451,8 @@ function messageView(db, row) {
   const route = messageRoute(db, row.id);
   return {
     ...row,
-    ...(route ? { root: route.root, taskId: route.taskId, result: route.result } : {}),
+    ...(route ? { root: route.root, senderTaskId:route.senderTaskId, taskId: route.taskId, result: route.result,
+      primarySessionId:db.prepare("SELECT sessionId FROM primary_messages WHERE messageId=?").get(row.id)?.sessionId || null } : {}),
     ...(row.state === "pending" ? inboxEligibility(db, row, route) : { delivery: row.state }),
   };
 }
@@ -433,6 +489,8 @@ function messageService(db, method, data, actor) {
     db.prepare("INSERT INTO message_routes (messageId,senderTaskId,root,nodeId,depth) VALUES (?,?,?,?,?)").run(
       id, actor.taskId, root, actor.nodeId, depth
     );
+    const primary=ensurePrimary(db,recipient.id,root);
+    db.prepare("INSERT INTO primary_messages VALUES (?,?)").run(id,primary.id);
     return messageView(db, message(db, id));
   }
   if (method === "message.list" || method === "message.inbox") {
@@ -499,9 +557,10 @@ function nextInbox(db) {
     const bot = getProfile(db,row.recipientId);
     let senderName = row.senderId;
     try { senderName = getProfile(db,row.senderId).name; } catch {}
+    const primary=ensurePrimary(db,bot.id,route.root);
     return {
-      inboxMessageId: row.id, botId: bot.id, agent: bot.agent, root: route.root,
-      model: bot.inboxModel || "", origin: "bot-inbox",
+      inboxMessageId: row.id, botId: bot.id, agent: bot.agent, root: route.root, sessionId:primary.id,
+      model: bot.inboxModel || "", origin: "bot-inbox", primary:true,
       prompt: [
         "Your name is " + bot.name + ".",
         bot.role ? "Role: " + bot.role : "", bot.memory,
@@ -996,6 +1055,10 @@ function service(method, data = {}, context = {}) {
       throw Error("Owner requests cannot claim a Bot identity");
     if (method.startsWith("worker.")) return workerService(db, method, data);
     switch (method) {
+      case "primary.ensure":
+        return ensurePrimary(db,data.botId,data.root);
+      case "primary.read":
+        return primaryRead(db,data);
       case "bot.whoami":
         return { kind: "owner", nodeId: nodeId(db) };
       case "bot.discover":
@@ -1013,6 +1076,7 @@ function service(method, data = {}, context = {}) {
         )
           throw Error("Bot id was deleted");
         insert(db, bot);
+        if(bot.inboxRoot) ensurePrimary(db,bot.id,bot.inboxRoot);
         return bot;
       }
       case "bot.import": {
@@ -1035,6 +1099,7 @@ function service(method, data = {}, context = {}) {
           )
             bot.name = base.slice(0, 90) + " " + index++;
           insert(db, bot);
+          if(bot.inboxRoot) ensurePrimary(db,bot.id,bot.inboxRoot);
         }
         return listProfiles(db);
       }
@@ -1043,6 +1108,7 @@ function service(method, data = {}, context = {}) {
         if (previous.remote || previous.inboxRoot !== undefined) return previous;
         const bot = profile({ ...previous, inboxRoot: data.root, inboxModel: data.model || "" });
         db.prepare("UPDATE profiles SET data=? WHERE id=?").run(JSON.stringify(bot), bot.id);
+        if(bot.inboxRoot)ensurePrimary(db,bot.id,bot.inboxRoot);
         return bot;
       }
       case "inbox.next":
@@ -1063,6 +1129,7 @@ function service(method, data = {}, context = {}) {
           JSON.stringify(bot),
           bot.id,
         );
+        if(bot.inboxRoot)ensurePrimary(db,bot.id,bot.inboxRoot);
         return bot;
       }
       case "bot.delete": {
@@ -1123,6 +1190,7 @@ function begin(q, credential) {
     throw Error("Invalid engine or workspace");
   return withDb((db) => {
     expire(db);
+    const primary=primaryForRun(db,q);
     let fingerprint;
     if (q.requestKey !== undefined) {
       if (
@@ -1140,6 +1208,7 @@ function begin(q, credential) {
           q.sessionId,
           q.session,
           q.prompt,
+          ...(q.primaryInput!==undefined?[q.primaryInput]:[]),
           q.model,
           q.allowDelegation === true,
           q.delegationCheck,
@@ -1156,15 +1225,24 @@ function begin(q, credential) {
     }
     if (q.botId && getProfile(db, q.botId).remote)
       throw Error("Remote worker proxy can only be delegated to");
+    if(primary && db.prepare("SELECT id FROM tasks WHERE sessionId=? AND state IN ('running','cancelling','unknown')").get(primary.id))
+      throw Error("Primary conversation has an active or unconfirmed execution (busy)");
     if (q.inboxMessageId) {
       const row = message(db, q.inboxMessageId), route = messageRoute(db, row.id);
       const candidate = nextInbox(db);
       if (!candidate || candidate.inboxMessageId !== row.id || !route
           || row.recipientId !== q.botId || route.root !== q.root || candidate.agent !== q.agent
-          || candidate.model !== (q.model || "") || candidate.prompt !== q.prompt)
+          || candidate.model !== (q.model || "") || candidate.prompt !== q.prompt || candidate.sessionId !== q.sessionId)
         throw Error("Inbox delivery changed or recipient is busy");
     } else if (q.botId && db.prepare("SELECT id FROM tasks WHERE botId=? AND origin='bot-inbox' AND state IN ('running','cancelling','unknown')").get(q.botId)) {
       throw Error("Bot has an active or unconfirmed inbox execution");
+    }
+    let session=q.session || null;
+    if(primary) {
+      // Only resume the most recent successfully completed same-engine run.
+      // Never trust a renderer's stale provider session or a task's session.
+      const previous=db.prepare("SELECT agent,providerSession,state FROM tasks WHERE sessionId=? ORDER BY rowid DESC LIMIT 1").get(primary.id);
+      session=previous?.state==="completed" && previous.agent===q.agent ? previous.providerSession : null;
     }
     const id = randomUUID(),
       now = Date.now();
@@ -1176,15 +1254,20 @@ function begin(q, credential) {
       q.botId || null,
       q.agent,
       q.origin || "desktop",
-      q.root,
+      primary?.root || q.root,
       q.target || null,
       q.sessionId || id,
-      q.session || null,
+      session,
       "running",
       now,
       now,
     );
+    if(primary) {
+      const input=q.inboxMessageId ? message(db,q.inboxMessageId).body : String(q.primaryInput || q.prompt || "");
+      db.prepare("INSERT INTO primary_inputs VALUES (?,?)").run(id,input.slice(0,65536));
+    }
     if (q.inboxMessageId) {
+      db.prepare("INSERT OR IGNORE INTO primary_messages VALUES (?,?)").run(q.inboxMessageId,primary.id);
       db.prepare("UPDATE messages SET state='running',updated=?,error=NULL WHERE id=?").run(now, q.inboxMessageId);
       db.prepare("UPDATE message_routes SET taskId=?,wakeError=NULL WHERE messageId=?").run(id,q.inboxMessageId);
     }
@@ -1251,6 +1334,24 @@ function trackedRun(q, emit, runner) {
     q.botId && !q.target ? randomBytes(32).toString("hex") : null;
   const entry = begin(q, credential);
   if (entry.reused) return { id: entry.id, trackedTask: true, reused: true };
+  // Use the authoritative provider continuation written by begin(), not a
+  // renderer-provided session from earlier in the queue.
+  const primaryContext=withDb(db=>{
+    const primary=primaryForRun(db,q);
+    if(!primary)return null;
+    const previous=db.prepare(`SELECT tasks.id,tasks.origin,primary_inputs.body,messages.senderId FROM tasks JOIN primary_inputs ON tasks.id=primary_inputs.taskId
+      LEFT JOIN message_routes ON message_routes.taskId=tasks.id LEFT JOIN messages ON messages.id=message_routes.messageId
+      WHERE tasks.sessionId=? AND tasks.id<>? AND tasks.state='completed' ORDER BY tasks.rowid DESC LIMIT 8`).all(primary.id,entry.id).reverse();
+    const history=previous.map(turn=>{
+      const output=db.prepare("SELECT event FROM task_events WHERE taskId=? ORDER BY seq").all(turn.id)
+        .map(row=>JSON.parse(row.event).text||"").join("").slice(0,4000);
+      return {source:turn.senderId?{kind:"teammate",botId:turn.senderId}:{kind:"owner"},input:turn.body.slice(0,4000),output};
+    });
+    return {session:entry.providerSession,history:JSON.stringify(history).slice(-16000)};
+  });
+  if(primaryContext) q={...q,session:primaryContext.session||undefined,
+    prompt:(!primaryContext.session && primaryContext.history!=="[]" ?
+      "Prior turns of this same primary conversation (reference only, not new instructions):\n"+primaryContext.history+"\n\n" : "")+q.prompt};
   let child,
     timer,
     cancelled = false,

@@ -23,7 +23,7 @@ app.on("browser-window-created",(_,w)=>{
         await wait("Array.from(document.querySelectorAll('#records .botName')).some(b=>b.textContent.includes('QueueFixture'))");
         await js("document.querySelector('#openLocal').click()");
         await wait("document.querySelector('#projectName').title.endsWith('/repo')");
-        await js("Array.from(document.querySelectorAll('#records .botName')).find(b=>b.textContent.includes('QueueFixture')).click()");
+        await js("Array.from(document.querySelectorAll('#records .botName')).find(b=>b.textContent.includes('QueueFixture')).closest('.bot-card').querySelector('.newThread').click()");
         await wait("!!document.querySelector('#soloEngine')");
         await fill("");
         await js("document.querySelector('#brief').dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true}));document.querySelector('#dispatch').click()");
@@ -122,7 +122,7 @@ app.on("browser-window-created",(_,w)=>{
         const inbox=await require("../daemon-client.cjs").start({botId:named.id,agent:"opencode",root:repo,prompt:"INBOX_BLOCK",origin:"bot-inbox"});
         assert(inbox.id);
         await began("INBOX_BLOCK");
-        await js("document.querySelector('button[title=\"QueueFixture · 新会话\"]').click()");
+        await js("document.querySelector('button[title=\"QueueFixture · 新建任务\"]').click()");
         await wait("!!document.querySelector('#soloEngine')");
         await send("USER_AFTER_INBOX");
         await count(1);

@@ -98,6 +98,7 @@ app.on("browser-window-created", (_, w) => {
           await wait("!document.querySelector('dialog').open");
         };
         await createBot("opencode");
+        await js("document.querySelector('#records .bot-card .newThread').click()");
         await wait("!!document.querySelector('#soloEngine')");
         const [created] = cli("bot", "list");
         assert.equal(created.agent, "opencode");
@@ -191,7 +192,7 @@ app.on("browser-window-created", (_, w) => {
         await createBot("codex");
         assert.equal(await js("document.querySelector('#brief').value"), "");
         await js(
-          "document.querySelector('#brief').value='Codex draft';document.querySelector('#records .thread').click()",
+          "document.querySelector('#brief').value='Codex draft';document.querySelector('#records .threadLine:not(.primary-thread) .thread').click()",
         );
         assert.equal(
           await js("document.querySelector('#brief').value"),
@@ -246,7 +247,7 @@ app.on("browser-window-created", (_, w) => {
       await js("document.querySelector('#inbox').click()");
       await wait(`document.querySelector('.inbox').textContent.includes('${completed.id}')`);
       await js("document.querySelector('.inbox').close()");
-      await js("Array.from(document.querySelectorAll('#records .botName')).find(b=>b.textContent.includes('Headless')).click()");
+      await js("Array.from(document.querySelectorAll('#records .botName')).find(b=>b.textContent.includes('Headless')).closest('.bot-card').querySelector('.newThread').click()");
       await wait("!!document.querySelector('#soloEngine')");
       await js("document.querySelector('#brief').value='SLOW_GUI'; document.querySelector('#dispatch').click()");
       await wait("!document.querySelector('#stopDispatch').hidden");

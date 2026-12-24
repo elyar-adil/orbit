@@ -1,6 +1,6 @@
 {
-  "version": "2.0.14",
-  "tag": "v2.0.14-preview.15",
+  "version": "2.0.15",
+  "tag": "v2.0.15-preview.16",
   "publish_mode": "manual",
-  "notes": "### Uwa 2.0.14 · Tauri Preview\n\n- 修复拼音等 IME 候选提交误发送：组合输入、Enter 候选结束顺序、Windows 229 和重复按键检查；普通 Enter 发送、Shift+Enter 换行。\n- 每 Bot/会话多条持久 FIFO，普通群聊保留 @ 收件人；清晰可折叠的发送队列、逐条撤回保留草稿、发送与停止独立。失败/取消/重启暂停待确认，未确认发送不会自动重试。\n- Bots 侧栏与工作台重新设计：Bot/Group 卡片、会话列表、明确运行与排队状态、明暗主题、宽窄布局。\n- 修复本地 Bot 间消息一直 pending：已授权同一工作区的 Bot 收件箱自动唤醒、忙碌 FIFO、实际执行报告与回执、失败/未知状态处理；缺工作区来源旧消息需重新发送，远程自动收件仍未支持。\n- Linux Electron、CLI/Daemon、两 OpenSSH fixture、明暗与 920×600/1360×880 布局验收；物理 macOS/Windows IME 和真实模型仍需实机验证。\n- macOS Apple Silicon、Windows x64、Linux x64 预览包；macOS 临时签名，未经 Apple 公证。"
+  "notes": "### Uwa 2.0.15 · Tauri Preview\n\n- 每个已注册本地 Bot 在每个规范工作区唯一持久主会话，固定在卡片第一行，无误删/关闭验收入口；+ 创建独立任务，旧历史一律保留为任务。\n- Bot 间消息路由到收件人主会话，显示发送者、实际执行状态和报告，通过源任务/收件任务 ID 持久关联；用户主会话和后台收件串行领取，忙碌 FIFO，未知不会重放。\n- 主会话 Provider continuation 由 Service 核对，独立任务不混用上下文；CLI 新增 session primary 与 bot start --primary 显式入口。\n- Bots/Groups 卡片始终展开，去掉折叠控制，头像设置与 + 任务按钮对齐；主会话与任务图标、选中态及 Bot 来信视觉明确。\n- 31 项 unit/service 测试，真实 Linux Electron 主会话来信、任务隔离、旧 IndexedDB 记录原样、完整进程重启、IME/FIFO、团队、Memory、1360×880 明暗和 920×600 截图；实际两 OpenSSH 节点隔离 fixture 验收。真实模型、物理 macOS/Windows 及远程主会话同步仍未验收/支持。\n- macOS Apple Silicon、Windows x64、Linux x64 预览包；macOS 临时签名，未经 Apple 公证。"
 }

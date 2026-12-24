@@ -62,11 +62,14 @@ try {
   window("launch");
   const [running] = cli("task", "list");
   assert.equal(running.state, "running");
+  const primary=cli("session","primary",running.botId,"--root",repo);
+  assert.equal(running.sessionId,primary.id);
   assert.equal(cli("service", "status").active, 1);
   window("reopen");
   const tasks = cli("task", "list");
   assert.equal(tasks.length, 1);
   assert.equal(tasks[0].id, running.id);
+  assert.equal(cli("session","primary",running.botId,"--root",repo).id,primary.id);
   assert.equal(tasks[0].state, "completed");
   assert.equal(
     cli("task", "events", running.id).events.filter((e) => e.event.done).length,

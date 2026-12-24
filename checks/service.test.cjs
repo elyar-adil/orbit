@@ -1017,11 +1017,11 @@ let p=""; process.stdin.setEncoding("utf8").on("data",c=>p+=c).on("end",()=>{
     if(denied.status!==1)throw Error("cross-root read accepted");
     if(uwa("message","list").length!==0)throw Error("foreign list visible");
     reply(denied.stdout);
-  } else if(p.includes("BUSY_FIXTURE")){
+  } else if(p.includes("BUSY_FIXTURE")&&!p.includes("sent message")){
     fs.appendFileSync("order.txt","busy-start\\n");
     setTimeout(()=>{fs.appendFileSync("order.txt","busy-end\\n");reply("busy-done");},2300);
   } else {
-    const payload=p.match(/PAYLOAD:(\\w+)/)?.[1];
+    const payload=[...p.matchAll(/PAYLOAD:(\\w+)/g)].at(-1)?.[1];
     if(!payload)throw Error("unexpected fixture prompt "+p);
     if(!process.argv.includes("fixture/model"))throw Error("receiver model not preserved");
     fs.appendFileSync("order.txt",payload+"\\n");
@@ -1040,17 +1040,25 @@ let p=""; process.stdin.setEncoding("utf8").on("data",c=>p+=c).on("end",()=>{
     }
     throw Error("timed out waiting for inbox: "+JSON.stringify(call(["message","list"])));
   }
+  const primary=call(["session","primary",b.id,"--root",root]);
+  assert.equal(call(["session","primary",b.id,"--root",root]).id,primary.id);
+  assert.notEqual(call(["session","primary",b.id,"--root",other]).id,primary.id);
   const first=start(a,"SEND_IDLE","sender-idle");
   await wait(()=>call(["task","get",first.id]).state==="completed");
   const [receipt]=call(["message","list"]);
   assert.equal(receipt.state,"completed");
   assert.equal(receipt.result,"Pico completed first");
   assert.equal(receipt.root,fs.realpathSync(root));
+  assert.equal(receipt.senderTaskId,first.id);
+  assert.equal(receipt.primarySessionId,primary.id);
   assert.equal(call(["task","get",receipt.taskId]).botId,b.id);
   assert.equal(call(["task","get",receipt.taskId]).origin,"bot-inbox");
+  assert.equal(call(["task","get",receipt.taskId]).sessionId,primary.id);
+  assert.equal(call(["session","primary",b.id,"--root",root]).messages[0].result,"Pico completed first");
   assert.equal(call(["task","list"]).filter(t=>t.botId===b.id).length,1);
   assert.equal(fs.readFileSync(path.join(root,"order.txt"),"utf8"),"first\n");
-  const busy=start(b,"BUSY_FIXTURE","busy");
+  const busy=call(["bot","start",b.id,"--root",root,"--primary","--prompt","BUSY_FIXTURE","--background","--key","busy"]);
+  assert.equal(busy.sessionId,primary.id);
   await wait(()=>fs.readFileSync(path.join(root,"order.txt"),"utf8").includes("busy-start"));
   const pair=start(a,"SEND_PAIR","sender-pair");
   await wait(()=>{
@@ -1061,6 +1069,9 @@ let p=""; process.stdin.setEncoding("utf8").on("data",c=>p+=c).on("end",()=>{
   await wait(()=>call(["task","get",pair.id]).state==="completed");
   const receipts=call(["message","list"]);
   assert.deepEqual(receipts.map(m=>m.result),["Pico completed first","Pico completed second","Pico completed third"]);
+  assert(receipts.every(m=>call(["task","get",m.taskId]).sessionId===primary.id));
+  assert.deepEqual(call(["session","primary",b.id,"--root",root]).messages.map(m=>m.id),receipts.map(m=>m.id));
+  assert.equal(call(["session","primary",b.id,"--root",other]).messages.length,0);
   assert.equal(fs.readFileSync(path.join(root,"order.txt"),"utf8"),"first\nbusy-start\nbusy-end\nsecond\nthird\n");
   const denied=start(a,"SEND_DENIED","sender-denied");
   await wait(()=>call(["task","get",denied.id]).state==="completed");
@@ -1082,6 +1093,7 @@ let p=""; process.stdin.setEncoding("utf8").on("data",c=>p+=c).on("end",()=>{
   await new Promise(r=>setTimeout(r,1000));
   assert.equal(call(["task","list"]).length,before);
   assert.equal(call(["message","get",receipt.id]).result,"Pico completed first");
+  assert.equal(call(["session","primary",b.id,"--root",root]).id,primary.id);
   assert.equal(call(["message","list"]).filter(m=>m.state==="completed").length,3);
   assert.equal(call(["bot","update",b.id,"--inbox-root","off"]).inboxRoot,null);
 });
@@ -1118,4 +1130,48 @@ test("inbox default migration preserves opt-out and expired automatic executions
   finishB({done:true,error:"fixture interrupted"});
   service("bot.update",{id:b.id,inboxRoot:null});
   assert.equal(service("bot.inboxDefault",{id:b.id,root:temp}).inboxRoot,null);
+});
+
+test("primary sessions use immutable node/workspace/Bot scope and authoritative provider continuation", t=>{
+  const temp=fs.mkdtempSync(path.join(os.tmpdir(),"uwa-primary-")), prior=process.env.UWA_STATE_DIR;
+  const root=path.join(temp,"project"), other=path.join(temp,"other");fs.mkdirSync(root);fs.mkdirSync(other);
+  process.env.UWA_STATE_DIR=path.join(temp,"state");
+  t.after(()=>{if(prior===undefined)delete process.env.UWA_STATE_DIR;else process.env.UWA_STATE_DIR=prior;fs.rmSync(temp,{recursive:true,force:true});});
+  const {trackedRun}=require("../service.cjs");
+  const a=service("bot.create",{name:"A",agent:"opencode",inboxRoot:root});
+  const b=service("bot.create",{name:"B",agent:"opencode"});
+  const primary=service("primary.ensure",{botId:a.id,root});
+  if(process.platform!=="win32"){
+    const alias=path.join(temp,"alias");fs.symlinkSync(root,alias);
+    assert.equal(service("primary.ensure",{botId:a.id,root:alias}).id,primary.id);
+  }
+  service("bot.update",{id:a.id,name:"Renamed A"});
+  assert.equal(service("primary.ensure",{botId:a.id,root}).id,primary.id);
+  assert.notEqual(service("primary.ensure",{botId:b.id,root}).id,primary.id);
+  assert.notEqual(service("primary.ensure",{botId:a.id,root:other}).id,primary.id);
+  const q={botId:a.id,root,agent:a.agent,sessionId:primary.id,primary:true,prompt:"primary owner prompt"};
+  assert.throws(()=>trackedRun({...q,botId:b.id},()=>{},()=>{throw Error("must not run")}),/identity mismatch/);
+  assert.throws(()=>trackedRun({...q,root:other},()=>{},()=>{throw Error("must not run")}),/identity mismatch/);
+  assert.throws(()=>trackedRun({...q,sessionId:"missing"},()=>{},()=>{throw Error("must not run")}),/not registered/);
+  let finish,credential;
+  const first=trackedRun({...q,session:"stale-renderer"},()=>{},(data,emit)=>{
+    assert.equal(data.session,undefined);credential=data.serviceCredential;finish=emit;return {kill(){}};
+  });
+  try {
+    assert.throws(()=>service("primary.read",{botId:b.id,root},{credential}),/owner operation/);
+    assert.throws(()=>trackedRun(q,()=>{},()=>{throw Error("must not run")}),/busy/);
+    finish({session:"provider-primary"});finish({text:"PRIMARY_RESULT"});
+  } finally {finish({done:true,exitCode:0});}
+  let taskFinish;
+  const isolated=trackedRun({botId:a.id,root,agent:a.agent,sessionId:"independent-task",prompt:"ISOLATED_PRIVATE"},()=>{},(data,emit)=>{
+    assert.equal(data.session,undefined);taskFinish=emit;return {kill(){}};
+  });
+  taskFinish({session:"provider-task"});taskFinish({done:true,exitCode:0});
+  const second=trackedRun({...q,session:"provider-task"},()=>{},(data,emit)=>{
+    assert.equal(data.session,"provider-primary");assert(!data.prompt.includes("ISOLATED_PRIVATE"));
+    emit({done:true,exitCode:0});return {kill(){}};
+  });
+  assert.equal(service("task.get",{id:first.id}).sessionId,primary.id);
+  assert.equal(service("task.get",{id:isolated.id}).sessionId,"independent-task");
+  assert.equal(service("task.get",{id:second.id}).sessionId,primary.id);
 });

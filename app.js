@@ -299,12 +299,13 @@ async function connect(config) {
   if (config.defaultWorkspace) p.defaultWorkspace = true;
   projects = [p, ...projects.filter((x) => x !== p)];
   localStorage.projects = JSON.stringify(projects);
+  if(serviceReady){
+    try{await registerInboxDefaults(p);await ensurePrimaryGroups(p);}
+    catch(error){console.error("Bot inbox workspace registration",error);}
+  }
+  if(seq!==connecting)return;
   show(p);
   panel();
-  if (serviceReady) {
-    try { await registerInboxDefaults(p); }
-    catch (error) { console.error("Bot inbox workspace registration", error); }
-  }
   return p;
 }
 function sidebar() {
@@ -453,7 +454,8 @@ $("#createBot").onclick = async () => {
       await serviceRequest("bot.create", profile);
       await syncProfiles();
       localStorage["preferred:" + key(current)] = engine;
-      newConversation("solo", { profile });
+      if(current.target || profile.remote)newConversation("solo",{profile});
+      else await openPrimary(current,profile);
     },
   );
   $("#fields").prepend(avatarPicker($("#fields"), avatar, (i) => (avatar = i)));
@@ -911,7 +913,8 @@ const uid = () => crypto.randomUUID().replaceAll("-", "").slice(0, 12);
 const busy = (b) => runs.has(b.id);
 const status = (b) => (runs.get(b.id)?.stopping ? "取消中" : busy(b) ? "运行中" : b.state || "待分配");
 const projectGroups = (p) =>
-  groups.filter((g) => key(g.p) === key(p) && !archived(g));
+  groups.filter((g) => key(g.p) === key(p) && !archived(g) &&
+    (!g.primary || primaryRegistry.get(key(p)+":"+g.profile?.id)===g.id));
 const engines = {
   codex: "Codex",
   claude: "Claude Code",
@@ -1010,7 +1013,6 @@ function saveGroup(g) {
 }
 const chatTabs = new Map();
 const lastTabs = new Map();
-const folded = new Set();
 let chatTab;
 function tabsFor(p) {
   const id = key(p);
@@ -1050,7 +1052,7 @@ function activateTab(p, t) {
 }
 function draftTitle(t) {
   const text = brief.dataset.context === t.id ? brief.value : drafts.get(t.id);
-  return text?.trim().slice(0, 45) || "新会话";
+  return text?.trim().slice(0, 45) || (t.profile?"新任务":"新会话");
 }
 const tabFocusIds = new WeakMap();
 function drawTabs(p) {
@@ -1522,8 +1524,63 @@ async function registerInboxDefaults(p) {
   }
   if (changed && await syncProfiles() && current) { records(current); paint(); }
 }
+// No local guess from names or old tabs. The service assigns the immutable
+// scoped ID; IndexedDB holds the UI conversation with this same key.
+const primaryOpening=new Map(),primaryRegistry=new Map();
+async function ensurePrimaryGroup(p,profile) {
+  if(p.target || profile.remote) return null;
+  const id=key(p)+":"+profile.id;
+  if(primaryOpening.has(id))return primaryOpening.get(id);
+  const operation=(async()=>{
+    const primary=await serviceRequest("primary.ensure",{botId:profile.id,root:p.root});
+    let g=groups.find(x=>x.id===primary.id);
+    if(g && (!g.primary || g.profile?.id!==profile.id || g.primaryNode!==primary.nodeId))
+      throw Error("主会话身份不匹配");
+    if(!g){
+      g={id:primary.id,primary:true,primaryNode:primary.nodeId,mode:"solo",title:"主会话",profile:{...profile},
+        p:{...p},time:now(),bots:[{id:primary.id,profileId:profile.id,name:profile.name,agent:profile.agent,
+        avatar:profile.avatar,color:profile.color,memory:profile.memory,role:profile.role,model:localStorage["model:"+key(p)+profile.id]||"",log:[]}]};
+      groups.push(g);
+      try{await persistGroup(g);}catch(e){groups.splice(groups.indexOf(g),1);throw e;}
+    }
+    if(g.profile.name!==profile.name){
+      g.profile={...g.profile,name:profile.name};
+      g.bots[0].name=profile.name;
+      await persistGroup(g);
+    }
+    primaryRegistry.set(id,g.id);
+    return g;
+  })();
+  primaryOpening.set(id,operation);
+  try{return await operation;}finally{primaryOpening.delete(id);}
+}
+async function ensurePrimaryGroups(p){
+  if(p.target)return;
+  for(const profile of profiles())await ensurePrimaryGroup(p,profile);
+  if(current===p){records(p);paint();}
+}
+async function openPrimary(p,profile){
+  try{
+    const g=await ensurePrimaryGroup(p,profile);
+    if(!g)return notice("远程主会话尚未支持；请使用已有的隔离任务入口");
+    openChat(p,g,g.bots[0]);
+    await refreshPrimary(g);
+  }catch(e){notice(e);}
+}
+const primaryViews=new Map();
+async function refreshPrimary(g){
+  if(!g?.primary||g.p.target)return;
+  const view=await serviceRequest("primary.read",{botId:g.profile.id,root:g.p.root});
+  if(view.id!==g.id || view.nodeId!==g.primaryNode)return;
+  const before=primaryViews.get(g.id);
+  const projection={messages:view.messages,turns:view.turns};
+  if(JSON.stringify(before)!==JSON.stringify(projection)){
+    primaryViews.set(g.id,projection);
+    if(live(g))renderLog(g.bots[0]);
+  }
+}
 let profileSyncing = false, serviceReady = false;
-let inboxActiveTasks = [], inboxPendingMessages = [];
+let inboxActiveTasks = [], inboxPendingMessages = [], primaryActiveTasks = [];
 function botInboxActiveCount(profileId) {
   return inboxActiveTasks.filter(t => t.botId === profileId).length;
 }
@@ -1539,13 +1596,19 @@ async function refreshServiceProfiles() {
     ]);
     const activeInbox = tasks.filter(t => t.origin === "bot-inbox" && ["running", "cancelling"].includes(t.state));
     const pendingInbox = messages.filter(m => ["pending", "unknown"].includes(m.state));
+    const knownPrimary=new Set(primaryRegistry.values());
+    const activePrimary=tasks.filter(t=>knownPrimary.has(t.sessionId)&&["running","cancelling","unknown"].includes(t.state));
+    const primaryChanged=JSON.stringify(activePrimary.map(t=>t.id+":"+t.state))!==JSON.stringify(primaryActiveTasks.map(t=>t.id+":"+t.state));
+    primaryActiveTasks=activePrimary;
     const inboxChanged = JSON.stringify(activeInbox.map(t => t.id)) !== JSON.stringify(inboxActiveTasks.map(t => t.id))
       || JSON.stringify(pendingInbox.map(m => m.id + ":" + m.delivery)) !== JSON.stringify(inboxPendingMessages.map(m => m.id + ":" + m.delivery));
     inboxActiveTasks = activeInbox;
     inboxPendingMessages = pendingInbox;
     $("#inbox").title = "Bot 消息 · " + pendingInbox.length + " 条待处理 · " + activeInbox.length + " 个后台执行";
-    if (changed || inboxChanged) {
-      if (current) { records(current); paint(); }
+    if(current && changed) await ensurePrimaryGroups(current);
+    if(selectedGroup?.primary)await refreshPrimary(selectedGroup);
+    if (changed || inboxChanged || primaryChanged) {
+      if (current) { records(current); updateDispatch(selectedGroup); paint(); }
       else if (profiles().length) await openWorkspace();
     }
   } catch (error) { console.error("Service profile sync", error); }
@@ -1554,6 +1617,7 @@ async function refreshServiceProfiles() {
 setInterval(refreshServiceProfiles, 2500);
 window.addEventListener("focus", refreshServiceProfiles);
 function eraseThread(p, title, g, t) {
+  if(g?.primary)return notice("主会话不可删除；历史任务可单独删除");
   if (g?.bots.some(busy) || (g&&queueRows(g).some(({entry})=>entry.state==="sending"))) return notice("请先停止运行中的 Bot");
   modal("删除会话？", [], async () => {
     if (g) {
@@ -1676,18 +1740,15 @@ function records(p) {
     const id = key(p) + ":" + c.id;
     const draftsHere = tabsFor(p).filter((t) => !t.group && (t.profile?.id || t.teamId || (t.mode === "solo" ? t.agent : null)) === c.id);
     const count = c.chats.length + draftsHere.length;
-    const expanded = !!count && !folded.has(id);
+    const primary = c.agent && c.profile ? c.chats.find(g => g.primary === true) : null;
+    const hasPrimary = !!(c.agent && c.profile && !p.target && !c.profile.remote);
     const activeCard = !active && (draftsHere.includes(chatTab) || c.chats.includes(selectedGroup));
-    const running = c.chats.reduce((n, g) => n + g.bots.filter(busy).length, 0);
-    const pending = c.chats.reduce((n, g) => n + sidebarPendingCount(g), 0);
     const backgroundCount = c.profile && typeof botInboxActiveCount === "function" ? botInboxActiveCount(c.profile.id) : 0;
-    const needsReview = c.chats.filter(g => g.approval || g.bots.some(b => ["失败", "已中断", "状态未知"].includes(b.state))).length;
     const card = el("div", c.agent ? botList : groupList);
     card.className = "bot-card" + (c.agent ? "" : " group-card") + (activeCard ? " selected-card" : "");
     card.dataset.cardId = c.id;
     const head = row(card, "contact");
     const start = () => {
-      folded.delete(id);
       if (c.agent) {
         localStorage["preferred:" + key(p)] = c.agent;
         newConversation("solo", { profile: c.profile });
@@ -1716,90 +1777,55 @@ function records(p) {
       tile.setAttribute("aria-hidden", "true");
       tile.append(icon("users"));
     }
-    const toggle = control(el("button", head), id, "toggle");
-    toggle.className = c.agent ? "botName" : "groupName";
-    el("u", toggle, c.name);
-    toggle.title = c.name + (count ? ` · ${count} 个会话` : " · 新会话");
-    if (count) {
-      toggle.setAttribute("aria-expanded", String(expanded));
-      toggle.setAttribute("aria-controls", "sidebar-threads-" + encodeURIComponent(id));
-      toggle.append(icon(expanded ? "chevron-down" : "chevron-right"));
-      toggle.setAttribute("aria-label", (expanded ? "折叠 " : "展开 ") + c.name);
-    } else toggle.setAttribute("aria-label", c.name + " · 新会话");
-    toggle.onclick = () => {
-      if (!count) return start();
-      if (folded.has(id)) folded.delete(id);
-      else folded.add(id);
-      records(p);
-      paint();
-    };
-    // Arrow keys mirror native disclosure controls; Enter/Space retain the
-    // browser's native button activation and focus is restored on redraw.
-    toggle.onkeydown = (event) => {
-      if (!count || !["ArrowLeft", "ArrowRight"].includes(event.key)) return;
-      event.preventDefault();
-      const shouldExpand = event.key === "ArrowRight";
-      if (shouldExpand !== !folded.has(id)) toggle.click();
-    };
+    // The identity is a label, not another action: history is always visible.
+    // The avatar opens existing Bot settings; the separate plus creates a chat.
+    const identity = el("div", head);
+    identity.className = "card-identity";
+    const name = el("div", identity);
+    name.className = c.agent ? "botName" : "groupName";
+    el("u", name, c.name);
+    name.title = c.name;
+    const meta = row(identity, "bot-card-meta");
+    const description = c.agent ? engines[c.agent] || c.agent : (count ? `${count} 个会话` : "暂无会话");
+    small(meta, description).className = "bot-meta-label";
+    // Session-specific status belongs to the visible session, not the heading.
+    if (backgroundCount) {
+      const tag = small(meta, `后台 ${backgroundCount}`);
+      tag.className = "card-state-background";
+      tag.title = `${backgroundCount} 个实际运行的 Bot 收件箱后台任务`;
+    }
     const plus = control(btn(head, "plus", "", start), id, "new");
     plus.className = "newThread";
     plus.hidden = !c.agent && !c.room && !c.chats.length;
-    plus.title = c.name + " · 新会话";
+    plus.title = c.name + (c.agent && c.profile ? " · 新建任务" : " · 新会话");
     plus.setAttribute("aria-label", plus.title);
-    const meta = row(head, "bot-card-meta");
-    const description = c.agent ? `${engines[c.agent] || c.agent} · ${count} 会话` : `${count} 会话`;
-    small(meta, description).className = "bot-meta-label";
-    // Expanded conversations carry their own status. Show the aggregate only
-    // when folded, while autonomous inbox tasks are always distinguished.
-    if ((!expanded && (running || pending || needsReview)) || backgroundCount) {
-      const state = row(meta, "card-state");
-      if (backgroundCount) {
-        const tag = small(state, `后台 ${backgroundCount}`);
-        tag.className = "card-state-background";
-        tag.title = `${backgroundCount} 个实际运行的 Bot 收件箱后台任务`;
-      }
-      if (!expanded && running) {
-        const tag = small(state, `${running} 运行`);
-        tag.className = "card-state-running";
-        tag.title = `${running} 个 Bot 正在运行`;
-      }
-      if (!expanded && pending) {
-        const tag = small(state, `${pending} 排队`);
-        tag.className = "card-state-queued";
-        tag.title = `${pending} 条待发送消息`;
-      }
-      if (!expanded && !running && needsReview) {
-        const tag = small(state, `${needsReview} 待处理`);
-        tag.className = "card-state-review";
-        tag.title = `${needsReview} 个会话需要处理`;
-      }
-    }
+    if (!count && !hasPrimary) continue;
     const threads = el("div", card);
     threads.className = "card-threads";
-    threads.id = "sidebar-threads-" + encodeURIComponent(id);
-    threads.hidden = !expanded;
-    if (!expanded) continue;
-    function thread(title, selected, open, g, t) {
+    function thread(title, selected, open, g, t, isPrimary = false) {
       const line = row(threads, "threadLine");
+      if (isPrimary) line.classList.add("primary-thread");
       const current = selected && !active;
       line.classList.toggle("selected-thread", current);
-      const threadId = g?.id || t.id;
+      const threadId = isPrimary ? `primary:${id}` : g?.id || t?.id;
       const button = control(el("button", line), threadId, "open");
       button.className = "thread" + (current ? " active" : "");
-      button.title = title;
+      button.title = isPrimary && g?.title && g.title !== title ? title + " · " + g.title : title;
       button.setAttribute("aria-current", String(current));
-      button.append(icon("message-circle"));
+      button.append(icon(isPrimary || !hasPrimary ? "message-circle" : "list-todo"));
       el("u", button, title);
       button.onclick = open;
+      if (isPrimary) return { line, button };
       const remove = control(btn(line, "trash-2", "", () => eraseThread(p, title, g, t)), threadId, "remove");
       remove.className = "removeThread";
-      remove.title = g?.bots.some(busy) ? "运行中，请先停止再删除" : "删除会话";
-      remove.setAttribute("aria-label", "删除会话 " + title.slice(0, 40));
+      remove.title = g?.bots.some(busy) ? "运行中，请先停止再删除" : hasPrimary ? "删除任务" : "删除会话";
+      remove.setAttribute("aria-label", (hasPrimary ? "删除任务 " : "删除会话 ") + title.slice(0, 40));
       return { line, button };
     }
-    for (const t of draftsHere) thread(draftTitle(t), t === chatTab, () => activateTab(p, t), null, t);
-    for (const g of c.chats) {
-      const { line, button } = thread(g.title, g === selectedGroup, () => openChat(p, g, g.bots[0]), g);
+    function history(g, isPrimary = false) {
+      const title = isPrimary ? "主会话" : g.title;
+      const open = isPrimary ? () => openPrimary(p, c.profile) : () => openChat(p, g, g.bots[0]);
+      const { line, button } = thread(title, g === selectedGroup, open, g, null, isPrimary);
       const states = [];
       const stateLabel = (text, type) => {
         const status = button.querySelector(".thread-statuses") || row(button, "thread-statuses");
@@ -1807,7 +1833,14 @@ function records(p) {
         tag.className = "thread-state " + type;
         return tag;
       };
-      if (g.bots.some(busy)) {
+      const primaryExecution=g.primary&&primaryActiveTasks.find(t=>t.sessionId===g.id);
+      if (primaryExecution && !g.bots.some(busy)) {
+        const label=primaryExecution.state==="unknown"?"状态未知":primaryExecution.state==="cancelling"?"取消中":
+          primaryExecution.origin==="bot-inbox"?"收件箱处理中":"运行中";
+        states.push(label);
+        stateLabel(label,primaryExecution.state==="unknown"?"failed":"running");
+        if(primaryExecution.state!=="unknown")line.classList.add("thread-running");
+      } else if (g.bots.some(busy)) {
         const stopping = g.bots.filter(busy).every(b => runs.get(b.id)?.stopping);
         states.push(stopping ? "取消中" : "运行中");
         stateLabel(stopping ? "取消中" : "运行中", "running");
@@ -1825,8 +1858,14 @@ function records(p) {
         const tag = stateLabel(`${queued} 排队`, "thread-queue");
         tag.title = `${queued} 条待发送消息`;
       }
-      button.setAttribute("aria-label", [g.title, ...states].join(" · "));
+      button.setAttribute("aria-label", [title, ...states].join(" · "));
     }
+    if (hasPrimary) {
+      if (primary) history(primary, true);
+      else thread("主会话", false, () => openPrimary(p, c.profile), null, null, true);
+    }
+    for (const t of draftsHere) thread(draftTitle(t), t === chatTab, () => activateTab(p, t), null, t);
+    for (const g of c.chats) if (g !== primary) history(g);
   }
   if (focusKey) [...box.querySelectorAll("[data-sidebar-key]")].find((button) => button.dataset.sidebarKey === focusKey)?.focus({ preventScroll: true });
   box.scrollTop = scrollTop;
@@ -1846,13 +1885,9 @@ function openChat(p, g, b) {
   chatTab = tabsFor(p).find((t) => t.group === g);
   selectedGroup = g;
   focusBot = b.id;
-  folded.delete(
-    key(p) +
-      ":" +
-      (g.profile?.id || (g.mode === "solo" ? b.agent : g.teamId || g.id)),
-  );
   if (g.mode === "solo") localStorage["preferred:" + key(p)] = b.agent;
   show(p);
+  if(g.primary)void refreshPrimary(g).catch(console.error);
   brief.focus();
 }
 function storeTeam() {
@@ -1981,11 +2016,6 @@ function teamView(p, reading = new Map()) {
 }
 function newConversation(next, extra = {}) {
   chatTab = { id: uid(), ...extra };
-  folded.delete(
-    key(current) +
-      ":" +
-      (extra.profile?.id || extra.teamId || preferred(current)),
-  );
   tabsFor(current).push(chatTab);
   selectedGroup = null;
   focusBot = null;
@@ -2698,7 +2728,7 @@ function run(g, b, message, taskType = "chat", room, resume = false) {
     room?.context ? "近期群聊记录（供参考）：\n" + room.context : null,
     !casual && message !== g.title ? "协作目标：" + g.title : null,
     g.isolate ? "当前工作树只包含基线版本。请勿切换分支、合并或推送。" : null,
-    !room && !b.session && b.log.length
+    !g.primary && !room && !b.session && b.log.length
       ? "之前的对话（供参考）：\n" + history(b)
       : null,
     "当前用户消息：\n" + message,
@@ -2751,7 +2781,8 @@ function run(g, b, message, taskType = "chat", room, resume = false) {
       // admission. Only that exact, confirmed no-task rejection is requeued.
       const claimed=b.pendingRun && !b.pendingRun.room && queue(g,b).find(item=>item.id===b.pendingRun.id);
       if(!resume&&!stop&&!unknown&&!b.taskId&&claimed&&
-          String(error).includes("Bot has an active or unconfirmed inbox execution")){
+          (String(error).includes("Bot has an active or unconfirmed inbox execution") ||
+            String(error).includes("Primary conversation has an active or unconfirmed execution"))){
         if(b.log[userLogIndex]?.kind==="user"&&b.log[userLogIndex]?.body===claimed.text&&b.log.length===userLogIndex+1)
           b.log.splice(userLogIndex,1);
         claimed.state="pending";
@@ -2785,6 +2816,7 @@ function run(g, b, message, taskType = "chat", room, resume = false) {
     const onEvent = (e) => {
       if (runs.get(b.id) !== token) return;
       if (e?.taskId && b.taskId !== e.taskId) {
+        if(g.primary&&!resume&&b.log[userLogIndex]?.kind==="user")b.log[userLogIndex].taskId=e.taskId;
         b.taskId = e.taskId;
         b.eventCursor = 0;
         if(live(g)){renderQueue(g);paint();}
@@ -2803,7 +2835,7 @@ function run(g, b, message, taskType = "chat", room, resume = false) {
       if (e.tool) recordTool(b.log, calls, e.tool);
       if (e.text) {
         if (!reply || b.log.at(-1) !== reply) {
-          reply = { kind: "reply", body: "", time: now() };
+          reply = { kind: "reply", body: "", time: now(),...(g.primary&&b.taskId?{taskId:b.taskId}:{}) };
           b.log.push(reply);
         }
         reply.body += e.text;
@@ -2836,7 +2868,8 @@ function run(g, b, message, taskType = "chat", room, resume = false) {
           ...workspace,
           bot: true,
           botId: b.profileId || g.profile?.id,
-          sessionId: g.id + ":" + b.id,
+          sessionId: g.primary ? g.id : g.id + ":" + b.id,
+          ...(g.primary?{primary:true,primaryInput:message}:{}),
           ...(b.pendingRun?{requestKey:"chat-queue:"+g.id+":"+b.id+":"+b.pendingRun.id}:{}),
           allowDelegation,
           delegationCheck: allowDelegation
@@ -2844,7 +2877,7 @@ function run(g, b, message, taskType = "chat", room, resume = false) {
             : undefined,
           agent: b.agent,
           model: b.model,
-          session: b.session,
+          session: g.primary ? undefined : b.session,
           prompt,
         },
         onEvent,
@@ -2966,12 +2999,24 @@ function renderLog(b) {
   if (!log) return;
   const bottom = log.scrollHeight - log.clientHeight - log.scrollTop < 55;
   log.replaceChildren();
-  if (!b.log.length) small(log, b.role);
-  for (let i = 0; i < b.log.length; i++) {
-    const m = b.log[i];
+  const g=groups.find(x=>x.primary&&x.bots[0]===b);
+  const projection=g&&primaryViews.get(g.id);
+  const peers=(projection?.messages||[]).flatMap(m=>[
+    {kind:"peer",label:m.senderName+" → "+b.name,body:m.body,time:m.created},
+    {kind:"peerReceipt",body:({pending:({manual:"等待手动处理",unreachable:"不可达",blocked:"等待核对"}[m.delivery]||"等待处理"),running:"运行中",completed:"已完成",unknown:"状态未知",failed:"失败",received:"已接收"}[m.state]||m.state)+(m.result?"\n"+m.result:"")+(m.error?"\n"+m.error:m.reason?"\n"+m.reason:""),time:m.updated}
+  ]);
+  const localTaskIds=new Set(b.log.map(m=>m.taskId).filter(Boolean));
+  const cliTurns=(projection?.turns||[]).filter(t=>!localTaskIds.has(t.id)&&t.id!==b.taskId).flatMap(t=>[
+    {kind:"user",body:t.body,time:t.started},
+    {kind:"reply",body:t.result||t.state,time:t.updated}
+  ]);
+  const entries=peers.length||cliTurns.length?[...b.log,...peers,...cliTurns].sort((a,b)=>a.time-b.time):b.log;
+  if (!entries.length) small(log, b.role);
+  for (let i = 0; i < entries.length; i++) {
+    const m = entries[i];
     if (m.kind === "tool") {
       const items = [m];
-      while (b.log[i + 1]?.kind === "tool") items.push(b.log[++i]);
+      while (entries[i + 1]?.kind === "tool") items.push(entries[++i]);
       activity(log, items);
       continue;
     }
@@ -2981,6 +3026,9 @@ function renderLog(b) {
 
     if (m.kind === "reply") {
       renderReply(block, m.body, !busy(m.sender || b));
+    } else if(m.kind==="peer"){
+      el("strong",block,m.label).className="peer-label";
+      el("div",block,m.body);
     } else {
       block.append(m.body);
     }
@@ -3132,7 +3180,7 @@ function renderGroup(g) {
       g.bots.slice(1).every((b) => b.state === "已完成")
     )
       btn(header, "combine", "汇总", () => summarize(g));
-    if (g.mode !== "room")
+    if (g.mode !== "room" && !g.primary)
       btn(header, "circle-check", g.closed ? "重新打开" : "验收完成", () => {
         g.closed = !g.closed;
         refresh(g);
@@ -3141,7 +3189,7 @@ function renderGroup(g) {
         g.bots.some(
           (b) => b.state !== "已完成" && (g.mode !== "room" || b.log.length),
         );
-    if (g.mode !== "room")
+    if (g.mode !== "room" && !g.primary)
       btn(header, "trash-2", "", () => eraseThread(current, g.title, g)).title =
         "删除会话";
   }
@@ -3295,6 +3343,7 @@ async function dispatch() {
   if(briefIME.active)return;
   if(!text){if(!g&&mode.value!=="solo")notice("请填写协作目标后派发");return;}
   if(g && archived(g))return;
+  if(g?.primary && primaryRegistry.get(key(g.p)+":"+g.profile.id)!==g.id)return notice("主会话身份已变化，请重新打开主会话");
   if(g?.approval || (g && workflows.has(g.id)))return;
   if(g?.mode==="room")return sendRoom(g,text,raw);
   if(g) {
@@ -3425,7 +3474,7 @@ async function enqueueMessages(g,recipients,text,raw,initial=false) {
   scheduleQueues(g);
 }
 function eligible(g,b) {
-  if(!groups.includes(g)||g.closed||archived(g)||g.approval||workflows.has(g.id)||admissions.has(g.id)||draining.has(queueKey(g,b)))return false;
+  if(!groups.includes(g)||g.closed||archived(g)||(g.primary&&primaryRegistry.get(key(g.p)+":"+g.profile.id)!==g.id)||g.approval||workflows.has(g.id)||admissions.has(g.id)||draining.has(queueKey(g,b)))return false;
   const items=queue(g,b),owner=b||g;
   if(owner.queuePaused||items[0]?.state!=="pending")return false;
   const recipients=b?[b]:g.bots;
@@ -3439,7 +3488,7 @@ async function inboxConflict(g,recipients) {
   const ids=new Set(recipients.map(member=>member.profileId||g.profile?.id).filter(Boolean));
   if(!ids.size)return null;
   const tasks=await serviceRequest("task.list");
-  const active=tasks.filter(task=>ids.has(task.botId)&&task.origin==="bot-inbox"&&["running","cancelling","unknown"].includes(task.state));
+  const active=tasks.filter(task=>ids.has(task.botId)&&(task.origin==="bot-inbox"||(g.primary&&task.sessionId===g.id))&&["running","cancelling","unknown"].includes(task.state));
   return active.some(task=>task.state==="unknown")?"unknown":active.length?"running":null;
 }
 function watchInbox(g,b) {
@@ -3588,7 +3637,7 @@ function renderQueue(g) {
           const tasks=await serviceRequest("task.list");
           const uncertain=members.filter(member=>member.state==="状态未知");
           for(const member of uncertain){
-            const matching=tasks.filter(task=>task.sessionId===g.id+":"+member.id);
+            const matching=tasks.filter(task=>task.sessionId===(g.primary?g.id:g.id+":"+member.id));
             if(matching.some(task=>["running","cancelling","unknown"].includes(task.state)) ||
                (g.p.target&&!matching.length))return notice("上一次运行仍无法确认，待发送消息保持暂停");
           }
@@ -3621,7 +3670,7 @@ function updateDispatch(group) {
   // Keep native click behavior for programmatic text changes from mention/
   // review actions; empty ordinary chat is visually inactive and a no-op.
   send.setAttribute("aria-disabled",String(blocked||!brief.value.trim()));
-  const label=group?(group.bots.some(busy)||queueRows(group).length?"加入队列":"发送"):
+  const label=group?(group.bots.some(busy)||queueRows(group).length||group.primary&&primaryActiveTasks.some(task=>task.sessionId===group.id)?"加入队列":"发送"):
     mode.value==="lead"?"生成分工":mode.value==="solo"?"发送":"派发任务";
   send.lastChild.textContent=label;
   send.setAttribute("aria-label",label);

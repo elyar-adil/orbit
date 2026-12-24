@@ -248,18 +248,14 @@ body > aside #records {
 #records .bot-card.selected-card {border-color: var(--sidebar-selected-border);background: var(--sidebar-selected)}
 #records .bot-card .contact {
   display: grid;
-  grid-template-columns: 32px minmax(0, 1fr) 26px;
-  grid-template-rows: minmax(24px, auto) auto;
+  grid-template-columns: 32px minmax(0, 1fr) 30px;
   align-items: center;
-  column-gap: 7px;
-  row-gap: 1px;
-  min-height: 35px;
+  column-gap: 8px;
+  min-height: 36px;
   height: auto;
   margin: 0;
 }
 #records .bot-card .contact :is(.botAvatar,.groupTile) {
-  grid-column: 1;
-  grid-row: 1 / span 2;
   width: 32px;
   height: 32px;
   padding: 0;
@@ -274,47 +270,31 @@ body > aside #records {
 #records .bot-card .contact .groupTile svg {width: 17px;height: 17px;stroke-width: 1.75;opacity: 1}
 #records .bot-card .contact .botAvatar .avatar {height: 32px;width: 32px;border-radius: 7px;flex: none}
 #records .bot-card .contact button.botAvatar:is(:hover,:focus-visible) {outline: 2px solid var(--focus-ring);outline-offset: 2px}
-#records .bot-card .contact :is(button.botName,button.groupName) {
-  grid-column: 2;
-  grid-row: 1;
-  display: flex;
+#records .bot-card .contact .card-identity {
   min-width: 0;
-  width: 100%;
-  height: auto;
-  min-height: 24px;
-  padding: 2px 0;
-  gap: 4px;
-  text-align: left;
-  background: none;
-  color: var(--ink);
-  border-radius: 5px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 2px;
 }
-#records .bot-card .contact :is(button.botName,button.groupName) u {
-  margin: 0;
-  flex: 1;
+#records .bot-card .contact :is(.botName,.groupName) {
+  min-width: 0;
+  color: var(--ink);
+}
+#records .bot-card .contact :is(.botName,.groupName) u {
   display: block;
+  margin: 0;
   font-size: 13px;
   font-weight: 680;
   line-height: 18px;
-  min-width: 0;
   overflow: hidden;
+  white-space: nowrap;
   text-overflow: ellipsis;
   color: inherit;
 }
-#records .bot-card .contact :is(button.botName,button.groupName) svg {
-  margin-left: 0;
-  width: 13px;
-  height: 13px;
-  color: var(--sidebar-dim);
-  stroke-width: 1.9;
-  flex: 0 0 13px;
-}
-#records .bot-card .contact :is(button.botName,button.groupName):hover {color: var(--sidebar-accent)}
 #records .bot-card .contact .newThread {
-  grid-column: 3;
-  grid-row: 1 / span 2;
-  width: 26px;
-  height: 26px;
+  width: 30px;
+  height: 30px;
   display: inline-grid;
   place-items: center;
   justify-content: center;
@@ -322,32 +302,26 @@ body > aside #records {
   flex: none;
   gap: 0;
   opacity: 1;
-  border-radius: 6px;
-  background: transparent;
+  border-radius: 7px;
+  background: var(--sidebar-action-bg);
   color: var(--sidebar-action);
 }
 #records .bot-card .contact .newThread[hidden] {display: none}
 #records .bot-card .contact .newThread u {display: none}
-#records .bot-card .contact .newThread svg {width: 15px;height: 15px;stroke-width: 1.85;opacity: 1}
-#records .bot-card .contact .newThread:is(:hover,:focus-visible) {background: var(--sidebar-action-bg);color: var(--sidebar-accent)}
+#records .bot-card .contact .newThread svg {width: 16px;height: 16px;stroke-width: 1.85;opacity: 1}
+#records .bot-card .contact .newThread:is(:hover,:focus-visible) {background: var(--sidebar-thread-selected);color: var(--sidebar-accent)}
 #records .bot-card .contact .bot-card-meta {
-  grid-column: 2;
-  grid-row: 2;
-  align-self: start;
   display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 3px;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 2px 6px;
   min-width: 0;
   color: var(--sidebar-dim);
   line-height: 14px;
 }
-#records .bot-card .contact .bot-card-meta small {margin: 0;font-size: 11px;line-height: 15px;font-weight: 500;min-width: 0;color: inherit}
+#records .bot-card .contact .bot-card-meta small {margin: 0;font-size: 11px;line-height: 14px;font-weight: 500;min-width: 0;color: inherit}
 #records .bot-meta-label {max-width: 100%;white-space: nowrap;overflow: hidden;text-overflow: ellipsis;display: block}
-#records .card-state {display: flex;align-items: baseline;flex-wrap: wrap;gap: 3px 8px;min-width: 0;max-width: 100%}
-#records .bot-card .contact .bot-card-meta :is(.card-state-running,.card-state-background) {color: var(--sidebar-run);display: inline-flex;align-items: center;gap: 4px;font-weight: 610}
-#records .bot-card .contact .bot-card-meta .card-state-queued {color: var(--sidebar-queue);font-weight: 610}
-#records .bot-card .contact .bot-card-meta .card-state-review {color: var(--sidebar-review);font-weight: 610}
+#records .bot-card .contact .bot-card-meta .card-state-background {color: var(--sidebar-run);font-weight: 610}
 #records .card-threads {
   border-top: 1px solid var(--sidebar-border);
   margin: 8px 0 0;
@@ -357,7 +331,6 @@ body > aside #records {
   gap: 2px;
   min-width: 0;
 }
-#records .card-threads[hidden] {display: none}
 #records .card-threads .threadLine {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 24px;
@@ -368,6 +341,12 @@ body > aside #records {
   border-radius: 6px;
   width: 100%;
 }
+/* The one permanent conversation is the first row in every Bot card.
+ * No delete slot or imitation action lives beside it. Tasks retain their controls. */
+#records .card-threads .primary-thread {grid-template-columns: minmax(0, 1fr)}
+#records .card-threads .threadLine.primary-thread button.thread u {font-weight: 650}
+#records .card-threads .threadLine.primary-thread button.thread > svg {color: var(--sidebar-accent)}
+#records .card-threads .primary-thread:has(+ .threadLine) {margin-bottom: 3px}
 #records .card-threads .threadLine:is(:hover,:focus-within) {background: var(--sidebar-action-bg)}
 #records .card-threads .threadLine.selected-thread {background: var(--sidebar-thread-selected);color: var(--sidebar-accent)}
 #records .card-threads .threadLine button.thread {
@@ -513,3 +492,28 @@ body > article > header button svg {width: 15px;height: 15px;stroke-width: 1.75}
 @media (max-width: 1100px) {body {--shell-side: 248px}}
 @media (max-width: 680px) {body {--shell-side: min(258px, 86vw)}body > aside{width:var(--shell-side)}}
 @media (prefers-reduced-motion: reduce) {#records *,#openTabs *,body > aside > header * {transition: none !important;animation: none !important}}
+
+/* Teammate messages are neither the owner's input bubble nor a fabricated
+   provider reply. Distinguish their provenance in the primary conversation. */
+#board .lane .log .msg.peer {
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--sidebar-accent);
+  background: var(--panel);
+  border-radius: 8px;
+  padding: 10px 13px;
+  margin: 12px 0 7px;
+}
+#board .lane .log .peer-label {
+  display: block;
+  margin-bottom: 5px;
+  color: var(--sidebar-accent);
+  font-size: 11px;
+  font-weight: 650;
+}
+#board .lane .log .msg.peerReceipt {
+  border-left: 1px solid var(--line);
+  color: var(--muted);
+  padding: 3px 13px;
+  margin: 0 0 16px 12px;
+  font-size: 12px;
+}

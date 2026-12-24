@@ -41,7 +41,7 @@ app.on("browser-window-created", (_, window) => {
         await js(
           "document.querySelector('#createBot').click();document.querySelector('#fields select').value='opencode';document.querySelector('#modal').requestSubmit()",
         );
-        await wait("!!document.querySelector('#soloEngine')");
+        await wait("!!document.querySelector('.primary-thread.selected-thread')");
         await js(
           "document.querySelector('#brief').value='RESUME_DAEMON';document.querySelector('#dispatch').click()",
         );
