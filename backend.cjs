@@ -35,7 +35,7 @@ function command({ target, root, port }, interactive = false, args = []) {
     target.startsWith("-")
   )
     throw Error("SSH 地址应为别名或 user@host");
-  if (port && (!/^\d+$/.test(port) || port > 65535)) throw Error("端口无效");
+  if (port && (!/^[1-9]\d{0,4}$/.test(port) || port > 65535)) throw Error("端口无效");
   const run = interactive
     ? "cd " + quote(root) + " && exec " + args.map(quote).join(" ")
     : "python3 -c " + quote(worker);

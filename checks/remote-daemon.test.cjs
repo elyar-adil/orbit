@@ -1,0 +1,104 @@
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const os = require("node:os");
+const { spawnSync } = require("node:child_process");
+const cli = path.resolve(__dirname, "../cli.cjs");
+
+test(
+  "remote service CLI deploys once, reconnects and refuses unsafe runtime",
+  { timeout: 30000, skip: process.platform !== "linux" },
+  (t) => {
+    const temp = fs.mkdtempSync(path.join(os.tmpdir(), "uwa-remote-"));
+    const home = path.join(temp, "home");
+    fs.mkdirSync(home);
+    const record = path.join(temp, "record");
+    const bin = path.join(temp, "ssh");
+    // A transport fixture executes the exact remote shell command and checks
+    // SSH options. It is not a real SSH/host-key acceptance test.
+    fs.writeFileSync(
+      bin,
+      `#!/usr/bin/env node
+const fs=require("node:fs");
+const {spawnSync}=require("node:child_process");
+const argv=process.argv.slice(2), payload=fs.readFileSync(0);
+fs.appendFileSync(process.env.UWA_TEST_RECORD,JSON.stringify({argv:argv.slice(0,-1),method:JSON.parse(payload).method,files:!!JSON.parse(payload).files})+"\\n");
+const child=spawnSync("sh",["-c",argv.at(-1)],{input:payload,env:{...process.env,HOME:process.env.UWA_TEST_HOME},stdio:["pipe","inherit","inherit"]});
+process.exit(child.status??1);
+`,
+      { mode: 0o755 },
+    );
+    const env = {
+      ...process.env,
+      PATH: temp + path.delimiter + process.env.PATH,
+      UWA_TEST_RECORD: record,
+      UWA_TEST_HOME: home,
+    };
+    delete env.UWA_BOT_TOKEN;
+    const call = (method, status = 0, extra = []) => {
+      const r = spawnSync(
+        process.execPath,
+        [cli, "service", method, "--ssh", "fixture", ...extra],
+        { env, encoding: "utf8", timeout: 15000 },
+      );
+      assert.equal(r.status, status, r.stderr + r.stdout);
+      return JSON.parse(r.stdout);
+    };
+    t.after(() => {
+      try {
+        call("stop");
+      } catch {}
+      fs.rmSync(temp, { recursive: true, force: true });
+    });
+    assert.match(call("status", 1).error, /not installed/);
+    assert.equal(call("start", 1, ["--port", "0"]).error, "端口无效");
+    const first = call("start");
+    assert.equal(first.installed, true);
+    const second = call("start");
+    assert.equal(second.installed, false);
+    assert.equal(first.pid, second.pid);
+    assert.equal(first.runtime, second.runtime);
+    assert.equal(call("status").pid, first.pid);
+    const messages = fs
+      .readFileSync(record, "utf8")
+      .trim()
+      .split("\n")
+      .map(JSON.parse);
+    assert.equal(messages.filter((x) => x.files).length, 1);
+    for (const x of messages) {
+      for (const option of [
+        "-oBatchMode=yes",
+        "-oStrictHostKeyChecking=yes",
+        "-oClearAllForwardings=yes",
+        "-oControlPath=none",
+        "-T",
+      ])
+        assert.ok(x.argv.includes(option), option);
+      assert.ok(!x.argv.includes("-L"));
+    }
+    const runtime = path.join(home, ".uwa", "remote-runtime");
+    const descriptor = JSON.parse(
+      fs.readFileSync(
+        path.join(home, ".uwa", "service", "daemon.json"),
+        "utf8",
+      ),
+    );
+    assert.equal(descriptor.pid, first.pid);
+    assert.equal(fs.statSync(runtime).mode & 0o777, 0o700);
+    assert.equal(
+      fs.statSync(path.join(runtime, "cli.cjs")).mode & 0o777,
+      0o600,
+    );
+    const file = path.join(runtime, "worker.py");
+    const original = fs.readFileSync(file);
+    fs.appendFileSync(file, "\n# changed");
+    assert.match(call("start", 1).error, /integrity mismatch/);
+    fs.writeFileSync(file, original);
+    assert.equal(call("status").pid, first.pid);
+    assert.equal(call("stop").stopped, true);
+    assert.ok(call("status", 1).error);
+    assert.equal(call("start").installed, false);
+    assert.equal(call("stop").stopped, true);
+  },
+);

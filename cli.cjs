@@ -8,7 +8,7 @@ const botContext = Object.hasOwn(process.env, "UWA_BOT_TOKEN")
   : {};
 const request = (method, data) => service(method, data, botContext);
 const usage =
-  "uwa bot create --name NAME --engine ENGINE [--memory TEXT] [--role ROLE]\nuwa bot list | get ID | discover | whoami | start ID --root DIR --prompt TEXT [--background] [--allow-delegation --verify-json JSON_ARGV] | stop TASK_ID\nuwa service start | status | stop\nuwa task list | get ID | events ID --after CURSOR\nuwa session list\nuwa message send BOT_ID --body TEXT --key UNIQUE_KEY | inbox | list | get ID | ack ID | fail ID --reason TEXT\nuwa delegate create BOT_ID --body TEXT --key KEY --check-json JSON | get ID | wait ID | events ID | waiters | cancel ID | retry ID --key KEY | list";
+  "uwa bot create --name NAME --engine ENGINE [--memory TEXT] [--role ROLE]\nuwa bot list | get ID | discover | whoami | start ID --root DIR --prompt TEXT [--background] [--allow-delegation --verify-json JSON_ARGV] | stop TASK_ID\nuwa service start | status | stop [--ssh HOST --port PORT]\nuwa task list | get ID | events ID --after CURSOR\nuwa session list\nuwa message send BOT_ID --body TEXT --key UNIQUE_KEY | inbox | list | get ID | ack ID | fail ID --reason TEXT\nuwa delegate create BOT_ID --body TEXT --key KEY --check-json JSON | get ID | wait ID | events ID | waiters | cancel ID | retry ID --key KEY | list";
 const print = (value) => process.stdout.write(JSON.stringify(value) + "\n");
 async function main() {
   const {
@@ -26,6 +26,8 @@ async function main() {
       reason: { type: "string" },
       "allow-delegation": { type: "boolean" },
       background: { type: "boolean" },
+      ssh: { type: "string" },
+      port: { type: "string" },
       after: { type: "string" },
       "check-json": { type: "string" },
       "verify-json": { type: "string" },
@@ -60,9 +62,9 @@ async function main() {
     "task.list": [],
     "task.get": [],
     "task.events": ["after"],
-    "service.start": [],
-    "service.status": [],
-    "service.stop": [],
+    "service.start": ["ssh", "port"],
+    "service.status": ["ssh", "port"],
+    "service.stop": ["ssh", "port"],
     "session.list": [],
     "message.send": ["body", "key"],
     "message.inbox": [],
@@ -107,11 +109,13 @@ async function main() {
   if (method.startsWith("service.")) {
     if (Object.hasOwn(botContext, "credential"))
       throw Error("Bot credential cannot manage the daemon");
+    if (values.port && !values.ssh) throw Error("--port requires --ssh");
+    if (values.ssh) return print(await require("./remote-daemon.cjs").remoteService(verb, values.ssh, values.port));
     const daemon = require("./daemon-client.cjs");
     return print(
       method === "service.start"
         ? await daemon.ensure()
-        : await daemon.request(verb),
+        : await daemon.request(verb, verb === "stop" ? { runtime: process.env.UWA_EXPECTED_RUNTIME } : {}),
     );
   }
   if (method === "task.events")

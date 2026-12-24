@@ -200,3 +200,18 @@ uwa service stop
 The local background executor starts on demand (no boot autostart), binds only to 127.0.0.1 on an ephemeral port, and uses a private owner-authenticated descriptor. Normal desktop structured local Bot runs use this executor too. GUI exit/reload detaches the UI instead of cancelling the underlying task. On reopen, a saved conversation's task ID and event cursor reattach to the same execution and replay only missing output; the service task index remains independently queryable from CLI. Terminating the daemon itself is different from closing the GUI; active tasks must be stopped explicitly before `service stop`. A missing daemon or stale lock is reported, not force-restarted or blindly replayed. Interactive shells and remote SSH execution remain on their existing transport.
 
 Task events are stored in the private state database in cursor order; oversized records are explicitly marked truncated. This does not yet replace the old desktop history store, restart a crashed model session, or provide per-Bot OS-level isolation. Local daemon logs and state should be treated as private user data. GUI close/reopen is tested on Linux Electron; native macOS/Windows/Tauri visual interaction remains unverified.
+
+### SSH daemon (ORB-086)
+
+An SSH account with Python 3, Node.js 22.13+ (including `node:sqlite`) and the desired local agent CLI already installed can host the same background service. Verify the host's fingerprint through a trusted source and add its key to your OpenSSH known hosts before use.
+
+```sh
+uwa service start --ssh my-linux-host
+uwa service status --ssh my-linux-host
+uwa service stop --ssh my-linux-host
+# Optional port override: --port 2222
+```
+
+The first start uploads the small, hash-checked Uwa backend over SSH stdin into a private `~/.uwa/remote-runtime` directory; repeat starts verify the manifest and reuse the running daemon. No sudo, global npm install, port forwarding, public listener, or provider credential transfer is involved. State lives in the remote user's private `~/.uwa/service` directory. The SSH transport requires strict host-key checking and disables forwarding and connection multiplexing. An incompatible installed or running runtime is explicitly refused; no automatic upgrade or process termination occurs. For an intentional upgrade, sign in using the existing trusted SSH account, stop the previous runtime using its original CLI, confirm no tasks are active, then move `~/.uwa/remote-runtime` to a private backup directory and start with the new client. Preserve `~/.uwa/service` and reconcile unknown tasks before retrying. An interrupted upload never activates a partial bundle; the next start can retry if no runtime was published. A broken installed runtime must be reconciled rather than overwritten.
+
+This phase supports remote daemon administration; cross-node task submission, remote task event replay and desktop connection integration are further milestones. See [ORB-086 acceptance](checks/ORB-086.md).

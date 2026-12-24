@@ -1,0 +1,124 @@
+"""Executed over authenticated SSH stdin, without a tunnel or public listener."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+
+FILES = {
+    "backend.cjs", "bots.cjs", "cli.cjs", "daemon.cjs",
+    "daemon-client.cjs", "delegations.cjs", "local.cjs", "service.cjs",
+    "worker.py", "remote-daemon.cjs", "remote-bootstrap.py",
+}
+
+
+def private_dir(p):
+    p.mkdir(mode=0o700, exist_ok=True)
+    s = p.lstat()
+    if not stat.S_ISDIR(s.st_mode) or s.st_uid != os.getuid() or s.st_mode & 0o077:
+        raise ValueError("Remote runtime directory must be private and owned by the SSH user")
+
+
+def digest(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def check(runtime, manifest):
+    private_dir(runtime)
+    for filename, expected in manifest.items():
+        p = runtime / filename
+        s = p.lstat()
+        if not stat.S_ISREG(s.st_mode) or s.st_uid != os.getuid() or s.st_mode & 0o077:
+            raise ValueError("Remote runtime contains an unsafe file")
+        if digest(p.read_bytes()) != expected:
+            raise ValueError("Remote runtime version or integrity mismatch; stop and reconcile before upgrading")
+    if {p.name for p in runtime.iterdir()} != FILES:
+        raise ValueError("Remote runtime manifest mismatch")
+
+
+def process():
+    if sys.platform != "linux":
+        raise ValueError("SSH daemon currently requires Linux")
+    q = json.loads(sys.stdin.buffer.read(2 * 1024 * 1024))
+    method = q["method"]
+    if method not in ("probe", "start", "status", "stop"):
+        raise ValueError("Unsupported remote daemon operation")
+    manifest = q["manifest"]
+    if set(manifest) != FILES or any(not isinstance(v, str) or not re.fullmatch("[a-f0-9]{64}", v) for v in manifest.values()):
+        raise ValueError("Invalid runtime manifest")
+    if method == "probe" and not (Path.home() / ".uwa" / "remote-runtime").exists():
+        return {"installed": False}
+    base = Path.home() / ".uwa"
+    private_dir(base)
+    runtime = base / "remote-runtime"
+    if not runtime.exists() and not runtime.is_symlink():
+        if method != "start":
+            raise ValueError("SSH daemon is not installed; run service start first")
+        files = q.get("files", {})
+        if set(files) != FILES:
+            raise ValueError("Missing runtime bundle; retry service start")
+        # Only a complete, hash-verified bundle is published. Concurrent installers
+        # race on rename, never overwrite a populated runtime.
+        staging = Path(tempfile.mkdtemp(prefix=".remote-stage-", dir=base))
+        try:
+            for filename, source in files.items():
+                data = source.encode("utf-8")
+                if digest(data) != manifest[filename]:
+                    raise ValueError("Runtime bundle integrity mismatch")
+                fd = os.open(staging / filename, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+                with os.fdopen(fd, "wb") as f:
+                    f.write(data)
+            try:
+                staging.rename(runtime)
+            except OSError:
+                if not runtime.exists():
+                    raise
+            installed = not staging.exists()
+        finally:
+            if staging.exists():
+                shutil.rmtree(staging)
+    else:
+        installed = False
+    check(runtime, manifest)
+    if method == "probe":
+        return {"installed": True}
+    node = shutil.which("node")
+    if not node:
+        raise ValueError("Remote Node.js 22.13+ with node:sqlite is required; install it on the host")
+    env = dict(os.environ)
+    # Do not allow a user's shell startup to select another service DB or inject
+    # a Bot credential into the remote owner session.
+    for key in ("UWA_STATE_DIR", "UWA_BOT_TOKEN", "ELECTRON_RUN_AS_NODE", "NODE_OPTIONS", "UWA_EXPECTED_RUNTIME"):
+        env.pop(key, None)
+    fingerprint = digest(json.dumps(sorted(manifest.items()), separators=(",", ":")).encode())
+    env["UWA_EXPECTED_RUNTIME"] = fingerprint
+
+    def call(verb):
+        result = subprocess.run([node, str(runtime / "cli.cjs"), "service", verb], env=env, capture_output=True, text=True, timeout=20)
+        response = json.loads(result.stdout)
+        if result.returncode:
+            raise ValueError(response.get("error", "Remote daemon command failed"))
+        return response
+
+    # A running daemon may have been started from a different install. Do not
+    # mistake matching files on disk for a matching running version.
+    if method == "stop":
+        if call("status").get("runtime") != fingerprint:
+            raise ValueError("Running daemon version mismatch; use the original installation to stop")
+        response = call("stop")
+    else:
+        response = call(method)
+        if response.get("runtime") != fingerprint:
+            raise ValueError("Running daemon version mismatch; use the original installation to stop")
+    return {**response, "installed": installed, "runtime": fingerprint}
+
+
+try:
+    print(json.dumps({"value": process()}))
+except Exception as error:
+    print(json.dumps({"error": str(error)}))

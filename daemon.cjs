@@ -9,6 +9,8 @@ const dir = serviceDir(),
   descriptor = path.join(dir, "daemon.json"),
   lock = path.join(dir, "daemon.lock");
 const token = randomBytes(32).toString("hex");
+// Fingerprint the actual running code at boot, not the files found by a later client.
+const runtime = require("./remote-daemon.cjs").runtimeFingerprint();
 const handles = new Map();
 let ownsLock = false,
   stopping = false;
@@ -34,8 +36,9 @@ function authorized(value) {
 }
 function action(method, data) {
   if (method === "status")
-    return { pid: process.pid, version: 1, active: handles.size };
+    return { pid: process.pid, version: 1, active: handles.size, runtime };
   if (method === "stop") {
+    if (data?.runtime && data.runtime !== runtime) throw Error("Daemon runtime version mismatch");
     if (handles.size)
       throw Error("Daemon has active tasks; stop those explicitly first");
     stopping = true;
