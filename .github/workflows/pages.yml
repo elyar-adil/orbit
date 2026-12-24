@@ -34,6 +34,8 @@ jobs:
         run: |
           python3 -m unittest discover -s site -p 'test_*.py'
           python3 site/build.py --output _site --release-json "$RUNNER_TEMP/uwa-releases.json"
+      - name: Check mobile and desktop in Chromium
+        run: python3 site/check-responsive.py --site _site --browser "$(command -v google-chrome)"
       - uses: actions/upload-pages-artifact@v3
         with:
           path: _site
