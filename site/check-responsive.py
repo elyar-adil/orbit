@@ -31,19 +31,48 @@ async function waitLocale(frame, locale) {
   }
   throw Error('Language navigation timed out: ' + locale);
 }
+// Picture source selection may be queued after iframe layout, especially
+// near the portrait aspect-ratio boundary when scrollbars appear. Wait for
+// the actual media choice, decoded image, and dimensions to agree across
+// two samples. A real missing or wrong source still fails within 3 seconds.
+async function waitArtwork(win, doc, label) {
+  const image = doc.querySelector('.hero-art img');
+  const media = win.matchMedia('(max-width: 760px), (max-aspect-ratio: 6/5)');
+  const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
+  let previous = null, last = '';
+  for(let attempts=0; attempts<30; attempts++) {
+    const compact=media.matches, expected=compact?'flight.webp':'stage.webp';
+    const decoded=await Promise.race([image.decode().then(()=>true,()=>false),pause(60).then(()=>false)]);
+    const source= image.currentSrc ? new URL(image.currentSrc).pathname.split('/').pop() : '';
+    last=`media=${compact?'portrait':'landscape'} currentSrc=${source} width=${image.naturalWidth} complete=${image.complete} decoded=${decoded}`;
+    if (decoded && image.complete && media.matches===compact &&
+        source===expected && image.naturalWidth===(compact?1230:1672)) {
+      const sample=`${compact}:${source}:${image.naturalWidth}`;
+      if(previous===sample) return compact;
+      previous=sample;
+    } else previous=null;
+    await pause(40);
+  }
+  throw Error(`${label}: brand artwork failed to settle: ${last}`);
+}
 async function test(locale, width) {
   const frame = document.createElement('iframe');
-  frame.style.cssText = `width:${width}px;height:900px;border:0;display:block`;
+  frame.style.cssText = `position:fixed;top:0;left:0;width:${width}px;height:900px;border:0;display:block`;
   const initial = loadFrame(frame, locale === 'en' ? '/?lang=en' : '/zh/?lang=zh-CN');
   document.body.appendChild(frame);
   await initial;
   await waitLocale(frame, locale);
   const win = frame.contentWindow, doc = frame.contentDocument;
+  // A prior in-frame CTA can scroll the outer harness. The fixed-position
+  // iframe keeps every tested hero genuinely visible for its visibility-
+  // gated animation. Reset only this new document's own scroll.
+  win.scrollTo({top:0,behavior:'instant'});
   const label = `${locale} ${width}px`;
   const checkWidth = () => check(doc.documentElement.scrollWidth <= doc.documentElement.clientWidth,
         `${label}: horizontal overflow ${doc.documentElement.scrollWidth} > ${doc.documentElement.clientWidth}`);
   check(win.innerWidth === width, `${label}: unexpected viewport ${win.innerWidth}`);
   check(doc.documentElement.lang === locale, `${label}: wrong language`);
+  const compact = await waitArtwork(win, doc, label);
   checkWidth();
   check(doc.querySelector('h1')?.getBoundingClientRect().height > 0, `${label}: missing heading`);
   const title=doc.querySelector('h1').getBoundingClientRect();
@@ -52,20 +81,28 @@ async function test(locale, width) {
         `${label}: hero title or download CTA clipped`);
   check(win.getComputedStyle(doc.querySelector('.hero-copy')).display === 'flex', `${label}: CSS missing`);
   check([...doc.images].every(img => img.complete && img.naturalWidth > 0), `${label}: image missing`);
-  // Chrome and Electron can disagree on whether a non-overlay scrollbar
-  // contributes to the media viewport. Test the browser's actual query.
-  const compact = win.matchMedia('(max-width: 760px), (max-aspect-ratio: 6/5)').matches;
-  check(doc.querySelector('.hero-art img').naturalWidth===(compact?1230:1672),`${label}: brand artwork missing`);
   const stage=doc.querySelector('.stage');
   check(win.getComputedStyle(stage).perspective!=='none',`${label}: perspective layer missing`);
   const canvas=doc.querySelector('[data-orbit]');
   check(canvas && (compact ? win.getComputedStyle(canvas).display==='none' : win.getComputedStyle(canvas).display!=='none'),`${label}: orbit responsive fallback failed`);
   if(!compact && win.matchMedia('(prefers-reduced-motion: no-preference)').matches && !win.navigator.connection?.saveData) {
+    for(let i=0;i<40 && canvas.dataset.motion!=='active';i++) await new Promise(resolve=>setTimeout(resolve,25));
     // dump-dom uses virtual time and may not supply compositor frames.
     // Validate real Canvas setup here; continuous drawing and CPU timing
     // are independently verified with an interactive Chromium session.
-    check(canvas.dataset.motion==='active' && canvas.width>0 && canvas.height>0,
-          `${label}: orbit projection not initialized`);
+    if (!(canvas.dataset.motion==='active' && canvas.width>0 && canvas.height>0)) {
+      const intersection = await Promise.race([
+        new Promise(resolve => {
+          const observer = new win.IntersectionObserver(([entry]) => {
+            observer.disconnect();resolve({ratio:entry.intersectionRatio,intersecting:entry.isIntersecting});
+          }, {threshold:[0,.001]});
+          observer.observe(doc.querySelector('.hero'));
+        }),
+        new Promise(resolve=>setTimeout(()=>resolve(null),250))
+      ]);
+      check(canvas.dataset.motion==='active' && canvas.width>0 && canvas.height>0,
+            `${label}: orbit projection not initialized (motion=${canvas.dataset.motion}, hidden=${doc.hidden}, canvas=${canvas.width}x${canvas.height}, frame=${frame.getBoundingClientRect().top}, hero=${doc.querySelector('.hero').getBoundingClientRect().top}, parent=${innerWidth}x${innerHeight}, intersection=${JSON.stringify(intersection)})`);
+    }
   }
   const notes=doc.querySelector('.release-notes details');
   check(!notes.open,`${label}: preview details default to expanded`);
@@ -101,7 +138,7 @@ async function test(locale, width) {
 }
 (async () => {
   try {
-    for (const locale of ['en', 'zh-CN']) for (const width of [320, 390, 740, 768, 790, 1080, 1100, 1440]) await test(locale, width);
+    for (const locale of ['en', 'zh-CN']) for (const width of [320, 390, 740, 768, 790, 1080, 1100, 1440, 1100]) await test(locale, width);
     // Fresh storage selects the browser language without changing an explicit locale page.
     localStorage.removeItem('uwa-site-language');
     const frame=document.createElement('iframe');
