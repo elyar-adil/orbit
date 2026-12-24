@@ -1,7 +1,7 @@
 import { confirmOwner } from "./confirm-owner.js";
-// Owner-only GUI wrapper around the existing local service. Never sends a
-// peer message or manages keys on behalf of a task; remote owners still
-// independently approve/activate from their own trusted account.
+// Owner-only GUI. Local operations use the local service; remote ownership
+// uses only the exact verified typed Server channel. Never sends a peer
+// message or transfers SSH keys/credentials on behalf of a task.
 const make=(tag,parent,text="",cls="")=>{
   const e=document.createElement(tag);e.textContent=text;if(cls)e.className=cls;
   if(parent)parent.append(e);return e;
@@ -57,10 +57,68 @@ export async function openPeerRoutesUI({project,projects,service,api,remoteReady
   const hint=make("div",d,"","peer-route-hint");
   const status=make("div",d,"","peer-route-status");status.setAttribute("role","status");
   const body=make("div",d,"","peer-route-body");
+  const isRemote=!!project.target;
+  const snapshot=isRemote?{...remoteSnapshot(project),serverRequired:true}:null;
+  const fields=["nodeId","root","repoRoot","base","branch"];
+  const matching=(a,b,keys)=>!!a&&!!b&&keys.every(k=>a[k]===b[k]);
+  const ownerOps={routes:"remotePeerRoutes",offer:"remotePeerOffer",authorize:"remotePeerAuthorize",activate:"remotePeerActivate",revoke:"remotePeerRevoke",get:"remotePeerGet"};
   let active=true,busy=false,local=null,routeRows=[],generation=0;
   d.addEventListener("close",()=>{active=false;d.remove();});
   const live=()=>active&&isCurrent(project);
-  const guard=()=>{if(!live())throw Error("工作区已变化，请重新打开路由管理");};
+  const guard=()=>{
+    if(!live()||(isRemote&&(!remoteReady(project)||
+       !matching(project,snapshot,["target","port","root"])||!matching(project.binding,snapshot.binding,fields))))
+      throw Error("工作区已变化，请重新打开路由管理");
+  };
+  const ownerRequest=async(op,data={})=>{
+    guard();
+    const result=isRemote?await api(snapshot,ownerOps[op],data):await service("peer."+op,data);
+    guard();return result;
+  };
+  async function verifyRemoteOwner(){
+    guard();
+    const health=await api(snapshot,"remoteServerStatus");guard();
+    const required=["peer.desktopRoutes","peer.desktopOffer","peer.desktopAuthorize","peer.desktopActivate","peer.desktopRevoke","peer.desktopGet"];
+    if(health.state!=="ready"||health.pin?.nodeId!==snapshot.binding.nodeId||
+       !Array.isArray(health.capabilities)||!required.every(k=>health.capabilities.includes(k)))
+      throw Error("此 SSH 工作区需要匹配版本、已独立验证身份的 Uwa Server 才能管理路由；不会降级或自动升级。");
+  }
+  // Record the exact offer intent in the desktop's private browser store
+  // before IPC. If a mutation is unconfirmed, closing/reopening/reloading
+  // will retain the same durable key rather than silently minting a route.
+  // Store only a hash of the public intent and a random operation key.
+  async function offerRoute(route){
+    if(!isRemote)return ownerRequest("offer",{route});
+    const hash=async value=>Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(JSON.stringify(value)))),v=>v.toString(16).padStart(2,"0")).join("");
+    const storageKey="uwa:peer-offer:"+await hash([snapshot.binding.nodeId,snapshot.binding.root,snapshot.binding.repoRoot]);
+    const fingerprint=await hash(route);
+    guard();
+    let intent;
+    try{
+      const existing=localStorage.getItem(storageKey);
+      intent=existing?JSON.parse(existing):null;
+    }catch{throw Error("无法读取待核对的路由创建请求，未发送新的请求");}
+    if(intent&&(!/^[a-f0-9]{64}$/.test(intent.fingerprint||"")||!/^peer-offer\.[a-f0-9-]{36}$/.test(intent.key||"")))
+      throw Error("待核对的路由创建记录无效，未发送新的请求");
+    if(intent&&intent.fingerprint!==fingerprint)
+      throw Error("上一条路由创建请求未确认。请恢复原来的发件、收件与源 SSH 目标后重试同一请求。");
+    const hadIntent=!!intent;
+    if(!intent){
+      intent={fingerprint,key:"peer-offer."+crypto.randomUUID()};
+      try{localStorage.setItem(storageKey,JSON.stringify(intent));}
+      catch{throw Error("无法保存持久请求 ID，未发送路由创建请求");}
+    }
+    let result;
+    try{result=await ownerRequest("offer",{route,key:intent.key});}
+    catch(error){
+      // Electron IPC may prefix the error. Only clear a newly issued request
+      // on a definite rejection; a previously uncertain request may already exist.
+      if(!hadIntent&&/^(?:Error invoking remote method 'request': Error: )?REMOTE_REJECTED:/.test(String(error.message||error)))localStorage.removeItem(storageKey);
+      throw error;
+    }
+    localStorage.removeItem(storageKey);
+    return result;
+  }
   const run=async(fn)=>{
     if(busy||!active)return;
     busy=true;status.textContent="";
@@ -74,17 +132,19 @@ export async function openPeerRoutesUI({project,projects,service,api,remoteReady
   const section=(title)=>{body.replaceChildren();status.textContent="";make("h4",body,title);};
   const back=()=>action(body,"返回路由列表",renderRoutes);
   const info=async()=>{
+    if(isRemote){await verifyRemoteOwner();return {...snapshot.binding,repository:true};}
     const [workspace,who]=await Promise.all([api(project,"info"),service("bot.whoami")]);guard();
     return {nodeId:who.nodeId,root:workspace.root,repoRoot:workspace.root,base:workspace.head,branch:workspace.branch,repository:workspace.repository};
   };
   const catalog=async binding=>{
     if(!binding.repository||!validEndpoint({...binding,botId:"x",primaryId:"x"}))throw Error("请使用已提交的本地 Git 工作树根目录");
     const {repository,...b}=binding;
-    const r=await service("primary.desktopCatalog",{binding:b});guard();return r;
+    const r=isRemote?await api(snapshot,"remotePrimaryCatalog"):await service("primary.desktopCatalog",{binding:b});
+    guard();if(!matching(r?.binding,b,fields))throw Error("发件工作区已变化");return r;
   };
-  const currentRoute=r=>{const e=ownEndpoint(r);return e?.nodeId===local.nodeId&&e?.root===local.root;};
+  const currentRoute=r=>{const e=ownEndpoint(r);return e?.nodeId===local.nodeId&&e?.root===local.root&&e?.repoRoot===local.repoRoot;};
   async function refresh(){
-    local=await info();routeRows=(await service("peer.routes")).filter(currentRoute);guard();
+    local=await info();routeRows=(await ownerRequest("routes")).filter(currentRoute);guard();
   }
   function renderPublic(r,approval=false){
     section(approval?"收件所有者公开批准":"发件所有者公开描述");
@@ -96,7 +156,7 @@ export async function openPeerRoutesUI({project,projects,service,api,remoteReady
     back();
   }
   async function renderRoutes(){
-    await refresh();section("此本地工作区的路由");
+    await refresh();section(isRemote?"此远端工作区的路由":"此本地工作区的路由");
     const options=make("div",body,"","peer-route-actions");
     action(options,"新建发信路由",renderOffer,true);
     action(options,"批准来信路由",renderInbound);
@@ -114,20 +174,26 @@ export async function openPeerRoutesUI({project,projects,service,api,remoteReady
       if(outbound&&r.enabled&&!r.activated)action(bar,"激活单向路由",()=>renderActivate(r),true);
       if(r.enabled)action(bar,"撤销",async()=>{
         if(!await confirmOwner("撤销此单向授权？这不会取消已开始的远端执行；历史回执仍保留。需由另一端所有者另外撤销其授权。"))return;
-        guard();await service("peer.revoke",{id:r.id});await renderRoutes();
+        guard();await ownerRequest("revoke",{id:r.id});await renderRoutes();
       });
     }
   }
   async function renderOffer(){
     const observed=await catalog(local);
     section("新建单向发信路由");
-    make("div",body,"从本地真实 Bot 的任务发信至 SSH 节点唯一主会话。此向导只生成公开描述；收件所有者仍须批准且独立验证目标加密指纹后才能激活。","peer-route-hint");
-    const from=field(body,"本地发件 Bot","select");
+    make("div",body,"从当前节点真实 Bot 的任务发信至 SSH 节点唯一主会话。此向导只生成公开描述；收件所有者仍须批准且独立验证目标加密指纹后才能激活。","peer-route-hint");
+    const from=field(body,isRemote?"远端发件 Bot":"本地发件 Bot","select");
     for(const b of observed.bots){const o=make("option",from,b.name+" · "+short(b.id));o.value=b.id;}
     const entries=projects().filter(p=>remoteReady(p)&&p.binding.nodeId!==local.nodeId);
     const to=field(body,"已连接 SSH 工作区","select");
     make("option",to,"选择目标工作区").value="";
     entries.forEach((p,i)=>{make("option",to,`${p.target} · ${p.binding.root} · ${short(p.binding.nodeId)}`).value=String(i);});
+    let sourceTarget,sourcePort;
+    if(isRemote){
+      make("div",body,"目标 SSH 地址必须使用源 Server 所在账户自己的 SSH 配置及独立 Server 指纹；不要填入桌面凭据或假定桌面别名可用。请先在源账户可信终端执行 uwa server trust。","peer-route-hint");
+      sourceTarget=field(body,"源账户拥有的目标 SSH 主机或别名");sourceTarget.autocomplete="off";
+      sourcePort=field(body,"源账户目标 SSH 端口（可选）");sourcePort.inputMode="numeric";
+    }
     const targetArea=make("div",body);
     let selection=null;
     async function destination(p){
@@ -158,15 +224,20 @@ export async function openPeerRoutesUI({project,projects,service,api,remoteReady
         const source=observed.bots.find(b=>b.id===from.value),dest=selection.remote.bots.find(b=>b.id===selection.select.value&&b.inbox);
         if(!source||!dest)throw Error("请选择真实发件和收件 Bot");
         const src=endpoint(observed.binding,source),dst=endpoint(selection.remote.binding,dest);
-        if(!await confirmOwner(`仅授权发件 ${source.name} → ${dest.name} 的单向路由？\n源：${scope(src)}\n目标：${scope(dst)}\n生成公开描述后仍需目标独立批准和指纹核验。`))return;
+        const target=isRemote?sourceTarget.value.trim():selection.snapshot.target;
+        const port=isRemote?sourcePort.value.trim():selection.snapshot.port;
+        if(isRemote&&(!/^([\w.-]+@)?[a-zA-Z0-9_][\w.-]*$/.test(target)||(port&&(!/^[1-9]\d{0,4}$/.test(port)||+port>65535))))
+          throw Error("请输入源账户自己的合法目标 SSH 地址与端口，不能自动复用桌面地址");
+        if(!await confirmOwner(`仅授权发件 ${source.name} → ${dest.name} 的单向路由？\n源：${scope(src)}\n目标：${scope(dst)}\n生成公开描述后仍需目标独立批准和指纹核验。${isRemote?"\n源账户目标："+target+(port?":"+port:""):""}`))return;
         const latest=await destination(selection.p);
         if(["target","port","root"].some(k=>latest.snapshot[k]!==selection.snapshot[k])||
           ["nodeId","root","repoRoot","base","branch"].some(k=>latest.remote.binding[k]!==dst[k])||
           !latest.remote.bots.some(b=>b.id===dest.id&&b.primaryId===dest.primaryId&&b.inbox))throw Error("目标已变化，未创建路由");
         const sourceNow=await catalog(await info());
-        if(["nodeId","root","repoRoot","base","branch"].some(k=>sourceNow.binding[k]!==src[k])||!sourceNow.bots.some(b=>b.id===source.id&&b.primaryId===source.primaryId))throw Error("本地发件身份已变化，未创建路由");
+        if(["nodeId","root","repoRoot","base","branch"].some(k=>sourceNow.binding[k]!==src[k])||!sourceNow.bots.some(b=>b.id===source.id&&b.primaryId===source.primaryId))throw Error("发件身份已变化，未创建路由");
         guard();
-        const route=await service("peer.offer",{route:{source:src,destination:dst,target:latest.snapshot.target,port:latest.snapshot.port}});
+        if(isRemote&&(sourceTarget.value.trim()!==target||sourcePort.value.trim()!==port))throw Error("源账户目标已变化，未创建路由");
+        const route=await offerRoute({source:src,destination:dst,target,port});
         guard();renderPublic(route);
       },true);
     });
@@ -179,9 +250,9 @@ export async function openPeerRoutesUI({project,projects,service,api,remoteReady
     const input=field(body,"公开路由描述 JSON","textarea");input.rows=7;
     action(body,"审阅并批准",async()=>{
       const route=descriptor(parseObject(input.value));
-      if(route.destination.nodeId!==local.nodeId||route.destination.root!==local.root)throw Error("此公开描述不属于当前本地工作区");
+      if(route.destination.nodeId!==local.nodeId||route.destination.root!==local.root)throw Error("此公开描述不属于当前工作区");
       if(!await confirmOwner(`确认你信任此来源所有者并批准单向来信？\n源：${route.source.name||""}\n${scope(route.source)}\n目标：${scope(route.destination)}\n仅此目标 Bot 的主会话。`))return;
-      guard();const approval=await service("peer.authorize",{route});guard();renderPublic(approval,true);
+      guard();const approval=await ownerRequest("authorize",{route});guard();renderPublic(approval,true);
     },true);back();
   }
   function renderActivate(r){
@@ -194,7 +265,7 @@ export async function openPeerRoutesUI({project,projects,service,api,remoteReady
       const approval=parseObject(input.value),desc=descriptor(approval),fingerprint=fp.value.trim().toLowerCase();
       if(desc.id!==r.id||!/^[a-f0-9]{64}$/.test(fingerprint))throw Error("必须输入此路由独立核验的完整指纹");
       if(!await confirmOwner("确认已通过独立可信渠道核验此目标加密指纹，并激活明确批准的单向路由？"))return;
-      guard();await service("peer.activate",{route:approval,fingerprint});await renderRoutes();
+      guard();await ownerRequest("activate",{route:approval,fingerprint});await renderRoutes();
     },true);back();
   }
   function renderReceipt(){
@@ -204,7 +275,7 @@ export async function openPeerRoutesUI({project,projects,service,api,remoteReady
     const result=make("div",body);
     action(body,"核对同一消息",async()=>{
       const id=input.value.trim();if(!id||id.length>128)throw Error("请输入完整持久消息 ID");
-      await refresh();const r=await service("peer.get",{id});guard();
+      await refresh();const r=await ownerRequest("get",{id});guard();
       if(!routeRows.some(x=>x.id===r.routeId&&x.direction==="out"))throw Error("该消息不属于当前工作区的发件路由");
       result.replaceChildren();const label=make("strong",result,receiptLabels[r.state]||r.state);label.dataset.receiptState=r.state;
       make("div",result,`消息 ${r.id} · 目标主会话 ${r.destination.primaryId}`,"peer-route-hint");
@@ -216,11 +287,6 @@ export async function openPeerRoutesUI({project,projects,service,api,remoteReady
     },true);back();
   }
   d.showModal();
-  if(project.target){
-    hint.textContent="当前是 SSH 节点。此版本的图形路由管理仅用于本机所有者；远端所有者仍在自己的可信终端使用 peer offer / authorize / activate / routes / revoke。远端需要其自身已授权的 SSH 地址与凭据，不会从桌面自动转移。";
-    make("div",body,"远端驻留 daemon 独立发送并核对加密消息。远端到远端的纯图形配置尚未完成；真实部署需要源节点自行拥有可信 SSH 凭据。收件始终进入唯一主会话。","peer-route-hint");
-    return;
-  }
-  hint.textContent="本机所有者：每次明确批准一条单向路由，独立核验目标，消息由驻留 daemon 持久投递。";
+  hint.textContent=isRemote?"远端所有者：只在匹配且已验证的 Uwa Server 上明确批准每条单向路由。远端源账户必须自行持有可信 SSH 配置与目标指纹；不会从桌面复制凭据、自动升级或降级。":"本机所有者：每次明确批准一条单向路由，独立核验目标，消息由驻留 daemon 持久投递。";
   await run(renderRoutes);
 }

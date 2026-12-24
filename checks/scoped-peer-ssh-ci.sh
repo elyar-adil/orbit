@@ -1,0 +1,165 @@
+#!/usr/bin/env bash
+# Two disposable OpenSSH accounts. No real host, SSH config, or model.
+set -Eeuo pipefail
+cd "$(dirname "$0")/.."
+temp=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/uwa-scoped-peer.XXXXXX")
+chmod 700 "$temp"
+printf '{"type":"commonjs"}\n' > "$temp/package.json"
+pids=()
+cleanup(){
+  for alias in desktop-a desktop-b; do
+    UWA_STATE_DIR="$temp/desktop-state" UWA_SSH_CONFIG="$temp/desktop-config" node cli.cjs service stop --ssh "$alias" >/dev/null 2>&1 || true
+  done
+  for pid in "${pids[@]}"; do kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; done
+  rm -rf "$temp"
+}
+trap cleanup EXIT
+mkdir -m 700 "$temp/a" "$temp/b" "$temp/bin" "$temp/source-ssh" "$temp/desktop-state"
+ln -s "$(command -v node)" "$temp/bin/node"
+for key in desktop source host-a host-b; do ssh-keygen -q -t ed25519 -N '' -f "$temp/$key"; done
+cp "$temp/desktop.pub" "$temp/a-authorized"
+cat "$temp/desktop.pub" "$temp/source.pub" > "$temp/b-authorized"
+chmod 600 "$temp/"*-authorized
+for name in a b; do
+  mkdir "$temp/$name/repo"
+  git -C "$temp/$name/repo" init -q --initial-branch=main
+  git -C "$temp/$name/repo" -c user.name=Fixture -c user.email=fixture@example.invalid commit --allow-empty -qm base
+  port=$(python3 -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));print(s.getsockname()[1]);s.close()')
+  printf '%s\n' "$port" > "$temp/port-$name"
+  extra=
+  if [[ "$name" == a ]]; then
+    extra="export UWA_SSH_CONFIG='$temp/source-config' UWA_PEER_FIXTURE='$temp'; export PATH='$temp/source-ssh:$temp/bin':\$PATH"
+  fi
+  cat > "$temp/$name-force" <<EOF
+#!/bin/sh
+export HOME='$temp/$name'
+export PATH='$temp/bin':\$PATH
+$extra
+exec sh -c "\$SSH_ORIGINAL_COMMAND"
+EOF
+  chmod 700 "$temp/$name-force"
+  printf 'export PATH=%q:$PATH\n%s\n' "$temp/bin" "$extra" > "$temp/$name/.profile"
+  cat > "$temp/$name-sshd" <<EOF
+Port $port
+ListenAddress 127.0.0.1
+HostKey $temp/host-$name
+PidFile $temp/$name.pid
+AuthorizedKeysFile $temp/$name-authorized
+AllowUsers $(id -un)
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+PermitEmptyPasswords no
+PubkeyAuthentication yes
+UsePAM no
+AllowTcpForwarding no
+PermitTunnel no
+X11Forwarding no
+ForceCommand $temp/$name-force
+EOF
+  /usr/sbin/sshd -D -e -f "$temp/$name-sshd" > "$temp/$name-sshd.log" 2>&1 &
+  pids+=("$!")
+  sleep 1
+  if ! kill -0 "${pids[-1]}" 2>/dev/null; then cat "$temp/$name-sshd.log"; exit 1; fi
+  printf '[127.0.0.1]:%s %s\n' "$port" "$(cat "$temp/host-$name.pub")" >> "$temp/known-hosts"
+  cat >> "$temp/desktop-config" <<EOF
+Host desktop-$name
+    HostName 127.0.0.1
+    User $(id -un)
+    Port $port
+    IdentityFile $temp/desktop
+    IdentitiesOnly yes
+    UserKnownHostsFile $temp/known-hosts
+    GlobalKnownHostsFile /dev/null
+EOF
+done
+cat > "$temp/source-config" <<EOF
+Host source-owned-b
+    HostName 127.0.0.1
+    User $(id -un)
+    Port $(cat "$temp/port-b")
+    IdentityFile $temp/source
+    IdentitiesOnly yes
+    UserKnownHostsFile $temp/known-hosts
+    GlobalKnownHostsFile /dev/null
+EOF
+cat > "$temp/source-ssh/ssh" <<'NODE'
+#!/usr/bin/env node
+const fs=require("node:fs"),path=require("node:path"),{spawn}=require("node:child_process");
+const dir=process.env.UWA_PEER_FIXTURE,strict=fs.existsSync(path.join(dir,"only-persistent"));
+const channel=process.argv.at(-1).slice(-30).includes("--channel");
+const log=type=>fs.appendFileSync(path.join(dir,"source-transport.jsonl"),JSON.stringify({type})+"\n");
+log(channel?"channel":"legacy");
+if(strict&&!channel){log("forbidden-legacy");process.exit(92);}
+if(strict&&fs.existsSync(path.join(dir,"offline"))){log("offline");process.exit(255);}
+const child=spawn("/usr/bin/ssh",process.argv.slice(2),{stdio:["pipe","pipe","pipe"]});
+let buffer="",first=true;
+process.stdin.setEncoding("utf8").on("data",chunk=>{
+  if(channel){
+    buffer+=chunk;let at;
+    while((at=buffer.indexOf("\n"))>=0){
+      const line=buffer.slice(0,at);buffer=buffer.slice(at+1);
+      const frame=JSON.parse(line);
+      if(first){first=false; if(frame.method!=="channel"){log("bad-greeting");child.kill();process.exit(93);}}
+      else{
+        if(Object.keys(frame).sort().join(",")!=="ciphertext,seq,tag"||line.includes("SCOPED_PEER_BODY")){log("plaintext");child.kill();process.exit(94);}
+        log("encrypted-frame");
+      }
+    }
+  }
+  child.stdin.write(chunk);
+}).on("end",()=>child.stdin.end());
+child.stdin.on("error",()=>{});
+let out="",ended=false;
+child.stdout.setEncoding("utf8").on("data",chunk=>{
+  if(ended)return;
+  out+=chunk;let at;
+  while((at=out.indexOf("\n"))>=0){
+    const line=out.slice(0,at);out=out.slice(at+1);
+    let response;try{response=JSON.parse(line);}catch{}
+    const flag=path.join(dir,"drop-reply");
+    if(channel&&response?.ciphertext&&fs.existsSync(flag)){
+      fs.unlinkSync(flag);log("lost-reply");ended=true;child.kill();return;
+    }
+    process.stdout.write(line+"\n");
+  }
+});
+child.stderr.resume();
+process.on("SIGTERM",()=>{child.kill();process.exit(143)});
+child.on("error",()=>process.exit(1));child.on("exit",code=>{if(!ended&&out)process.stdout.write(out);process.exit(ended?255:(code??1));});
+NODE
+chmod 700 "$temp/source-ssh/ssh"
+cat > "$temp/bin/opencode" <<'NODE'
+#!/usr/bin/env node
+const fs=require("node:fs"),cp=require("node:child_process");
+const uwa=(...args)=>JSON.parse(cp.execFileSync("uwa",args,{encoding:"utf8"}));
+let prompt="";
+process.stdin.setEncoding("utf8").on("data",s=>prompt+=s).on("end",()=>{
+  const send=prompt.match(/SCOPED_SEND_([A-Z]+)/);
+  if(send){
+    const routes=uwa("peer","routes");
+    if(routes.length!==1||routes[0].target||routes[0].privateKey)throw Error("unexpected task route exposure");
+    const body="SCOPED_PEER_BODY_"+send[1],key="scoped-send-"+send[1];
+    const msg=uwa("peer","send",routes[0].id,"--body",body,"--key",key);
+    if(uwa("peer","send",routes[0].id,"--body",body,"--key",key).id!==msg.id)throw Error("duplicate");
+    fs.writeFileSync("sent-"+send[1]+".json",JSON.stringify(msg));
+    console.log(JSON.stringify({type:"text",sessionID:"scoped-source",part:{text:"Tracked "+msg.id}}));
+  }else{
+    const body=prompt.match(/SCOPED_PEER_BODY_[A-Z]+/)[0];
+    fs.appendFileSync("received-order",body+"\n");
+    console.log(JSON.stringify({type:"text",sessionID:"scoped-receiver",part:{text:"REPLY_"+body}}));
+  }
+});
+NODE
+chmod 700 "$temp/bin/opencode"
+export UWA_SSH_CONFIG="$temp/desktop-config" UWA_STATE_DIR="$temp/desktop-state"
+node checks/scoped-peer-ssh.cjs "$temp"
+
+if [[ "${UWA_SCOPED_PEER_GUI:-0}" == 1 ]]; then
+  npm run build
+  export UWA_SCOPED_PEER_FIXTURE="$temp/desktop-fixture.json" UWA_FIXTURE_NODE="$(command -v node)"
+  if [[ "${UWA_HEADLESS:-0}" == 1 ]]; then
+    node_modules/.bin/electron --no-sandbox --disable-gpu --headless --ozone-platform=headless --ozone-override-screen-size=1360,880 checks/scoped-peer-desktop.cjs
+  else
+    xvfb-run -a node_modules/.bin/electron --no-sandbox checks/scoped-peer-desktop.cjs
+  fi
+fi

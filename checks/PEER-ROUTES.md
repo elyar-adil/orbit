@@ -63,10 +63,57 @@ The local Git workspace's Bots sidebar includes **跨节点路由**. It is an ow
 
 - **Local source → remote recipient:** choose the actual registered local Bot with its unique primary, choose an already-connected committed SSH workspace on a distinct node, explicitly read its authoritative registered Bots over its independently pinned authenticated Server (never legacy fallback), and select an inbox-enabled recipient. Source owner confirms exact one-way nodes/workspaces/Bot IDs/primary/Git scope before preparing the public descriptor. The target owner independently approves it from their own trusted CLI/account or this local-owner GUI on their own machine. Paste only the public approval and separately enter the independently verified target route encryption-key fingerprint (empty input; never auto-filled from the approval). The existing service refuses wrong fingerprint, wrong route or stale identity; no automatic reverse route or automatic message send.
 - **Remote source → local recipient:** the remote owner prepares the public offer from their own trusted terminal; the local recipient owner pastes it, explicitly reviews and approves only the current local workspace's actual unique primary, then hands back the public approval/fingerprint via trusted owner exchange. The remote owner must independently verify and activate in its own CLI. Source-side SSH alias/port and credentials still belong to the source node; the desktop never copies credentials to a remote host.
-- **Receipt inspection:** enter the persistent message ID returned by the actual source Bot. The local owner dialog reports authoritative same-message state, receiving primary and actual receiver execution ID/result/error when available. Accepted is explicitly not completion; unknown is not a retry. It does not send, cancel, or enumerate unrelated workspace messages. Historical receipts remain queryable after route revocation. Source remote owner's receipts are still queried in its CLI; complete remote-owner GUI setup/automatic route discovery and a remote outbox list are future work.
+- **Receipt inspection:** enter the persistent message ID returned by the actual source Bot. The local owner dialog reports authoritative same-message state, receiving primary and actual receiver execution ID/result/error when available. Accepted is explicitly not completion; unknown is not a retry. It does not send, cancel, or enumerate unrelated workspace messages. Historical receipts remain queryable after route revocation. The staged matching-runtime remote-owner dialog below also provides receipt lookup; automatic route discovery and a remote outbox list are future work.
 
-The SSH workspace sidebar exposes a clear route explanation instead of implying the desktop is that remote owner. Full remote-to-remote *graphical* route configuration requires separately scoped typed owner operations on the authenticated Server channel and a supported pinned-version lifecycle; do not silently grant generic owner RPC or widen existing task ACL. Real production credentials/hosts remain the user's authorized configuration.
+The SSH workspace sidebar opens the remote-owner dialog only on a matching, verified Server channel with scoped typed owner operations. Do not silently grant generic owner RPC or widen existing task ACL. Existing installations still need a supported pinned-version lifecycle; real production credentials/hosts remain the user's authorized configuration.
 
 ### Actual GUI acceptance
 
 Reproduce with `UWA_PEER_GUI=1 UWA_HEADLESS=1 bash checks/peer-ssh-ci.sh` (or omit UWA_HEADLESS for Xvfb). The exact UI candidate passed this targeted fixture, exit 0. It uses two real disposable OpenSSH listeners with isolated private HOME/service state, same Bot ID and canonical Git root but different node UUIDs/primary IDs, independently verified Server key, fixture-only SSH owner config, and deterministic providers. Actual Electron/IPC tests refuse unpinned destination and declined offer; public-only descriptor; remote owner approval; blank/wrong independent fingerprint rejection then correct activation; genuine target unique-primary task/receipt and result in GUI lookup; explicit local outgoing revoke; wrong incoming public descriptor rejected and explicit local-owner incoming approval. The remote source is prepared/activated in its own CLI and actually sends via its own resident daemon into the GUI-authorized local primary; a renderer reload has no effect on delivery. A further actual remote-origin encrypted send and completed receipt passed after the entire Electron process exited; the receiver observed the exact three fixture messages in order once each, with no UI relay. No actual model account, independently administered physical host, OS-user sandbox, remote source GUI configuration or competitor comparison is claimed. This fixture adds no application runtime/packaging change and can be a future Main gate.
+
+## Staged authenticated remote-owner control / resident peer transport (source only)
+
+This independent, unreleased protocol stage introduces the typed persistent Server owner operations `peer.desktopRoutes`, `peer.desktopOffer`, `peer.desktopAuthorize`, `peer.desktopActivate`, `peer.desktopRevoke`, `peer.desktopGet`. Every operation validates the actual selected node and canonical Git workspace binding inside the owner SQLite transaction. List and receipt views cannot inspect another workspace. An old revision may be listed/revoked by the same canonical owner but cannot be rebound or activated as a new revision. A durable offer key permanently reconciles the same operation (including a revoked route), rather than creating another route after a lost reply. Bot credentials cannot administer routes, and the channel does not expose unrestricted peer service methods, sender credentials or owner-initiated `peer.send`.
+
+The remote source owner must already have its own independently verified Server pin for the target SSH endpoint in its own account (`uwa server trust --ssh HOST --node NODE_ID --fingerprint VERIFIED_SHA256`). The desktop's alias, host trust and private key are never transferred. The owner offer stores that exact Server fingerprint; activation additionally requires the separately verified recipient **X25519 encryption fingerprint**, as before. For these new routes the resident source daemon uses the pinned persistent channel with typed `peer.delivery` (sealed signed packet) and `peer.deliveryReceipt` (same durable receipt). A missing/changed pin or failed channel stays unconfirmed; no fallback to legacy SSH and no new message ID. Existing explicit legacy CLI-created routes keep their prior encrypted transport semantics.
+
+This source stage changes the exact Server manifest/capabilities. It is **not** compatible with an installed released 2.0.18 runtime under the current strict handshake. No automatic upgrade, old-version fallback or public release is claimed. Before shipping, implement authenticated explicit quiescent maintenance for the exact known 2.0.18 runtime with rollback/health and identity/queue preservation. The staged matching-runtime source/target owner GUI requires a separately selected source-owned remote endpoint and blank independent encryption fingerprint entry. Required actual acceptance: two disposable SSH nodes plus desktop pinned to both, source node owns its destination pin, exact real server channel proof, route scope/forgery isolation, delayed offer reply idempotence, actual remote task delivery to destination primary, durable receipt while desktop closed, offline/reconnect and missing/changed pin with no legacy downgrade. The focused service test covers the authoritative SQLite contract and sealed admission/receipt; the actual SSH fixture below adds channel coverage.
+
+### Actual staged typed remote-owner acceptance
+
+`RUNNER_TEMP="$HOME" bash checks/scoped-peer-ssh-ci.sh` exercises the staged
+owner RPC and independently resident sender on two actual disposable loopback
+OpenSSH listeners. The desktop fixture pins both nodes, but an outgoing
+offer is refused until the source account independently configures its own
+different SSH alias/credential and pins the recipient. A wrong scope and a
+wrong encryption fingerprint are rejected; exact durable offer and recipient
+approval retries return the same route, even across owner-call process exits.
+A synthetic Bot task, not the owner RPC, submits the same durable message key
+twice; its source daemon continues after the launching desktop process ends.
+With a controlled transport outage the original message stays pending. Recovery
+drops a real encrypted destination reply after submission, then the source
+reconciles the same message to the exact target primary and one actual fixture
+execution. Recorded source SSH application frames are ciphertext only. Removing
+the source Server pin leaves a later peer message unconfirmed without any
+outbound attempt or legacy RPC. Revocation, independent re-pinning and the
+original offer key do not revive that pending route; historical completed
+receipt remains queryable. No GUI, physical remote host, real model,
+old-version upgrade or public release is asserted.
+
+### Actual staged remote-owner desktop acceptance
+
+Run `UWA_SCOPED_PEER_GUI=1 UWA_HEADLESS=1 RUNNER_TEMP="$PWD" bash checks/scoped-peer-ssh-ci.sh`.
+The script rebuilds the exact renderer before running Electron. The actual headless Electron
+fixture passed with both isolated SSH nodes, actual IPC and pinned channels:
+the independent source-owned SSH alias and recipient encryption fingerprint
+start blank; desktop-only alias, declined authorization and wrong fingerprint
+are rejected. An IPC acknowledgement intentionally lost after actual owner
+acceptance leaves the durable request key persisted; closing and opening the
+dialog, then retrying exactly the same offer returns the same route without
+creating a second. The recipient owner approves, the source owner activates,
+and an actual task-bound source Bot submits twice with one durable key and
+reaches exactly the recipient's primary session once. The GUI shows completed
+receipt and real fixture result; both owners can separately revoke their
+authorization. This is not a visual/macOS/Tauri or production-provider
+acceptance, and existing installed 2.0.18 remains incompatible until a safe
+maintenance lifecycle is demonstrated.

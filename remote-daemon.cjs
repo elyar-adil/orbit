@@ -23,6 +23,32 @@ const names = [
   "remote-bootstrap.py",
   "nodes.cjs",
 ];
+// Frozen exact published 2.0.18 runtime (b8b9f27). Only this known
+// predecessor is eligible for the separate read-only maintenance proof;
+// the ordinary current-runtime channel never negotiates a downgrade.
+const PRIOR_218=Object.freeze({
+  version:"2.0.18",
+  runtime:"2c8358a2e96be21c676d6f10071f10ad4f65b4f21f537a9254d86395008860b2",
+  manifest:Object.freeze({
+  "backend.cjs": "51df154d0d19c5de1187572c3346ae1a0fb275fd7a73c3590585b7459ee6410b",
+  "bots.cjs": "9449af89354f439ab1692af4239df2f94fa6b68b4014888a0f774cf6e0017b34",
+  "cli.cjs": "7a182b7564f3a4d0d11bf3db0568db39b85de82c2241c1ea50640f93a89fd06c",
+  "daemon.cjs": "8ac57717aba2be93ceaddcd76d0c692d5a614ffe22b25f7b56640364fad6d6a8",
+  "daemon-client.cjs": "52ca7900c712819d05b4618af5c43216ae997da5922fac77e148ec66fa125133",
+  "delegations.cjs": "da83e1662187bb77647425794703e6430ba75fdb7a724104d7313fb078ea53fa",
+  "local.cjs": "25271b5174493ad5d648d30479b69d5df4ce04403c70796ceaf1d1bdd38921b9",
+  "service.cjs": "6ba0beda5820f846413e41f371cbf21cd13a1df2f39c7340033afa324cee40c7",
+  "memory.cjs": "569351ee9074a512e785dddbcc679d5193d6ec959cb3fc9d90d7c4c2ca94c68c",
+  "peers.cjs": "e65748cafa3d72bf7b3c907dd575fcb6740ce45e1fc7677fdb10913fe93d6aeb",
+  "server-identity.cjs": "d3138c38bae46b6823575b69688677531bff3f2140438a7ca09d8a46ae6912da",
+  "remote-channel.cjs": "f059a6c597e726a1c8dc7702d56671e27b1de5dbe4c714c0e901711610db95c4",
+  "worker.py": "634e23eccb6b785bf3f9382a88b434c6b19ba5c3d86a9cd96c3bf0703ad12e2c",
+  "remote-daemon.cjs": "f9b88f3bb35815c749e0ddb0d9810864cddd6ccb7c6279bd599e3a939a593ebf",
+  "remote-bootstrap.py": "18089acb6d10d7447339e65a918cbf5332292c6d30189d41c68a868280c4b2ed",
+  "nodes.cjs": "6d457003fe856a01e7eeec9bba2ec4a619cb514c9a2b26d98aeb91505f1ee406"
+}),
+  capabilities:Object.freeze(["node.info", "primary.desktopCatalog", "primary.desktopTaskCreate", "primary.desktopView", "primary.queueEnqueue", "primary.queueResume", "primary.queueStop", "primary.queueWithdraw", "server.status", "workspace.inspect"])
+});
 function bundle() {
   const files = Object.fromEntries(
     names.map((name) => [
@@ -281,5 +307,6 @@ module.exports = {
   remoteRpc,
   runtimeManifest:()=>bundle().manifest,
   runtimeFingerprint,
+  PRIOR_218,
   executeRemote,
 };

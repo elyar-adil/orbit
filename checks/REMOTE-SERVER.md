@@ -95,3 +95,77 @@ The SSH connection form now makes the compatible first install/start part of the
 Cancel stops waiting and prevents any subsequent stage, invalidates stale dialogs/callbacks and does not claim to cancel an already submitted remote install. That actual SSH operation may finish; the UI explains that, tracks the in-flight endpoint and refuses duplicate installation while it is unresolved. A subsequent explicit reconnect re-observes and reuses exact matching installed runtime. SSH errors are shown in the current form, including strict host-key failure; stage-specific bounded wait timers avoid indefinite blank UI. Existing incompatible/unverified/maintenance-required remote runtimes are never overwritten. The first explicit Connect is owner authorization only for compatible installation/start after known SSH host key and actual node checks; independent app Server fingerprint remains required before protected Bot RPC. Paired offline recovery and different-version upgrade retain their explicit safe maintenance policy.
 
 Actual local acceptance: Vite, 40/40 Node tests (including numeric bounded stage orchestration/duplicate unresolved install), `UWA_AUTO_CONNECT_GUI=1 UWA_HEADLESS=1 bash checks/server-ssh-ci.sh` exited 0 with two actual OpenSSH listeners, one genuinely uninstalled and one matching existing runtime. Wrong known host key visibly failed and no install; cancel before submission left fresh account untouched; actual default Connect displayed elapsed progress and automatically sent one complete bundle, blocked double submit, re-observed same node, required empty independently verified fingerprint before primary reads; canceled fingerprint remained fail-closed, accepted fingerprint authorized actual encrypted channel. Pinned reconnect submitted zero starts, cancellation after a real matching startup request did not claim remote cancellation and no duplicate installation occurred, confirmed existing matching daemon reused same PID and no new bundle, distinct nodes remained separate. Existing manual async confirmation and explicit legacy compatibility fixture `UWA_SERVER_GUI=1 UWA_HEADLESS=1 bash checks/server-ssh-ci.sh` also passed. This is UI-only; actual runtime manifest remains identical to 2.0.18/2.0.19. Native/physical remote and real provider tests are not claimed for this new UI milestone.
+
+## Exact authenticated predecessor proof (staged, no upgrade authorization)
+
+The new remote peer capability changes the installed runtime manifest, so normal current-runtime negotiation **fails closed** on released 2.0.18. A separate owner-only read-only command `uwa server previous-status --ssh HOST --node NODE_ID` recognizes only the exact published `b8b9f27ce16cf236fa45714e2c53822da18e785d` runtime manifest (fingerprint `2c8358a2e96be21c676d6f10071f10ad4f65b4f21f537a9254d86395008860b2`) and its original exact capability transcript. It uses the already independently pinned key, signed same-SSH challenge and ephemeral authenticated channel, only encrypted `server.status`, closes the dedicated connection, and returns the actual running prior runtime + active count with **upgradeSupported:false** and **quiescenceVerified:false**. There is no normal request fallback, key reset, installer, daemon stop, maintenance journal, candidate file, or upgrade mutation in this path.
+
+Actual targeted disposable SSH test `git fetch --depth 1 origin b8b9f27ce16cf236fa45714e2c53822da18e785d && RUNNER_TEMP="$HOME" bash checks/previous-server-ssh-ci.sh`: installs the actual old release runtime using its own CLI, independently pins the real fixture key, current normal channel fails closed, explicit previous-status proves old key/node/version/capabilities, wrong key and node fail before application data, old daemon PID/runtime/files unchanged and no maintenance staging. No independent real host was used.
+
+Remaining safety requirement: do not expose authenticated upgrade mutation until maintenance-session authorization is cryptographically bound to exact old/new manifests and node **on the same SSH session**, and all old channels/competing owner admission paths can be reliably excluded. The old 2.0.18 channel directly calls the service after status checks; the old daemon journal blocks task admission but does not by itself exclude all previously authenticated channel mutations. Explicit offline/quiescent maintenance (no force stop, no active/queued/unknown work including peers, closed competing client sessions), durable journal, private staged runtime, original trusted key, validated DB/routes/queues, health before promotion, atomic exchange and safe rollback must be verified, including a competing old-channel race. Until then preserve the exact old client and installed runtime; do not offer or advertise upgrade support.
+
+### Exact predecessor admission negative control
+
+The same disposable predecessor test deliberately opens an authenticated
+2.0.18 channel **before** creating a fixture-only maintenance marker. A new
+old-version bootstrap then refuses, but the existing channel can still
+admit an actual primary queue entry; the old daemon's marker gate keeps that
+entry unstarted. The fixture withdraws the exact entry before removing the
+marker. This is a negative control, not an upgrade, and demonstrates that
+an authenticated `active:0` read and a journal marker do **not** establish
+exclusive admission.
+
+Neither a new-client process lock nor a snapshot of old process IDs proves
+that the old bootstrap/channel/CLI cannot race admission: old operations do
+not acquire the new lock, and a previously authenticated channel can write
+directly to SQLite after its status check. Atomic runtime exchange and the
+later runtime-hash checks also cannot undo an already admitted request.
+Until every writer is excluded across the entire maintenance interval,
+`previous-status` remains proof-only and does not mutate the old runtime or
+offer upgrade. A future offline path must provide a demonstrated admission
+fence (e.g. an explicitly owner-controlled exclusive OS account/session
+boundary), bind approval to the authenticated old node and exact old/new
+manifests, drain all active/queued/unknown work including peers, preserve the
+existing identity/database and verify same-node rollback. No process scan,
+fingerprint string, timeout or guessed quiescence substitutes for that gate.
+
+### Staged explicit known 2.0.18 compatibility (not upgrading)
+
+The exact published 2.0.18 runtime can retain its existing primary functionality
+without replacing the runtime or changing the old data schema. The current
+desktop offers an explicit compatibility choice only when a previously
+verified Server has a failed current-runtime connection. The owner confirms
+the exact workspace. Every predecessor connection checks the frozen full
+2.0.18 manifest, capability list, node and independently pinned Ed25519 key
+before encrypted typed payloads. No automatic downgrade or legacy transport
+for previously paired nodes. The mode is process-local and scoped to the
+exact endpoint, pin and canonical workspace Git binding; a different Git
+revision does not inherit it. The owner can exit, even if the old node is
+offline. The normal current channel and resident peer sender never use it.
+
+Only health and the old existing primary catalog/view, independent task
+creation, durable enqueue, withdraw, stop and resume operations are exposed
+on this bridge. New cross-node owner routes and encrypted peer delivery are
+unavailable against this old version. No installation or upgrade option is
+authorized by choosing compatibility; the old journal race still prevents
+safe online upgrade. Existing old tasks and queues remain on the old node,
+not exported or migrated. Keep the real physical host untouched pending
+owner-directed maintenance design.
+
+The exact old disposable SSH backend regression performs all seven old
+primary operations, confirms actual synthetic provider completion, same-key
+task/enqueue outcomes, cancellation/withdrawal, rejects unapproved mode and
+new owner routes, rejects changed workspace revision, and exits explicitly.
+The frozen old runtime hashes remain unchanged; no upgrade marker or prior
+runtime directory is created. Reproduce with
+`RUNNER_TEMP="$PWD" bash checks/previous-server-ssh-ci.sh`.
+
+The actual current Electron GUI also passed, including rejected user consent,
+explicit mode selection, real old primary conversation and new queued
+message, explicit continuation of an old pause after task cancellation,
+actual deterministic provider reply, new peer route refusal, and explicit
+exit. Reproduce the combined old SSH and desktop regression with
+`UWA_PREVIOUS_GUI=1 UWA_HEADLESS=1 RUNNER_TEMP="$PWD" bash checks/previous-server-ssh-ci.sh`.
+This is Linux Electron/SSH evidence and native sidecar smoke, not macOS/Tauri
+desktop package or physical host verification. CI runs both scoped peer and
+old compatibility acceptance before any separately requested packaging.

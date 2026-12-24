@@ -51,9 +51,21 @@ async function kickPeer(){
   try{
     row=service("peer.next");
     if(!row)return;
-    const args=row.dispatch?["peer","deliver","--packet-json="+JSON.stringify(row.packet)]:
-      ["peer","receipt",row.id,"--route-id="+row.routeId];
-    const result=await require("./remote-daemon.cjs").remoteRpc(row.target,row.port,args,row.nodeId);
+    let result;
+    if(row.serverFingerprint){
+      // New remote owner routes are explicitly bound to the SOURCE
+      // machine's destination Server pin. Loss of trust/connection stays
+      // unconfirmed; no fallback to legacy SSH or desktop credentials.
+      const pin=service("server.lookup",{target:row.target,port:row.port,nodeId:row.nodeId});
+      if(!pin||pin.fingerprint!==row.serverFingerprint)throw Error("Peer Server pin unavailable or changed");
+      const value=await require("./remote-channel.cjs").request(pin,row.dispatch?"peer.delivery":"peer.deliveryReceipt",
+        row.dispatch?{packet:row.packet}:{id:row.id,routeId:row.routeId});
+      result={nodeId:pin.nodeId,result:value};
+    }else{
+      const args=row.dispatch?["peer","deliver","--packet-json="+JSON.stringify(row.packet)]:
+        ["peer","receipt",row.id,"--route-id="+row.routeId];
+      result=await require("./remote-daemon.cjs").remoteRpc(row.target,row.port,args,row.nodeId);
+    }
     if(result.nodeId!==row.nodeId)throw Error("Peer receipt node identity mismatch");
     service("peer.record",{id:row.id,receipt:result.result});
   }catch{

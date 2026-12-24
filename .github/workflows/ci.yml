@@ -37,6 +37,12 @@ jobs:
           UWA_SERVER_GUI=1 bash checks/server-upgrade-ssh-ci.sh
       - name: Verify explicit GUI peer authorization and remote-origin autonomous delivery
         run: UWA_PEER_GUI=1 bash checks/peer-ssh-ci.sh
+      - name: Verify scoped remote owners and persistent peer delivery on two real SSH servers
+        run: UWA_SCOPED_PEER_GUI=1 bash checks/scoped-peer-ssh-ci.sh
+      - name: Verify exact 2.0.18 proof, reject unsafe online upgrade and explicit desktop compatibility
+        run: |
+          git fetch --depth 1 origin b8b9f27ce16cf236fa45714e2c53822da18e785d
+          UWA_PREVIOUS_GUI=1 bash checks/previous-server-ssh-ci.sh
       - run: xvfb-run -a node_modules/.bin/electron --no-sandbox checks/team.cjs
       - run: xvfb-run -a node_modules/.bin/electron --no-sandbox checks/memory-desktop.cjs
       - run: xvfb-run -a node checks/daemon-desktop.cjs

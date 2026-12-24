@@ -1,0 +1,50 @@
+// Exact published predecessor via real SSH, current Electron renderer/IPC.
+// No upgrade or runtime installation; explicit compatibility only.
+const {app}=require("electron"),fs=require("node:fs"),os=require("node:os"),path=require("node:path"),assert=require("node:assert/strict");
+const f=JSON.parse(fs.readFileSync(process.env.UWA_PREVIOUS_FIXTURE,"utf8"));
+const home=fs.mkdtempSync(path.join(os.tmpdir(),"uwa-previous-gui-"));app.setPath("userData",home);
+const channel=require("../remote-channel.cjs"),backend=require("../backend.cjs");
+let done=false;
+function finish(code,error){if(done)return;done=true;clearTimeout(deadline);if(error)console.error(error);channel.closeAll();fs.rmSync(home,{recursive:true,force:true});app.exit(code);}
+const deadline=setTimeout(()=>finish(1,Error("Previous compatibility GUI timeout")),150000);
+app.on("browser-window-created",(_,w)=>{
+  const c=w.webContents,js=x=>c.executeJavaScript(x),literal=JSON.stringify;
+  const wait=async expr=>{const end=Date.now()+30000;while(!await js(expr)){if(Date.now()>end)throw Error(expr+"\n"+await js("document.body.innerText.slice(0,2200)"));await new Promise(r=>setTimeout(r,100));}};
+  const state=s=>wait(`document.querySelector('.remote-server-panel')?.dataset.serverState===${literal(s)}`);
+  const click=async label=>{const q=`[...document.querySelectorAll('.remote-server-actions button')].find(b=>b.innerText.includes(${literal(label)})&&!b.disabled)`;await wait(`!!(${q})`);await js(`(${q}).click()`);};
+  c.once("did-finish-load",async()=>{
+    try{
+      await js("document.querySelector('#ssh').click()");
+      await wait("document.querySelector('#modal input[name=target]')&&document.querySelector('dialog').open");
+      await js(`{const f=document.querySelector('#modal');f.elements.target.value="uwa-ci";f.elements.root.value=${literal(f.root)};f.requestSubmit()}`);
+      await wait("!document.querySelector('dialog').open");await state("degraded");
+      await js("void(window.confirm=()=>Promise.resolve(false))");
+      await click("使用 2.0.18");await state("degraded");
+      const request=(op,data={})=>backend.request({op,target:"uwa-ci",root:f.root,binding:f.binding,serverRequired:true,...data});
+      await assert.rejects(request("remotePrimaryCatalog"),/runtime|integrity|version/i);
+      await js("void(window.confirm=()=>Promise.resolve(true))");
+      await click("使用 2.0.18");await state("previous-ready");
+      assert(await js("document.querySelector('.remote-server-description').innerText.includes('跨节点路由禁用')"));
+      await js("document.querySelector('.remoteCatalogRead').click()");
+      await wait("!!document.querySelector('.remote-primary-cards [data-remote-bot-id]')");
+      assert.equal(await js("document.querySelector('.remote-primary-cards [data-remote-bot-id]').dataset.remotePrimaryId"),f.primaryId);
+      await js("document.querySelector('.remote-primary-cards .primary-thread button').click()");
+      const pane="#panes section:not([hidden])",input=pane+" textarea[aria-label=远端主会话消息]";
+      await wait(`!!document.querySelector(${literal(input)})&&!document.querySelector(${literal(input)}).disabled`);
+      await js(`{const x=document.querySelector(${literal(input)});x.value="OLD_GUI_COMPAT";x.dispatchEvent(new Event("input",{bubbles:true}));}`);
+      const send=pane+" .remote-primary-actions button:last-child";
+      await wait(`!document.querySelector(${literal(send)}).disabled`);await js(`document.querySelector(${literal(send)}).click()`);
+      await wait(`document.querySelector('${pane} .remote-queue-row[data-state=pending]')?.innerText.includes("OLD_GUI_COMPAT")`);
+      await js(`[...document.querySelectorAll('${pane} .remote-queue-title button')].find(b=>b.innerText==="继续").click()`);
+      await wait(`document.querySelector('${pane} .remote-primary-log').innerText.includes("OLD_COMPAT_GUI_DONE")&&document.querySelectorAll('${pane} .remote-queue-row[data-state=running],${pane} .remote-queue-row[data-state=pending]').length===0`);
+      await js("document.querySelector('.peer-routes-entry button').click()");
+      await wait("document.querySelector('.peer-route-status')?.innerText.includes('匹配版本')");
+      await js("[...document.querySelectorAll('.peer-routes-dialog button')].find(b=>b.innerText==='关闭').click()");
+      await click("退出兼容模式");await state("degraded");
+      await assert.rejects(request("remotePrimaryCatalog"),/runtime|integrity|version/i);
+      console.log("PASS current Electron explicit 2.0.18 compatibility, declined selection, old primary conversation, peer disabled, explicit exit");
+      finish(0);
+    }catch(e){finish(1,e);}
+  });
+});
+require("../main.cjs");

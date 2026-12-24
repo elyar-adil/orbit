@@ -57,3 +57,21 @@ test("explicit server pin, same-session key proof and directional authenticated 
   assert.deepEqual(service("server.policy",endpoint),{pin:null,required:true});
   assert.throws(()=>service("server.policy",endpoint,{credential:cred}),/credential/);
 });
+
+test("known predecessor proof is explicit and exact, default current capability handshake refuses it",()=>{
+  const remote=require("../remote-daemon.cjs"),prior=remote.PRIOR_218;
+  assert.equal(remote.runtimeFingerprint(prior.manifest),prior.runtime);
+  assert.equal(prior.runtime,"2c8358a2e96be21c676d6f10071f10ad4f65b4f21f537a9254d86395008860b2");
+  assert.notEqual(remote.runtimeFingerprint(),prior.runtime);
+  assert(!prior.capabilities.includes("peer.desktopOffer"));
+  const signing=crypto.generateKeyPairSync("ed25519"),client=crypto.generateKeyPairSync("x25519"),server=crypto.generateKeyPairSync("x25519");
+  const pub=signing.publicKey.export({format:"pem",type:"spki"}),cp=client.publicKey.export({format:"pem",type:"spki"}),sp=server.publicKey.export({format:"pem",type:"spki"});
+  const pin={nodeId:"prior-node",publicKey:pub,fingerprint:identity.fingerprint(pub)};
+  const nonce=crypto.randomBytes(32).toString("hex"),hello={protocol:identity.PROTOCOL,nodeId:pin.nodeId,runtime:prior.runtime,
+    capabilities:prior.capabilities,clientNonce:nonce,serverNonce:crypto.randomBytes(32).toString("hex"),clientPublicKey:cp,serverPublicKey:sp,daemonReady:true};
+  const proof=h=>({hello:h,signature:crypto.sign(null,Buffer.from(JSON.stringify(h)),signing.privateKey).toString("hex")});
+  assert.throws(()=>identity.verifyHello(proof(hello),pin,prior.runtime,nonce,cp),/capability mismatch/);
+  assert.deepEqual(identity.verifyHello(proof(hello),pin,prior.runtime,nonce,cp,prior.capabilities),hello);
+  assert.throws(()=>identity.verifyHello(proof({...hello,capabilities:hello.capabilities.slice(1)}),pin,prior.runtime,nonce,cp,prior.capabilities),/capability mismatch/);
+  assert.throws(()=>identity.verifyHello(proof({...hello,runtime:remote.runtimeFingerprint()}),pin,prior.runtime,nonce,cp,prior.capabilities),/capability mismatch/);
+});

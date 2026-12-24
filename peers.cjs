@@ -8,6 +8,11 @@ CREATE TABLE IF NOT EXISTS peer_routes (
   id TEXT PRIMARY KEY, direction TEXT NOT NULL, descriptor TEXT NOT NULL,
   privateKey TEXT, recipientPublicKey TEXT, recipientPrivateKey TEXT, target TEXT, port TEXT, enabled INTEGER NOT NULL, created INTEGER NOT NULL
 );
+-- Remote owner offer admission is keyed before returning a descriptor.
+-- A lost reply cannot generate a second active route for the same request.
+CREATE TABLE IF NOT EXISTS peer_desktop_offers (
+  requestKey TEXT PRIMARY KEY, request TEXT NOT NULL, routeId TEXT NOT NULL UNIQUE REFERENCES peer_routes(id), serverFingerprint TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS peer_outbox (
   id TEXT PRIMARY KEY, routeId TEXT NOT NULL REFERENCES peer_routes(id), requestKey TEXT NOT NULL,
   senderTaskId TEXT NOT NULL, packet TEXT NOT NULL, sealed TEXT NOT NULL, receiptKey TEXT NOT NULL, state TEXT NOT NULL,
@@ -248,7 +253,91 @@ function inboundError(db,id,deps){
   }catch(error){return String(error.message).slice(0,800);}
   return null;
 }
+// These narrow owner operations are the only peer management requests
+// exposed over the authenticated persistent Server channel. The binding is
+// checked by the actual node in this same service transaction; a listing or
+// receipt from another workspace is never returned to this caller.
+function scopedOwnerRoute(db,id,current){
+  if(!validId(id))throw Error("Invalid peer route ID");
+  const row=db.prepare("SELECT * FROM peer_routes WHERE id=?").get(id);
+  if(!row)throw Error("Peer route not found in this workspace");
+  const d=JSON.parse(row.descriptor);
+  const own=row.direction==="out"?d.source:d.destination;
+  if(!["nodeId","root","repoRoot"].every(k=>own[k]===current[k]))
+    throw Error("Peer route not found in this workspace");
+  return {...row,descriptor:d};
+}
+const exactBinding=(a,b)=>["nodeId","root","repoRoot","base","branch"].every(k=>a?.[k]===b[k]);
+function scopedServerPin(db,target,port,nodeId){
+  // The remote SOURCE owner's trust store, never the desktop's SSH alias.
+  // A future resident delivery channel must use this pin, not legacy RPC.
+  const pin=db.prepare("SELECT nodeId,fingerprint FROM server_pins WHERE target=? AND port=?").get(target,String(port||""));
+  if(!pin||pin.nodeId!==nodeId)throw Error("Source owner must independently pin this destination Server from its own SSH account");
+  return pin;
+}
+function desktopOwner(db,method,data,actor,deps){
+  owner(actor);
+  const current=deps.desktopPrimaryBinding(db,data.binding);
+  switch(method){
+    case "peer.desktopRoutes":{
+      const rows=db.prepare("SELECT * FROM peer_routes ORDER BY rowid").all().map(r=>({...r,descriptor:JSON.parse(r.descriptor)}));
+      return rows.filter(r=>{
+        const e=r.direction==="out"?r.descriptor.source:r.descriptor.destination;
+        return ["nodeId","root","repoRoot"].every(k=>e[k]===current[k]);
+      }).map(r=>({...publicRoute(r,true),direction:r.direction,target:r.target,port:r.port}));
+    }
+    case "peer.desktopOffer":{
+      const q=data.route;
+      if(!q||!exactBinding(q.source,current)||typeof data.key!=="string"||!keyPattern.test(data.key))
+        throw Error("Exact source workspace and durable peer offer key required");
+      if(typeof q.target!=="string"||!/^([\w.-]+@)?[a-zA-Z0-9_][\w.-]*$/.test(q.target)||
+         (q.port&&(!/^[1-9]\d{0,4}$/.test(q.port)||+q.port>65535)))throw Error("Invalid source-owned SSH destination");
+      const source=endpoint({...q.source,name:deps.getProfile(db,q.source.botId).name},true);
+      const destination=endpoint(q.destination),target=q.target,port=String(q.port||"");
+      if(source.nodeId===destination.nodeId)throw Error("Peer route requires distinct nodes");
+      const request=JSON.stringify({source,destination,target,port});
+      const prior=db.prepare("SELECT * FROM peer_desktop_offers WHERE requestKey=?").get(data.key);
+      if(prior){
+        if(prior.request!==request)throw Error("Peer offer request key reused for different identity");
+        const r=scopedOwnerRoute(db,prior.routeId,current);
+        return publicRoute(r,true);
+      }
+      const pin=scopedServerPin(db,target,port,destination.nodeId);
+      const d=service(db,"peer.offer",{route:{source,destination,target,port}},null,deps);
+      db.prepare("INSERT INTO peer_desktop_offers VALUES (?,?,?,?)").run(data.key,request,d.id,pin.fingerprint);
+      return publicRoute(scopedOwnerRoute(db,d.id,current),true);
+    }
+    case "peer.desktopAuthorize":{
+      const d=descriptor(data.route);
+      if(!exactBinding(d.destination,current))throw Error("Approved primary does not match this destination workspace");
+      return service(db,"peer.authorize",{route:d},null,deps);
+    }
+    case "peer.desktopActivate":{
+      const d=descriptor(data.route),r=scopedOwnerRoute(db,d.id,current);
+      if(r.direction!=="out"||!exactBinding(d.source,current))throw Error("Approval does not match this source workspace");
+      const offered=db.prepare("SELECT serverFingerprint FROM peer_desktop_offers WHERE routeId=?").get(r.id);
+      if(!offered||scopedServerPin(db,r.target,r.port,d.destination.nodeId).fingerprint!==offered.serverFingerprint)
+        throw Error("Source-owned destination Server pin is absent or changed; use a new explicit offer");
+      return service(db,"peer.activate",{route:data.route,fingerprint:data.fingerprint},null,deps);
+    }
+    case "peer.desktopRevoke":{
+      const r=scopedOwnerRoute(db,data.id,current);
+      // Old revisions can be revoked without silently binding to a new Git
+      // revision, but identity/root/repository and node must still match.
+      return service(db,"peer.revoke",{id:r.id},null,deps);
+    }
+    case "peer.desktopGet":{
+      const row=db.prepare("SELECT * FROM peer_outbox WHERE id=?").get(data.id);
+      if(!row)throw Error("Peer message not found in this workspace");
+      const r=scopedOwnerRoute(db,row.routeId,current);
+      if(r.direction!=="out")throw Error("Peer message not found in this workspace");
+      return outboundView(row);
+    }
+    default:throw Error("Unknown scoped peer owner operation");
+  }
+}
 function service(db,method,data,actor,deps){
+  if(method.startsWith("peer.desktop"))return desktopOwner(db,method,data,actor,deps);
   const now=Date.now();
   if(method==="peer.offer"){
     owner(actor);
@@ -287,6 +376,9 @@ function service(db,method,data,actor,deps){
     if(!r.enabled||approval.enabled!==true||approval.activated!==true||!same(d,r.descriptor)||
       (data.route?.result&&data.route.nodeId!==d.destination.nodeId))throw Error("Peer approval does not match the offered route");
     sourceScope(db,d,null,deps);
+    const scoped=db.prepare("SELECT serverFingerprint FROM peer_desktop_offers WHERE routeId=?").get(r.id);
+    if(scoped&&scopedServerPin(db,r.target,r.port,d.destination.nodeId).fingerprint!==scoped.serverFingerprint)
+      throw Error("Source-owned destination Server pin changed; this route cannot downgrade");
     const key=publicEncryptionKey(approval.recipientPublicKey).export({format:"pem",type:"spki"});
     const fingerprint=keyFingerprint(key);
     // The source owner must independently verify this exact public-key
@@ -372,7 +464,9 @@ function service(db,method,data,actor,deps){
         }
       }
       db.prepare("UPDATE peer_outbox SET nextAt=?,attempted=1 WHERE id=?").run(now+3000,row.id);
+      const scoped=db.prepare("SELECT serverFingerprint FROM peer_desktop_offers WHERE routeId=?").get(r.id);
       return {id:row.id,routeId:r.id,dispatch,target:r.target,port:r.port,nodeId:r.descriptor.destination.nodeId,
+        ...(scoped?{serverFingerprint:scoped.serverFingerprint}:{}),
         packet:dispatch?JSON.parse(row.sealed):null};
     }
     return null;

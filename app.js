@@ -1819,7 +1819,7 @@ const remoteCatalogKey=p=>JSON.stringify([p.target,String(p.port||""),p.binding?
 const remotePrimaryReady=p=>!!(p.target&&p.binding?.nodeId&&p.binding?.repoRoot&&p.root===p.binding.root&&/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(p.binding.base||""));
 function remoteSnapshot(p){return {target:p.target,port:p.port,root:p.root,binding:{...p.binding},serverRequired:!!(p.serverRequired||p.serverSetupPending)};}
 const remoteServers=new Map();
-const serverEndpointKey=p=>JSON.stringify([p.target,String(p.port||""),p.binding?.nodeId||null]);
+const serverEndpointKey=p=>JSON.stringify([p.target,String(p.port||""),p.binding?.nodeId||null,p.binding?.root||p.root,p.binding?.repoRoot,p.binding?.base,p.binding?.branch]);
 const serverSnapshot=p=>({target:p.target,port:p.port,root:p.root,binding:p.binding?{...p.binding}:null,serverRequired:!!p.serverRequired});
 function rememberServerRequired(p){
   if(p.serverRequired&&!p.serverSetupPending)return;
@@ -1893,6 +1893,16 @@ async function upgradeRemoteServer(p){
     else notice("升级后未确认原节点，请核对 SSH 端点。");
   }catch(error){updateServer(p,id,{state:"upgrade",error:String(error.message||error)});}
 }
+async function choosePreviousServer(p,enable){
+  const id=serverEndpointKey(p),snapshot=serverSnapshot(p),state=remoteServers.get(id);
+  if(!await confirmOwner(enable?
+      "明确使用已独立验证的 Uwa Server 2.0.18 兼容模式？\n只允许此工作区原有主会话与队列操作；跨节点 Bot 路由不可用。不会安装、升级或替换远端数据，关闭程序后需重新选择。":
+      "退出此工作区的 2.0.18 兼容模式？不会停止远端任务或改变远端数据。"))return;
+  if(current!==p||serverEndpointKey(p)!==id||JSON.stringify(serverSnapshot(p))!==JSON.stringify(snapshot)||remoteServers.get(id)!==state||state?.busy)return;
+  updateServer(p,id,{...state,busy:true});
+  try{updateServer(p,id,await api(snapshot,enable?"remoteServerPreviousEnable":"remoteServerPreviousDisable",{authorized:true}));}
+  catch(error){updateServer(p,id,{...state,busy:false,error:String(error.message||error)});}
+}
 function remoteServerSection(p,box,control){
   const id=serverEndpointKey(p),state=remoteServers.get(id),panel=el("div",box);
   panel.className="remote-server-panel";
@@ -1901,10 +1911,13 @@ function remoteServerSection(p,box,control){
   el("strong",top,"Uwa Server");
   const failure=String(state?.error||"");
   const degraded=/runtime|integrity|version/i.test(failure)?"版本不匹配":/disconnected|unavailable|timed out|not running/i.test(failure)?"离线 / 未确认":"身份或服务异常";
-  const label=state?.busy?"核对中":({setup:"未验证",upgrade:"需维护升级",incompatible:"不兼容版本",repair:"需重新验证",ready:"已验证 · 在线",degraded}[state?.state]||"核对中");
+  const label=state?.busy?"核对中":({setup:"未验证",upgrade:"需维护升级",incompatible:"不兼容版本",repair:"需重新验证",ready:"已验证 · 在线","previous-ready":"2.0.18 · 兼容模式",degraded}[state?.state]||"核对中");
   el("small",top,label).className="remote-server-state";
   const desc=el("div",panel);desc.className="remote-server-description";
-  if(state?.state==="ready"){
+  if(state?.state==="previous-ready"){
+    desc.textContent="已验证旧版加密连接 · 主会话/队列可用 · 跨节点路由禁用";
+    desc.title="节点 "+state.pin.nodeId+"\n指纹 "+state.pin.fingerprint+"\n运行时 "+state.status.runtime;
+  }else if(state?.state==="ready"){
     desc.textContent="加密长连接 · 协议 "+state.protocol+" · "+state.capabilities.length+" 项能力";
     desc.title="节点 "+state.pin.nodeId+"\n指纹 "+state.pin.fingerprint+"\n运行时 "+state.status.runtime;
   }else desc.textContent=state?.error|| (state?.state==="upgrade"?"支持 2.0.17 明确维护升级；先结束旧客户端和任务。":state?.state==="incompatible"?"无法核验此旧 runtime；请保留原客户端和数据，不要覆盖。":(p.serverRequired||state?.required)?"需固定身份连接，旧传输已禁用。":"完成一次安装和独立指纹验证，启用驻留 Server。");
@@ -1912,6 +1925,14 @@ function remoteServerSection(p,box,control){
   const check=control(btn(actions,"refresh-cw","核对",()=>void checkRemoteServer(p)),id,"server-check");
   check.disabled=!!state?.busy;
   check.title="核对固定身份、兼容版本与远端服务状态";
+  if(state?.state==="degraded"&&!state.previousSelected&&state.pin&&p.binding?.repoRoot){
+    const old=control(btn(actions,"shield-check","使用 2.0.18 兼容模式",()=>void choosePreviousServer(p,true)),id,"server-previous-enable");
+    old.disabled=!!state.busy;
+  }
+  if(state?.state==="previous-ready"||state?.previousSelected){
+    const old=control(btn(actions,"shield-check","退出兼容模式",()=>void choosePreviousServer(p,false)),id,"server-previous-disable");
+    old.disabled=!!state.busy;
+  }
   if(state?.state==="setup"&&!p.serverRequired&&!state.required){
     const install=control(btn(actions,"download","安装 / 启动",()=>void installRemoteServer(p)),id,"server-install");
     install.disabled=!!state.busy;
@@ -2248,11 +2269,11 @@ function records(p) {
   box.replaceChildren();
   remotePrimarySection(p,box,control);
   const peerBar=row(box,"peer-routes-entry");
-  const peer=control(btn(peerBar,"network",p.target?"跨节点路由说明":"跨节点路由",()=>void openPeerRoutesUI({
+  const peer=control(btn(peerBar,"network","跨节点路由",()=>void openPeerRoutesUI({
     project:p,projects:()=>projects,service:serviceRequest,api,remoteReady:remotePrimaryReady,remoteSnapshot,
     isCurrent:project=>current===project
   })),key(p),"peer-routes");
-  peer.disabled=!serviceReady;peer.title=p.target?"SSH 所有者仍使用节点自身的 CLI":"明确管理本地收件/发件路由";
+  peer.disabled=!serviceReady;peer.title=p.target?"仅通过匹配且独立验证的 Server 管理远端路由":"明确管理本地收件/发件路由";
 
   const attention = groups.filter((g) => !archived(g) && !g.closed && !g.bots.some(busy)).length;
   const inboxMessages = typeof botInboxPendingCount === "function" ? botInboxPendingCount() : 0;

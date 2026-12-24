@@ -58,6 +58,14 @@ const PRIMARY_FIELDS={
   "primary.queueStop":["id","botId","queueId"],
   "primary.queueResume":["id","botId"],
 };
+const PEER_FIELDS={
+  "peer.desktopRoutes":[],
+  "peer.desktopGet":["id"],
+  "peer.desktopOffer":["route","key"],
+  "peer.desktopAuthorize":["route"],
+  "peer.desktopActivate":["route","fingerprint"],
+  "peer.desktopRevoke":["id"]
+};
 async function dispatch(method,data,node,runtime){
   if(!identity.CAPABILITIES.includes(method))throw Error("Server operation not allowed");
   service("bot.whoami",{},{expectedNode:node});
@@ -70,6 +78,24 @@ async function dispatch(method,data,node,runtime){
     const value=method==="node.info"?require("./nodes.cjs").nodeInfo():require("./nodes.cjs").workspaceInfo(data.root);
     if(value.nodeId!==node)throw Error("Remote server node identity changed");
     return value;
+  }
+  if(method==="peer.delivery"||method==="peer.deliveryReceipt"){
+    // The recipient owner has authorized the sealed route independently.
+    // Envelope authentication/receipt lookup checks the exact destination
+    // node, root, Git revision, primary ID and signed durable message key.
+    const receipt=method==="peer.deliveryReceipt";
+    select(data,receipt?["id","routeId"]:["packet"]);
+    if(receipt?typeof data.id!=="string"||typeof data.routeId!=="string":!object(data.packet))
+      throw Error("Invalid typed peer transport request");
+    return service(receipt?"peer.receipt":"peer.deliver",data,{expectedNode:node});
+  }
+  if(Object.hasOwn(PEER_FIELDS,method)){
+    const fields=PEER_FIELDS[method],q=scoped(data,node,fields);
+    if(fields.some(k=>k==="route"?(!object(q[k])):(typeof q[k]!=="string"||!q[k])))
+      throw Error("Missing typed scoped peer request field");
+    // Actual workspace/route identity and owner authorization are repeated
+    // inside the SQLite transaction. Never expose peer.send or raw admin.
+    return service(method,q,{expectedNode:node});
   }
   const fields=PRIMARY_FIELDS[method],q=scoped(data,node,fields);
   if(fields.some(k=>typeof q[k]!=="string"||!q[k]))throw Error("Missing typed server request field");
@@ -119,9 +145,9 @@ async function serve(clientNonce,clientPublicKey){
   process.stdin.on("end",()=>{closing=true;stopLines();});
 }
 
-function open(pin,key){
+function open(pin,key,predecessor=null,compatibility=false){
   if(pool.size>=MAX_CHANNELS)throw known("Too many active remote server channels");
-  const remote=require("./remote-daemon.cjs"),runtime=remote.runtimeFingerprint(),clientNonce=randomBytes(32).toString("hex");
+  const remote=require("./remote-daemon.cjs"),runtime=predecessor?.runtime||remote.runtimeFingerprint(),clientNonce=randomBytes(32).toString("hex");
   const ephemeral=generateKeyPairSync("x25519"),clientPublicKey=ephemeral.publicKey.export({format:"pem",type:"spki"});
   const script=fs.readFileSync(path.join(__dirname,"remote-bootstrap.py"),"utf8");
   const [bin,args]=require("./backend.cjs").command({target:pin.target,port:pin.port||null,root:"."},true,
@@ -150,6 +176,7 @@ function open(pin,key){
     get closed(){return closed;},get proof(){return hello;},get active(){return pending.size;},
     close(){fail(known("Remote server channel closed",true));},
     async request(method,data){
+      if(predecessor&&(!compatibility?(method!=="server.status"||Object.keys(data).length):!previousOps.has(method)))throw known("Known predecessor channel operation is outside explicit compatibility scope");
       await readyPromise;
       if(closed)throw known("Verified server channel closed before request",true);
       if(pending.size>=MAX_PENDING)throw known("Too many pending remote server calls");
@@ -174,7 +201,7 @@ function open(pin,key){
     if(!ready){
       if(msg.error){fail(known("Remote server handshake refused: "+String(msg.error).slice(0,600)));return;}
       try{
-        hello=identity.verifyHello(msg,pin,runtime,clientNonce,clientPublicKey);
+        hello=identity.verifyHello(msg,pin,runtime,clientNonce,clientPublicKey,predecessor?.capabilities);
         crypto=identity.channelCrypto(ephemeral.privateKey,hello.serverPublicKey,hello,"client");
       }catch(error){fail(known(error.message));return;}
       ready=true;stats.proofs++;clearTimeout(handshake);resolveReady(hello);idle();return;
@@ -189,7 +216,7 @@ function open(pin,key){
     idle();
   },()=>fail(ready?uncertain("Invalid server channel response"):known("Invalid remote server handshake")));
   handshake=setTimeout(()=>fail(known("Server handshake timed out before any application request",true)),HANDSHAKE_MS);
-  const greeting={method:"channel",manifest:remote.runtimeManifest(),expectedNode:pin.nodeId,clientNonce,clientPublicKey};
+  const greeting={method:"channel",manifest:predecessor?.manifest||remote.runtimeManifest(),expectedNode:pin.nodeId,clientNonce,clientPublicKey};
   child.stdin.write(JSON.stringify(greeting)+"\n",err=>{if(err)fail(known("Server handshake unavailable",true));});
   pool.set(key,channel);
   return channel;
@@ -217,6 +244,42 @@ async function request(pin,method,data={}){
     throw error;
   }
 }
+// Explicit maintenance preflight, never used as a fallback by normal
+// application calls. The exact prior runtime and complete capability list
+// are checked by the pinned Ed25519 proof before the sole status read.
+// No upgrade authorization is exposed; this does NOT prove quiescence.
+async function probeKnownPredecessor(pin){
+  if(!pin||typeof pin.fingerprint!=="string")throw known("Verified prior Server pin required");
+  const predecessor=require("./remote-daemon.cjs").PRIOR_218;
+  const key=JSON.stringify(["previous-proof",pin.target,pin.port||"",pin.nodeId,pin.fingerprint,randomUUID()]);
+  const ch=open(pin,key,predecessor);
+  try{
+    const result=await ch.request("server.status",{});
+    if(result?.nodeId!==pin.nodeId||result.runtime!==predecessor.runtime||result.daemon!=="running"||
+       !Number.isSafeInteger(result.active)||result.active<0)throw known("Prior Server status identity mismatch");
+    return {state:"verified-predecessor",nodeId:pin.nodeId,version:predecessor.version,runtime:result.runtime,
+      active:result.active,upgradeSupported:false,quiescenceVerified:false};
+  }finally{ch.close();}
+}
+// Separate, explicitly selected desktop compatibility transport. Never
+// negotiated by the normal channel or used by resident peer traffic.
+const previousOps=new Set(["server.status","primary.desktopCatalog","primary.desktopView","primary.desktopTaskCreate","primary.queueEnqueue","primary.queueWithdraw","primary.queueStop","primary.queueResume"]);
+async function requestKnownPredecessor(pin,method,data={}){
+  if(!pin||!previousOps.has(method))throw known("Exact verified predecessor and old primary operation required");
+  const predecessor=require("./remote-daemon.cjs").PRIOR_218;
+  const key=JSON.stringify(["previous-explicit",pin.target,pin.port||"",pin.nodeId,pin.fingerprint]);
+  const get=()=>{
+    const current=pool.get(key);if(current&&!current.closed)return current;
+    if(pool.size>=MAX_CHANNELS){const idle=[...pool.values()].find(c=>c.active===0);if(idle)idle.close();}
+    return open(pin,key,predecessor,true);
+  };
+  let ch=get();
+  try{return await ch.request(method,data);}
+  catch(error){
+    if(identity.READS.includes(method)&&error.transport){ch.close();ch=get();return ch.request(method,data);}
+    throw error;
+  }
+}
 function closeAll(){for(const ch of [...pool.values()])ch.close();}
 process.on("exit",closeAll);
 if(require.main===module){
@@ -226,4 +289,4 @@ if(require.main===module){
     process.exitCode=1;
   });
 }
-module.exports={request,closeAll,stats};
+module.exports={request,probeKnownPredecessor,requestKnownPredecessor,closeAll,stats};

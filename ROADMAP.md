@@ -240,3 +240,7 @@ ORB-096 为总体目标，以下为独立待验收项；P0 不得推迟至 Phase
 - ORB-085 / ORB-086 SSH Connect 自动准备 Server（独立 UI-only 实际验收）：正常连接默认明确授权匹配版本首次安装/启动，实时展示 SSH、版本、安装、节点、指纹阶段和耗时；已提交安装只停止等待、不假称已取消、未确认期间防重复、重连复用。不自动维护升级、不覆盖活跃/不兼容 runtime；首次独立指纹前禁止远端主会话旧路径，已配对/待验证不降级，其他老项目明确兼容选项在高级设置。实际双 SSH 节点 + Electron 验证新主机自动安装、严格主机密钥错误、取消前后、单次 bundle、已配对零 start、同 PID 重连。Server runtime 指纹未变，原生/独立物理主机仍待验收。
 
 - 客户端更新检测（独立 UI/desktop bridge 开发）：启动非阻塞查询官方 GitHub Releases、当前精确嵌入 tag、正式/预览通道数值比较、系统/架构精确包及 SHA256 链接、仅官方 HTTPS 源、完整已发布资产、超时/限流/缓存和手动检查；只提示及明确用户点击后打开官方链接，不自动下载/执行/重启或升级远端 Server。
+
+- ORB-085 / ORB-087 后续独立协议阶段（源码开发，未发布）：固定 Server 连接的 typed owner RPC 仅管理同一实际 node/canonical Git workspace 路由与回执；变更按持久 offer key 防丢确认重复授权。新路由需源节点自己的独立目标 Server pin，另行验证目标加密公钥，源实际 daemon 通过固定长连接发送密封消息并查询同 ID 回执，不自动降级；旧 CLI 路由仍保持其原有明确授权加密传输。当前仅本地 Service/SQLite 合同验收；真实双 SSH、桌面远端所有者配对以及已发布 2.0.18 的明确停机维护升级/回滚须完成后才能发布，不自动覆盖运行任务。
+
+- ORB-086 已发布 2.0.18 → 后续版本的独立认证维护预检查（源码未发布）：明确 previous-status 仅以已有独立 Server pin 核验精确已发布旧 manifest、签名挑战及能力集合，唯一加密请求 server.status；正常通道不降级，返回旧 runtime/活跃计数而明确 upgradeSupported:false、quiescenceVerified:false。实际一次性 disposable SSH 验证旧版本真实启动、错误节点/公钥拒绝、文件/运行 PID 不变、无升级 journal。旧已认证通道可直达 service，维护 journal 单独不足以排除竞争 admission；必须在同次认证维护会话建立明确排他/静默边界和完整 rollback 验收前禁止升级变更。

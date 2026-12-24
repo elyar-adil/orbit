@@ -15,8 +15,8 @@ CREATE TABLE IF NOT EXISTS server_pin_history (
 );
 `;
 const PROTOCOL=1;
-const READS=["server.status","node.info","workspace.inspect","primary.desktopCatalog","primary.desktopView"];
-const MUTATIONS=["primary.desktopTaskCreate","primary.queueEnqueue","primary.queueWithdraw","primary.queueStop","primary.queueResume"];
+const READS=["server.status","node.info","workspace.inspect","primary.desktopCatalog","primary.desktopView","peer.desktopRoutes","peer.desktopGet","peer.deliveryReceipt"];
+const MUTATIONS=["primary.desktopTaskCreate","primary.queueEnqueue","primary.queueWithdraw","primary.queueStop","primary.queueResume","peer.desktopOffer","peer.desktopAuthorize","peer.desktopActivate","peer.desktopRevoke","peer.delivery"];
 const CAPABILITIES=[...READS,...MUTATIONS].sort();
 const id=s=>typeof s==="string"&&/^[\w-]{1,100}$/.test(s);
 const nonce=s=>typeof s==="string"&&/^[a-f0-9]{64}$/.test(s);
@@ -100,10 +100,10 @@ function service(db,method,data,actor,deps){
   }
   throw Error("Unknown server identity operation");
 }
-function verifyHello(message,pin,runtime,clientNonce,clientPublicKey){
+function verifyHello(message,pin,runtime,clientNonce,clientPublicKey,expectedCapabilities=CAPABILITIES){
   const h=message?.hello,s=message?.signature;
   if(!h||h.protocol!==PROTOCOL||h.nodeId!==pin.nodeId||h.runtime!==runtime||h.clientNonce!==clientNonce||
-     !nonce(h.serverNonce)||h.clientPublicKey!==clientPublicKey||h.daemonReady!==true||!same(h.capabilities,CAPABILITIES)||
+     !nonce(h.serverNonce)||h.clientPublicKey!==clientPublicKey||h.daemonReady!==true||!same(h.capabilities,expectedCapabilities)||
      typeof s!=="string"||!/^[a-f0-9]{128}$/.test(s)||fingerprint(pin.publicKey)!==pin.fingerprint)
     throw Error("Remote server handshake node/key/version/capability mismatch");
   x25519Public(h.serverPublicKey);

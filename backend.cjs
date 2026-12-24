@@ -77,6 +77,11 @@ function serverPolicy(q){
   const policy=server.service("server.policy",{target:q.target,port:q.port,nodeId:q.binding?.nodeId||"unbound"});
   return {...policy,required:!!q.serverRequired||policy.required};
 }
+// Process-local, exact pin + workspace opt-in. Never persist a downgrade
+// choice or infer it from a failed current-version handshake.
+const previousModes=new Set();
+const previousModeKey=(q,pin)=>JSON.stringify([q.target,String(q.port||""),pin.nodeId,pin.fingerprint,pin.created,q.binding?.nodeId,q.root,q.binding?.root,q.binding?.repoRoot,q.binding?.base,q.binding?.branch]);
+const previousMode=(q,pin)=>!!pin&&previousModes.has(previousModeKey(q,pin));
 const publicPin=p=>p?{nodeId:p.nodeId,fingerprint:p.fingerprint,created:p.created}:null;
 async function serverHealth(q){
   const policy=serverPolicy(q),pin=policy.pin;
@@ -89,10 +94,16 @@ async function serverHealth(q){
       return {state:["upgradeable","interrupted"].includes(version.state)?"upgrade":version.state==="incompatible"?"incompatible":"setup",required:false,version};
     }catch(error){return {state:"setup",required:false,error:String(error.message||error)};}
   }
-  const info={required:true,pin:publicPin(pin)};
+  const info={required:true,pin:publicPin(pin),previousSelected:previousMode(q,pin)};
   try{
-    const status=await require("./remote-channel.cjs").request(pin,"server.status",{});
-    const identity=require("./server-identity.cjs");
+    const channel=require("./remote-channel.cjs"),identity=require("./server-identity.cjs");
+    if(previousMode(q,pin)){
+      const prior=require("./remote-daemon.cjs").PRIOR_218;
+      const status=await channel.requestKnownPredecessor(pin,"server.status",{});
+      if(status.nodeId!==pin.nodeId||status.runtime!==prior.runtime||status.daemon!=="running")throw Error("Predecessor health identity/version mismatch");
+      return {...info,state:"previous-ready",status,protocol:identity.PROTOCOL,capabilities:prior.capabilities,version:prior.version,peerRoutes:false};
+    }
+    const status=await channel.request(pin,"server.status",{});
     if(status.nodeId!==pin.nodeId||status.runtime!==require("./remote-daemon.cjs").runtimeFingerprint()||status.daemon!=="running")
       throw Error("Remote server health identity/version mismatch");
     return {...info,state:"ready",status,protocol:identity.PROTOCOL,capabilities:identity.CAPABILITIES};
@@ -101,6 +112,22 @@ async function serverHealth(q){
 async function setupServer(q){
   if(q.op==="remoteServerStatus")return serverHealth(q);
   const policy=serverPolicy(q),remote=require("./remote-daemon.cjs"),server=require("./service.cjs");
+  if(q.op==="remoteServerPreviousEnable"||q.op==="remoteServerPreviousDisable"){
+    if(q.authorized!==true||!policy.pin||q.root!==q.binding?.root||
+       !q.binding?.repoRoot||typeof q.binding.branch!=="string"||
+       !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(q.binding.base||""))
+      throw Error("Explicit exact pinned SSH workspace compatibility choice required");
+    const key=previousModeKey(q,policy.pin),channel=require("./remote-channel.cjs");
+    if(q.op==="remoteServerPreviousDisable"){previousModes.delete(key);return serverHealth(q);}
+    await channel.probeKnownPredecessor(policy.pin);
+    // Re-read current owner trust after proof to avoid racing a pin change.
+    const latest=serverPolicy(q);
+    if(!latest.pin||previousModeKey(q,latest.pin)!==key)throw Error("SSH trust changed during predecessor proof");
+    previousModes.add(key);
+    const health=await serverHealth(q);
+    if(health.state!=="previous-ready"){previousModes.delete(key);health.previousSelected=false;}
+    return health;
+  }
   if(q.op==="remoteServerUpgrade"){
     if(q.authorized!==true||policy.required||!q.binding?.nodeId||q.root!==q.binding.root)
       throw Error("Explicit offline maintenance of an unpaired observed node required");
@@ -121,9 +148,67 @@ async function setupServer(q){
   }
   throw Error("Unsupported Server setup operation");
 }
+// Remote peer ownership is a separate typed surface. Unlike compatibility
+// primary operations it never uses legacy RPC, even on never-paired hosts.
+// The source account itself independently pins the intended destination.
+const remotePeerOps={
+  remotePeerRoutes:["peer.desktopRoutes",[]],
+  remotePeerGet:["peer.desktopGet",["id"]],
+  remotePeerOffer:["peer.desktopOffer",["route","key"]],
+  remotePeerAuthorize:["peer.desktopAuthorize",["route"]],
+  remotePeerActivate:["peer.desktopActivate",["route","fingerprint"]],
+  remotePeerRevoke:["peer.desktopRevoke",["id"]]
+};
+async function remotePeer(q){
+  const [method,fields]=remotePeerOps[q.op],write=!["peer.desktopRoutes","peer.desktopGet"].includes(method);
+  const identity=["nodeId","root","repoRoot","base","branch"],b=q.binding;
+  const knownError=message=>Object.assign(Error(message),{known:true});
+  const matches=(x,y,keys)=>!!x&&!!y&&keys.every(k=>x[k]===y[k]);
+  const sameWorkspace=x=>matches(x,b,["nodeId","root","repoRoot"]);
+  const sameEndpoint=(x,y)=>matches(x,y,[...identity,"botId","primaryId"]);
+  const descriptor=r=>r?.result||r;
+  try{
+    if(!q.target||!b||q.root!==b.root||!b.nodeId||!b.root||!b.repoRoot||typeof b.branch!=="string"||
+       !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(b.base||""))
+      throw knownError("Verified committed SSH workspace required for a remote peer owner operation");
+    const data={binding:Object.fromEntries(identity.map(k=>[k,b[k]]))};
+    for(const name of fields){
+      const v=q[name];
+      if(name==="route"?(!v||typeof v!=="object"||Array.isArray(v)):typeof v!=="string"||!v)
+        throw knownError("Missing typed remote peer owner request field");
+      data[name]=v;
+    }
+    let policy;
+    try{policy=serverPolicy({...q,serverRequired:true});}catch(error){error.known=true;throw error;}
+    if(!policy.pin)throw knownError("Independently verified Uwa Server required; remote peer legacy transport disabled");
+    if(previousMode(q,policy.pin))throw knownError("Peer routes are disabled in explicit 2.0.18 compatibility mode");
+    const result=await require("./remote-channel.cjs").request(policy.pin,method,data);
+    // Check exact returned identities before displaying a descriptor or
+    // acknowledging a mutation. List/get may retain historical Git revisions.
+    let ok=false;
+    if(method==="peer.desktopRoutes"){
+      ok=Array.isArray(result)&&result.every(r=>typeof r.id==="string"&&
+        (r.direction==="out"?sameWorkspace(r.source):r.direction==="in"&&sameWorkspace(r.destination)));
+    }else if(method==="peer.desktopGet"){
+      ok=result?.id===data.id&&sameWorkspace(result.source)&&typeof result.routeId==="string";
+    }else if(method==="peer.desktopRevoke"){
+      ok=result?.id===data.id&&result.revoked===true;
+    }else{
+      const d=descriptor(data.route);
+      ok=typeof result?.id==="string"&&sameEndpoint(result.source,d?.source)&&sameEndpoint(result.destination,d?.destination);
+      if(method!=="peer.desktopOffer")ok=ok&&result.id===d.id&&result.publicKey===d.publicKey;
+    }
+    if(!ok)throw Error("Remote peer owner acknowledgement identity mismatch");
+    return result;
+  }catch(error){
+    if(write)throw Error((error.known&&!error.uncertain?"REMOTE_REJECTED: ":"REMOTE_UNCONFIRMED: ")+error.message);
+    throw error;
+  }
+}
 function request(q) {
-  if (["remoteServerStatus","remoteServerTrust","remoteServerInstall","remoteServerUpgrade"].includes(q.op))return setupServer(q);
+  if (["remoteServerStatus","remoteServerTrust","remoteServerInstall","remoteServerUpgrade","remoteServerPreviousEnable","remoteServerPreviousDisable"].includes(q.op))return setupServer(q);
   if (q.op === "service") return require("./service.cjs").service(q.method, q.data);
+  if (Object.hasOwn(remotePeerOps,q.op)) return remotePeer(q);
   const primaryOps={remotePrimaryCatalog:"catalog",remoteTaskCreate:"task-create",remotePrimaryView:"view",remotePrimaryEnqueue:"enqueue",
     remotePrimaryWithdraw:"withdraw",remotePrimaryStop:"stop",remotePrimaryResume:"resume"};
   if (Object.hasOwn(primaryOps,q.op)) {
@@ -153,7 +238,8 @@ function request(q) {
       if(verb==="enqueue"||verb==="task-create")data.key=q.requestKey;
       if(verb==="enqueue")data.body=q.body;
       if(verb==="withdraw"||verb==="stop")data.queueId=q.queueId;
-      const result=await require("./remote-channel.cjs").request(pin,methods[verb],data);
+      const channel=require("./remote-channel.cjs");
+      const result=await (previousMode(q,pin)?channel.requestKnownPredecessor(pin,methods[verb],data):channel.request(pin,methods[verb],data));
       return {nodeId:binding.nodeId,result};
     }
     return transport().then(response=>{

@@ -1471,3 +1471,85 @@ test("explicit signed peer route binds sender task and remote primary; forged, c
   on(0);service("peer.revoke",{id:d.id});
   const cancelledRoute=service("peer.routes")[0];assert.equal(cancelledRoute.enabled,false);
 });
+
+test("scoped persistent Server peer owner control admits durable routes only from independently pinned source account",t=>{
+  const temp=fs.mkdtempSync(path.join(os.tmpdir(),"uwa-scoped-peer-")),prior=process.env.UWA_STATE_DIR;
+  const roots=["repo","other"].map(name=>path.join(temp,name));
+  const git=(root,...args)=>require("node:child_process").execFileSync("git",["-C",root,...args],{encoding:"utf8",stdio:["ignore","pipe","pipe"]}).trim();
+  for(const root of roots){
+    fs.mkdirSync(root);git(root,"init","-q","--initial-branch=main");
+    git(root,"-c","user.name=Fixture","-c","user.email=fixture@example.invalid","commit","--allow-empty","-qm","peer");
+  }
+  const on=i=>{process.env.UWA_STATE_DIR=path.join(temp,"node-"+i);};
+  t.after(()=>{if(prior===undefined)delete process.env.UWA_STATE_DIR;else process.env.UWA_STATE_DIR=prior;fs.rmSync(temp,{recursive:true,force:true});});
+  const botId="same-id",scope=(root,p)=>({nodeId:p.nodeId,root,repoRoot:root,base:git(root,"rev-parse","HEAD"),branch:"main"});
+  const endpoints=[0,1,2].map(i=>{
+    on(i);service("bot.import",{profiles:[{id:botId,name:"Bot"+i,agent:"opencode",inboxRoot:roots[0]}]});
+    const p=service("primary.ensure",{botId,root:roots[0]});
+    return {...scope(roots[0],p),botId,primaryId:p.id};
+  });
+  on(1);const targetKey=service("server.key");
+  on(2);const foreignKey=service("server.key");
+  on(0);
+  const a=endpoints[0],b=endpoints[1],other={...scope(roots[1],a)};
+  const request={binding:a,route:{source:a,destination:b,target:"source-owned-destination",port:"2222"},key:"durable-peer-offer"};
+  const pin={target:request.route.target,port:request.route.port,nodeId:b.nodeId};
+  const call=(method,data={})=>service("peer.desktop"+method,{binding:a,...data},{expectedNode:a.nodeId});
+  assert.throws(()=>call("Offer",request),/independently pin/);
+  service("server.pin",{...pin,publicKey:targetKey.publicKey,fingerprint:targetKey.fingerprint});
+  assert.throws(()=>call("Offer",{...request,binding:other}),/Exact source workspace/);
+  assert.throws(()=>call("Offer",{...request,route:{...request.route,destination:endpoints[2]}}),/independently pin/);
+  const d=call("Offer",request);
+  assert.equal(d.activated,false);assert.equal(d.enabled,true);
+  assert.deepEqual(call("Offer",request),d);
+  assert.equal(call("Routes").length,1);
+  assert.deepEqual(call("Routes",{binding:other}),[]);
+  assert.throws(()=>call("Revoke",{binding:other,id:d.id}),/not found in this workspace/);
+  assert.throws(()=>call("Offer",{...request,route:{...request.route,port:"2223"}}),/request key reused/);
+  assert(!JSON.stringify(call("Routes")).includes("PRIVATE KEY"));
+  on(2);
+  assert.throws(()=>service("peer.desktopAuthorize",{binding:endpoints[2],route:d}),/does not match/);
+  on(1);
+  const approval=service("peer.desktopAuthorize",{binding:b,route:d});
+  assert.deepEqual(service("peer.desktopAuthorize",{binding:b,route:d}),approval);
+  on(0);
+  assert.throws(()=>call("Activate",{route:approval,fingerprint:"0".repeat(64)}),/fingerprint required/);
+  service("server.unpin",pin);
+  assert.throws(()=>call("Activate",{route:approval,fingerprint:approval.recipientKeyFingerprint}),/independently pin/);
+  service("server.pin",{...pin,publicKey:foreignKey.publicKey,fingerprint:foreignKey.fingerprint});
+  assert.throws(()=>call("Activate",{route:approval,fingerprint:approval.recipientKeyFingerprint}),/pin is absent or changed/);
+  service("server.unpin",pin);
+  service("server.pin",{...pin,publicKey:targetKey.publicKey,fingerprint:targetKey.fingerprint});
+  assert(call("Activate",{route:approval,fingerprint:approval.recipientKeyFingerprint}).activated);
+  assert.throws(()=>service("peer.send",{id:d.id,key:"owner",body:"denied"}),/Bot credential/);
+  let finish,credential;
+  require("../service.cjs").trackedRun({botId,root:a.root,agent:"opencode",prompt:"send test"},()=>{},(q,emit)=>{
+    finish=emit;credential=q.serviceCredential;return {kill(){}};
+  });
+  let sent;
+  try{
+    assert.throws(()=>service("peer.desktopRoutes",{binding:a},{credential}),/cannot administer/);
+    assert.throws(()=>service("peer.desktopOffer",request,{credential}),/cannot administer/);
+    sent=service("peer.send",{id:d.id,body:"ONLY_AUTHENTICATED_PEER",key:"message"},{credential});
+  }finally{finish({done:true,exitCode:0});}
+  const work=service("peer.next");
+  assert.equal(work.serverFingerprint,targetKey.fingerprint);
+  assert.equal(work.nodeId,b.nodeId);assert.equal(work.target,pin.target);
+  assert(!JSON.stringify(work.packet).includes("ONLY_AUTHENTICATED_PEER"));
+  assert.equal(call("Get",{id:sent.id}).state,"pending");
+  assert.throws(()=>call("Get",{binding:other,id:sent.id}),/not found in this workspace/);
+  on(1);const receipt=service("peer.deliver",{packet:work.packet});
+  assert.equal(receipt.primarySessionId,b.primaryId);assert.equal(receipt.state,"accepted");
+  assert.deepEqual(service("peer.deliver",{packet:work.packet}),receipt);
+  on(0);service("peer.record",{id:sent.id,receipt});
+  assert.equal(call("Get",{id:sent.id}).state,"accepted");
+  assert(call("Revoke",{id:d.id}).revoked);
+  assert.equal(call("Routes")[0].enabled,false);
+  // Recovering a lost offer after revoke only returns the old route; a
+  // delayed request cannot create fresh authorization.
+  assert.equal(call("Offer",request).enabled,false);
+  const caps=require("../server-identity.cjs");
+  assert(caps.READS.includes("peer.desktopGet")&&caps.READS.includes("peer.deliveryReceipt"));
+  assert(caps.MUTATIONS.includes("peer.desktopOffer")&&caps.MUTATIONS.includes("peer.delivery"));
+  assert(!caps.CAPABILITIES.includes("peer.send")&&!caps.CAPABILITIES.includes("peer.next")&&!caps.CAPABILITIES.includes("server.pin"));
+});
