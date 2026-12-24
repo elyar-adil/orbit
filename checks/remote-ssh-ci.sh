@@ -3,7 +3,9 @@
 # Does not alter system SSH configuration, user credentials or any real project.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-temp=$(mktemp -d)
+# OpenSSH StrictModes rejects authorized_keys below world-writable /tmp
+# on hosted Ubuntu. Keep fixture keys under the runner-owned temp directory.
+temp=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/uwa-ssh.XXXXXX")
 pid=
 cleanup() {
   if [[ -f "$temp/client" ]]; then
