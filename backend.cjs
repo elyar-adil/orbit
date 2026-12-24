@@ -1,6 +1,5 @@
 const { readFileSync } = require("fs"),
-  { execFile } = require("child_process"),
-  pty = require("node-pty");
+  { execFile } = require("child_process");
 const { agents, local } = require("./local.cjs");
 const worker = readFileSync(
   require("path").join(__dirname, "worker.py"),
@@ -60,6 +59,7 @@ function command({ target, root, port }, interactive = false, args = []) {
 }
 
 function request(q) {
+  if (q.op === "service") return require("./service.cjs").service(q.method, q.data);
   if (q.op === "opencodeModels") {
     const [bin, args] = command(q, true, ["opencode", "models"]);
     if (q.target) args[args.indexOf("-tt")] = "-T";
@@ -147,7 +147,7 @@ function launch(q, output) {
         "\r\n保持此会话打开，关闭时停止转发。\r\n",
     );
   }
-  return pty.spawn(bin, argv, {
+  return require("node-pty").spawn(bin, argv, {
     name: "xterm-256color",
     cwd: q.target ? require("os").homedir() : q.root,
     cols: q.cols,

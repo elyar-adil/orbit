@@ -56,14 +56,14 @@ ipcMain.on("open", (e, id, q) => {
   };
   try {
     if (q.bot) {
-      const child = require("./bots.cjs").runBot(q, (event) => {
+      const child = require("./service.cjs").trackedRun(q, (event) => {
         if (sessions.get(id) !== child) return;
         send(event);
         if (event.done) {
           sessions.delete(id);
           send(null);
         }
-      });
+      }, require("./bots.cjs").runBot);
       sessions.set(id, child);
       return;
     }

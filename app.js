@@ -425,7 +425,8 @@ $("#createBot").onclick = async () => {
         avatar,
         color: list.length % teamPortraits.length,
       };
-      addContact(localStorage, "profiles", profile);
+      await serviceRequest("bot.create", profile);
+      await syncProfiles();
       localStorage["preferred:" + key(current)] = engine;
       newConversation("solo", { profile });
     },
@@ -832,6 +833,12 @@ async function ensureWorkspace() {
 async function boot() {
   await loadGroups();
   try {
+    await syncProfiles(true);
+    serviceReady = true;
+  } catch (error) {
+    notice("Service API 暂不可用：" + error.message);
+  }
+  try {
     if (projects.length) await connect(projects[0]);
     else if (profiles().length || savedRooms().length) await openWorkspace();
     else welcome();
@@ -1121,7 +1128,7 @@ function editBot(profile) {
     e.preventDefault();
     t.save();
   };
-  t.save = () => {
+  t.save = async () => {
     const next = {
       ...profile,
       name: name.value.trim(),
@@ -1139,8 +1146,12 @@ function editBot(profile) {
       )
     )
       return notice("请输入未使用的 Bot 名称");
-    const updated = list.map((b) => (b.id === profile.id ? next : b));
-    localStorage["uwa.contacts.profiles"] = JSON.stringify(updated);
+    try {
+      await serviceRequest("bot.update", next);
+      await syncProfiles();
+    } catch (error) {
+      return notice(error);
+    }
     for (const tabs of chatTabs.values())
       for (const tab of tabs) {
         if (tab.profile?.id !== profile.id || tab.group) continue;
@@ -1165,16 +1176,15 @@ function editBot(profile) {
 function deleteBot(profile) {
   const id = profile.id;
   const owns = (g) => g?.mode === "solo" && g.profile?.id === id;
-  modal("删除 Bot？", [], () => {
+  modal("删除 Bot？", [], async () => {
     if (
       groups.some((g) =>
         g.bots.some((b) => busy(b) && (owns(g) || b.profileId === id)),
       )
     )
       throw Error("请先停止这个 Bot 的运行任务");
-    localStorage["uwa.contacts.profiles"] = JSON.stringify(
-      profiles().filter((b) => b.id !== id),
-    );
+    await serviceRequest("bot.delete", { id });
+    await syncProfiles();
     localStorage["uwa.contacts.rooms"] = JSON.stringify(
       savedRooms().filter((r) => r.members.length),
     );
@@ -1254,6 +1264,42 @@ function archived(g) {
 function profiles() {
   return contacts(localStorage, "profiles");
 }
+function serviceRequest(method, data = {}) {
+  return window.uwa.request({ op: "service", method, data });
+}
+let profileSyncQueue = Promise.resolve();
+function syncProfiles(migrate = false) {
+  const sync = profileSyncQueue.then(() => syncProfileCatalog(migrate));
+  profileSyncQueue = sync.catch(() => {});
+  return sync;
+}
+async function syncProfileCatalog(migrate) {
+  // The old catalog remains as a local cache; the shared service is authoritative.
+  const old = profiles();
+  if (migrate && !localStorage.getItem("uwa.contacts.profiles.backup"))
+    localStorage.setItem("uwa.contacts.profiles.backup", JSON.stringify(old));
+  const next = migrate
+    ? await serviceRequest("bot.import", { profiles: old })
+    : await serviceRequest("bot.list");
+  const json = JSON.stringify(next);
+  if (JSON.stringify(old) === json) return false;
+  localStorage["uwa.contacts.profiles"] = json;
+  return true;
+}
+let profileSyncing = false, serviceReady = false;
+async function refreshServiceProfiles() {
+  if (!serviceReady || profileSyncing || document.hidden) return;
+  profileSyncing = true;
+  try {
+    if (await syncProfiles()) {
+      if (current) { records(current); paint(); }
+      else if (profiles().length) await openWorkspace();
+    }
+  } catch (error) { console.error("Service profile sync", error); }
+  finally { profileSyncing = false; }
+}
+setInterval(refreshServiceProfiles, 2500);
+window.addEventListener("focus", refreshServiceProfiles);
 function eraseThread(p, title, g, t) {
   if (g?.bots.some(busy)) return notice("请先停止运行中的 Bot");
   modal("删除会话？", [], async () => {
@@ -2357,6 +2403,8 @@ function run(g, b, message, taskType = "chat", room) {
         {
           ...workspace,
           bot: true,
+          botId: b.profileId || g.profile?.id,
+          sessionId: g.id + ":" + b.id,
           agent: b.agent,
           model: b.model,
           session: b.session,
@@ -2364,7 +2412,7 @@ function run(g, b, message, taskType = "chat", room) {
         },
         (e) => {
           if (runs.get(b.id) !== token) return;
-          if (!e || e.done) return finish(e?.error || (!e ? "连接已断开" : ""));
+          if (!e || e.done) return finish(e?.error || (!e ? "连接已断开" : ""), e?.state === "cancelled");
           if (e.session) b.session = e.session;
           if (e.tokens) b.tokens = (b.tokens || 0) + e.tokens;
           if (e.tool) recordTool(b.log, calls, e.tool);
@@ -2913,6 +2961,27 @@ $("#inbox").onclick = () => {
   const search = el("input", d);
   search.placeholder = "搜索项目、主机、任务或 Bot";
   const box = el("div", d);
+  const serviceBox = el("div", d);
+  async function drawService() {
+    try {
+      const tasks = await serviceRequest("task.list");
+      if (!d.open) return;
+      serviceBox.replaceChildren();
+      const filtered = tasks.filter(t => [t.id,t.botId,t.agent,t.root,t.target,t.state,t.origin,t.sessionId].join(" ").toLowerCase().includes(search.value.toLowerCase()));
+      el("label", serviceBox, "Service API · " + filtered.length + " 次执行");
+      for (const t of filtered.slice(0, 100)) {
+        const line = row(serviceBox);
+        const bot = profiles().find(b => b.id === t.botId);
+        small(line, (bot?.name || t.agent) + " · " + t.origin + " · " + t.state + " · " + t.root + " · " + t.id);
+        if (t.state === "running" || t.state === "cancelling")
+          btn(line, "square", "停止", async () => {
+            try { await serviceRequest("task.stop", {id: t.id}); await drawService(); }
+            catch (error) { notice(error); }
+          });
+      }
+      paint();
+    } catch (error) { serviceBox.textContent = "Service API: " + error.message; }
+  }
   function draw() {
     box.replaceChildren();
     const buckets = { 需要处理: [], 运行中: [], 待验收: [], 已完成: [] };
@@ -2963,10 +3032,11 @@ $("#inbox").onclick = () => {
     if (!box.children.length) small(box, "没有匹配的任务");
     paint();
   }
-  search.oninput = draw;
-  draw();
+  const refresh = () => { draw(); void drawService(); };
+  search.oninput = refresh;
   d.showModal();
-  const timer = setInterval(draw, 2500);
+  refresh();
+  const timer = setInterval(refresh, 2500);
   d.onclose = () => {
     clearInterval(timer);
     d.remove();

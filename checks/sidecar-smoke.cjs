@@ -3,12 +3,18 @@ const { stripVTControlCharacters } = require("node:util");
 const { once } = require("node:events");
 const readline = require("node:readline");
 const path = require("node:path");
+const fs = require("node:fs");
+const os = require("node:os");
+const { execFileSync } = require("node:child_process");
 const assert = require("node:assert/strict");
 
 async function test() {
   const folder = path.resolve(process.argv[2]);
   const executable = process.platform === "win32" ? "node.exe" : "node";
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(),"uwa-sidecar-service-"));
+  const env = {...process.env,UWA_STATE_DIR:path.join(temp,"state")};
   const child = spawn(path.join(folder, executable), [path.join(folder, "sidecar.cjs")], {
+    env,
     stdio: ["pipe", "pipe", "inherit"],
   });
   const lines = readline.createInterface({ input: child.stdout });
@@ -21,6 +27,11 @@ async function test() {
     assert.equal(message.id, 1);
     assert.equal(message.error, undefined);
     assert.ok(message.value.root);
+    const bot = JSON.parse(execFileSync(path.join(folder,executable),[path.join(folder,"cli.cjs"),"bot","create","--name","Sidecar","--engine","codex"],{env,encoding:"utf8"}));
+    send(4,"request",{op:"service",method:"bot.list"});
+    message = JSON.parse((await messages.next()).value);
+    assert.equal(message.id,4);
+    assert.deepEqual(message.value,[bot]);
     send(2, "open", { key: 1, data: { root: process.cwd(), cols: 80, rows: 24 } });
     let acknowledged = false;
     while (!acknowledged) {
@@ -44,6 +55,7 @@ async function test() {
   } finally {
     clearTimeout(timeout);
     child.kill();
+    fs.rmSync(temp,{recursive:true,force:true});
   }
 }
 test().catch(error => {

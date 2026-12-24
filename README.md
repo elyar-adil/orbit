@@ -97,3 +97,26 @@ update();
 ```
 
 只有回复结束且顶层 uwa-ui 围栏闭合时才加载视图，单块上限 20 万字符。普通 HTML 和 JavaScript 代码块只显示源码。视图在独立沙箱中运行，请使用内嵌样式和脚本、addEventListener 和本地数据，来源链接放在正文。可切换源码、复制、放大或导出 HTML。导出和重新打开时从原始代码初始化，不保存临时交互状态。
+
+### Uwa CLI（ORB-078 本地预览）
+
+CLI 和 Electron / Tauri 使用同一个本地 Service API。Node.js 24 即可运行 CLI，不需要桌面或 Electron。还未发布 npm 包，从仓库安装：
+
+```sh
+git clone https://github.com/elyar-adil/uwa.git
+cd uwa
+npm install --global --omit=dev --ignore-scripts .
+uwa bot create --name Alice --engine opencode
+uwa bot list
+uwa bot get <BOT_ID>
+uwa bot start <BOT_ID> --root /absolute/project --prompt "Run the project tests"
+# 在另一终端查询，以及请求停止指定执行：
+uwa task list
+uwa task get <TASK_ID>
+uwa session list
+uwa bot stop <TASK_ID>
+```
+
+命令 stdout 是单个 JSON 值，启动任务时的 ID 显示在 stderr；错误、失败及取消返回非零退出码。运行依赖对应已安装且登录的外部 Agent。任务在 CLI 前台执行，`bot stop` 先返回 cancelling，只有执行进程退出后才确认 cancelled；未确认的远端执行标为 unknown。失去执行者心跳时标为 unknown，不自动重跑。当前版本尚无常驻服务、受限 Bot 身份凭据、消息路由或跨节点恢复（见 ORB-079–088）。
+
+GUI 的 Bot 列表和任务收件箱与 CLI 共用服务。首次启动将旧 Bot 目录导入（保留旧目录备份及已删除 ID）；历史对话正文继续保存在桌面的原有 IndexedDB 中，新执行的会话和状态写入共享索引。不同桌面和 CLI 同一 OS 用户使用 `~/.uwa/service/state.sqlite`（可通过 `UWA_STATE_DIR` 指向隔离测试目录）。此服务仅面向用户本机，不开放网络监听，也不提供不同 Bot 之间的访问隔离；不要将它当作跨用户授权接口。

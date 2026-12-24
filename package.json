@@ -3,7 +3,7 @@
   "version": "1.5.3",
   "description": "",
   "scripts": {
-    "test": "node --test test.js",
+    "test": "node --test test.js checks/service.test.cjs",
     "build": "vite build --base=./",
     "start": "npm run build && electron .",
     "package": "python3 package.py",
@@ -32,5 +32,8 @@
   "devDependencies": {
     "@tauri-apps/cli": "^2.13.1",
     "electron": "43.0.0"
+  },
+  "bin": {
+    "uwa": "cli.cjs"
   }
 }

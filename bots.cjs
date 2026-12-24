@@ -254,6 +254,7 @@ function runBot(q, output) {
     closed = true;
     output({
       done: true,
+      exitCode: code,
       error:
         error ||
         (code !== 0 || !text ? diag || "未收到 Bot 回复，退出码 " + code : ""),

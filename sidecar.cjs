@@ -1,6 +1,7 @@
 const readline = require("node:readline");
 const { request, launch } = require("./backend.cjs");
 const { runBot } = require("./bots.cjs");
+const { trackedRun } = require("./service.cjs");
 const { hosts, saveHost } = require("./ssh.cjs");
 const { createProject } = require("./projects.cjs");
 const sessions = new Map();
@@ -18,11 +19,11 @@ function open(key, data) {
   };
   try {
     if (data.bot) {
-      const child = runBot(data, (event) => {
+      const child = trackedRun(data, (event) => {
         if (sessions.get(key) !== child) return;
         output(event);
         if (event.done) done();
-      });
+      }, runBot);
       sessions.set(key, child);
     } else {
       const terminal = launch(data, output);

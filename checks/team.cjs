@@ -22,6 +22,7 @@ git(
   "initial",
 );
 app.setPath("userData", root);
+process.env.UWA_STATE_DIR = path.join(root, "service");
 dialog.showOpenDialog = async (_, opts) => ({
   filePaths: [opts.title ? root : repo],
   canceled: false,
@@ -49,6 +50,7 @@ fs.writeFileSync(
   { mode: 0o755 },
 );
 process.env.PATH = root + ":" + process.env.PATH;
+const cli = (...args) => JSON.parse(require("node:child_process").execFileSync(process.execPath, [path.join(__dirname,"../cli.cjs"),...args], { encoding:"utf8", env:{...process.env,ELECTRON_RUN_AS_NODE:"1"} }));
 const timeout = setTimeout(() => {
   console.error("Timeout");
   app.exit(1);
@@ -97,6 +99,9 @@ app.on("browser-window-created", (_, w) => {
         };
         await createBot("opencode");
         await wait("!!document.querySelector('#soloEngine')");
+        const [created] = cli("bot", "list");
+        assert.equal(created.agent, "opencode");
+        assert.equal(await js("document.querySelector('#records .botName').textContent.trim()"), created.name);
         assert(
           await js(`
           getComputedStyle(document.querySelector("main > header")).webkitAppRegion === "drag" &&
@@ -125,9 +130,8 @@ app.on("browser-window-created", (_, w) => {
           await js("document.querySelector('#brief').value"),
           "@hello.js ",
         );
-        await js(
-          "const engine = document.querySelector('#soloEngine'); engine.value = 'opencode'; engine.dispatchEvent(new Event('change')); document.querySelector('#soloModel summary').click()",
-        );
+        assert(await js("document.querySelector('#soloEngine').disabled && document.querySelector('#soloEngine').value === 'opencode'"));
+        await js("document.querySelector('#soloModel summary').click()");
         await wait(
           "document.querySelector('.model-options')?.textContent.includes('anthropic/claude-test')",
         );
@@ -140,6 +144,11 @@ app.on("browser-window-created", (_, w) => {
         );
         await js("document.querySelector('#dispatch').click()");
         await wait("document.body.innerText.includes('任务完成')");
+        await wait("document.querySelector('#dispatch').dataset.icon==='arrow-up'");
+        const [execution] = cli("task", "list");
+        assert.equal(execution.botId, created.id);
+        assert.equal(execution.state, "completed");
+        assert.equal(execution.origin, "desktop");
         assert.equal(await js("document.querySelectorAll('.lane').length"), 1);
         assert(
           await js(
@@ -230,9 +239,15 @@ app.on("browser-window-created", (_, w) => {
           "!document.querySelector('.log').innerText.includes('集成测试汇总')",
         ),
       );
+      const headless = cli("bot", "create", "--name", "Headless", "--engine", "opencode");
+      await wait("Array.from(document.querySelectorAll('#records .botName')).some(b => b.textContent.includes('Headless'))");
+      const completed = cli("bot", "start", headless.id, "--root", repo, "--prompt", "Test CLI from desktop");
+      assert.equal(completed.state, "completed");
+      await js("document.querySelector('#inbox').click()");
+      await wait(`document.querySelector('.inbox').textContent.includes('${completed.id}')`);
       clearTimeout(timeout);
       console.log(
-        "PASS welcome, local, mentions, single agent, approval, parallel worktrees, synthesis, durable history",
+        "PASS welcome, local, mentions, single agent, approval, parallel worktrees, synthesis, durable history, CLI ↔ GUI shared state",
       );
       app.exit(0);
     } catch (error) {
