@@ -137,7 +137,7 @@ uwa message get <MESSAGE_ID>
 uwa message wait <MESSAGE_ID>
 ```
 
-同一发送者的同一 key 重试返回原消息，key 冲突（目标、正文或工作区不同）明确报错。桌面中新建、引擎已检测到的本地 Bot 默认绑定当前工作区接收自动消息，可在 Bot 设置关闭或重新绑定；旧 Bot 仅在其工作区可唯一确定时自动绑定，CLI 可由所有者明确执行 `uwa bot update ID --inbox-root DIR`（`off` 关闭）。同节点、同授权工作区的接收 Bot 空闲时由后台执行器自动启动，忙碌时按接收顺序排队；发送 Bot 使用 `message wait ID` 取得真实执行回执和报告。桌面「跨项目任务」也显示消息、排队、执行、失败和不可达状态。手动 `ack` 只确认送达，不代表任务执行或验证通过。异常中断变为待核对，不自动重复执行；不明来源的旧消息保留但不能自动执行，可由原 Bot 在当前工作区使用新 key 重发，或由所有者关闭。远程代理、其他工作区与跨节点不支持这种自动消息执行；同一 SSH 节点上由其自身 daemon 启动且已授权相同规范工作区的实际注册 Bot 可执行本节点收件箱，有明确授权的独立开发任务仍使用 delegate 流程。
+同一发送者的同一 key 重试返回原消息，key 冲突（目标、正文或工作区不同）明确报错。桌面中新建、引擎已检测到的本地 Bot 默认绑定当前工作区接收自动消息，可在 Bot 设置关闭或重新绑定；旧 Bot 仅在其工作区可唯一确定时自动绑定，CLI 可由所有者明确执行 `uwa bot update ID --inbox-root DIR`（`off` 关闭）。同节点、同授权工作区的接收 Bot 空闲时由后台执行器自动启动，忙碌时按接收顺序排队；发送 Bot 使用 `message wait ID` 取得真实执行回执和报告。桌面「跨项目任务」也显示消息、排队、执行、失败和不可达状态。手动 `ack` 只确认送达，不代表任务执行或验证通过。异常中断变为待核对，不自动重复执行；不明来源的旧消息保留但不能自动执行，可由原 Bot 在当前工作区使用新 key 重发，或由所有者关闭。普通 message 路由不支持远程代理、其他工作区与跨节点；同一 SSH 节点上由其自身 daemon 启动且已授权相同规范工作区的实际注册 Bot 可执行本节点收件箱，有明确授权的独立开发任务仍使用 delegate 流程。
 
 ### Main conversation and isolated task contexts
 
@@ -151,7 +151,7 @@ uwa bot start BOT_ID --root /absolute/workspace --primary --prompt "Continue in 
 uwa bot start BOT_ID --root /absolute/workspace --prompt "Independent task"
 ```
 
-`--primary` 是显式主会话入口，普通 CLI start 仍是隔离任务；主会话查询为所有者操作，Bot 凭据不能读取他人的历史。固定节点 SSH CLI 可以查询/使用远端自身 Service 中的主会话，必须先通过明确配置的 SSH 主机取得节点 ID，再用远端实际注册的 Bot ID 查询主会话；启动时同时携带观察到的主会话 ID 与持久 key。远端主会话生命周期和同节点自动收件不依赖本地 GUI；本地主会话和任何远程主会话不合并。远程代理仍仅委派，旧 SSH 桌面会话仍是独立任务路径。已提交且固定 Git 基线的 SSH 项目可在侧栏「SSH Bots」显式读取该节点真实已注册主会话，查看最近用户记录、Bot 来信及回执；本地 Bot 和远端目录分离，失败不会继续显示旧历史为实时数据。远端主会话在核对节点、主会话及 Git 绑定后使用远端 Service 持久发送队列；同一个请求 key 只接受一次，忙碌时按顺序等待，接受后关闭 GUI 或断开 SSH 不会重复派发。撤回尚未开始的消息恢复草稿；已确认运行可停止，失败/取消/未知或旧 Git 基线暂停后续队列。未知提交保留本地原请求，明确核对同一 key，不生成新的发送。若远端事务确认该 key 尚未接受、节点和规范工作区仍吻合而 Git 基线已变化，则持久写入不可执行的拒绝回执；即使旧基线恢复或旧请求迟到也不会运行，草稿回到用户手中，须在明确新基线后主动重发。远端 Bot 卡片「+」显式创建该实际远端身份的独立任务上下文（不创建另一主会话）；任务注册、队列、回执、Provider continuation 与主会话分隔保留在远端，未确认创建按原 key 核对，过期 Git 基线的原创建请求持久拒绝。任务消息仍按已有授权路由至收件 Bot 的唯一主会话，不进行跨节点自动通信。跨节点 Bot 消息和自动同步仍待实现，不冒充本地主会话。
+`--primary` 是显式主会话入口，普通 CLI start 仍是隔离任务；主会话查询为所有者操作，Bot 凭据不能读取他人的历史。固定节点 SSH CLI 可以查询/使用远端自身 Service 中的主会话，必须先通过明确配置的 SSH 主机取得节点 ID，再用远端实际注册的 Bot ID 查询主会话；启动时同时携带观察到的主会话 ID 与持久 key。远端主会话生命周期和同节点自动收件不依赖本地 GUI；本地主会话和任何远程主会话不合并。远程代理仍仅委派，旧 SSH 桌面会话仍是独立任务路径。已提交且固定 Git 基线的 SSH 项目可在侧栏「SSH Bots」显式读取该节点真实已注册主会话，查看最近用户记录、Bot 来信及回执；本地 Bot 和远端目录分离，失败不会继续显示旧历史为实时数据。远端主会话在核对节点、主会话及 Git 绑定后使用远端 Service 持久发送队列；同一个请求 key 只接受一次，忙碌时按顺序等待，接受后关闭 GUI 或断开 SSH 不会重复派发。撤回尚未开始的消息恢复草稿；已确认运行可停止，失败/取消/未知或旧 Git 基线暂停后续队列。未知提交保留本地原请求，明确核对同一 key，不生成新的发送。若远端事务确认该 key 尚未接受、节点和规范工作区仍吻合而 Git 基线已变化，则持久写入不可执行的拒绝回执；即使旧基线恢复或旧请求迟到也不会运行，草稿回到用户手中，须在明确新基线后主动重发。远端 Bot 卡片「+」显式创建该实际远端身份的独立任务上下文（不创建另一主会话）；任务注册、队列、回执、Provider continuation 与主会话分隔保留在远端，未确认创建按原 key 核对，过期 Git 基线的原创建请求持久拒绝。任务消息仍按已有授权路由至收件 Bot 的唯一主会话；普通消息不自动跨节点。明确双方所有者配对的一向跨节点 Peer CLI 路由是单独的权限，不冒充本地主会话。
 
 ```sh
 # 远端须已通过兼容版本 service start 初始化；先观察准确节点身份。
@@ -391,3 +391,7 @@ failed builds, or a conflicting tag and only resumes missing assets in a
 matching unpublished draft. Published assets are not overwritten.
 
 When the repository's Actions integration receives HTTP 403 for release creation, set the explicit marker's publish_mode to manual. All main verification and three native builds still run, but the publish job is skipped; publish the verified artifacts at the exact tested SHA using an authorized account. Return to auto only after release permissions are restored.
+
+### 明确配对的单向跨节点 Peer（CLI 预览）
+
+跨节点消息必须显式由源、目标所有者各自批准同一签名路由，绑定双方实际 Bot、节点、规范 Git root/HEAD/branch 与收件 Bot 唯一主会话。源所有者必须明确启用目标所有者批准的独立加密公钥；签名信封经 X25519/HKDF/AES-GCM 封装，SSH 仅发送密文和随机标识，回执由独立派生密钥认证。它不继承 SSH 代理的委派权限。源 Bot 用实际任务凭据调用 uwa peer routes、uwa peer send ROUTE_ID --body TEXT --key KEY、uwa peer get ID / uwa peer wait ID，源 daemon 对同一签名消息及 ID 持久对账；目标自身 daemon 接收并在已启用的唯一主会话执行。未经配对、错误节点、旧 Git/已撤销的目标路由不执行。无隐式反向路由或源端取消承诺；详见 [Peer 配对及命令](checks/PEER-ROUTES.md)。

@@ -13,6 +13,7 @@ const token = randomBytes(32).toString("hex");
 const runtime = require("./remote-daemon.cjs").runtimeFingerprint();
 const handles = new Map();
 const workerJobs = new Map();
+let peerRelaying = false;
 let ownsLock = false,
   stopping = false,
   inboxTimer;
@@ -38,6 +39,25 @@ function authorized(value) {
 }
 // Durable local inbox consumer. A recipient is claimed transactionally with
 // its task; polling is a reconciliation fallback even after a lost wake.
+// At most one network operation in flight. Every retry uses the same signed
+// packet or a receipt-only query. No transport exception is a delivery ACK.
+async function kickPeer(){
+  if(stopping||peerRelaying)return;
+  peerRelaying=true;
+  let row;
+  try{
+    row=service("peer.next");
+    if(!row)return;
+    const args=row.dispatch?["peer","deliver","--packet-json="+JSON.stringify(row.packet)]:
+      ["peer","receipt",row.id,"--route-id="+row.routeId];
+    const result=await require("./remote-daemon.cjs").remoteRpc(row.target,row.port,args,row.nodeId);
+    if(result.nodeId!==row.nodeId)throw Error("Peer receipt node identity mismatch");
+    service("peer.record",{id:row.id,receipt:result.result});
+  }catch{
+    // Do not log the packet, route key or transport arguments.
+    if(row)try{service("peer.record",{id:row.id});}catch{}
+  }finally{peerRelaying=false;}
+}
 function kickInbox() {
   if (stopping) return;
   try {
@@ -206,8 +226,8 @@ async function main() {
       "wx",
     );
     fs.renameSync(tmp, descriptor);
-    inboxTimer = setInterval(kickInbox, 500);
-    kickInbox();
+    inboxTimer = setInterval(()=>{kickInbox();void kickPeer();}, 500);
+    kickInbox();void kickPeer();
   });
   // Unsolicited signals stop accepting new work; existing operations become unknown
   // if this process exits before confirmation. Never silently re-run them.

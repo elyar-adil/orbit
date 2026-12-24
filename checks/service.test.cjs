@@ -1313,3 +1313,161 @@ test("remote independent task creation and owner queue preserve one primary and 
   assert.throws(()=>service("primary.desktopView",{...taskScope,id:rejected.id}),/identity mismatch/);
   assert.equal(service("primary.ensure",{botId:bot.id,root}).id,main.id);
 });
+
+test("explicit signed peer route binds sender task and remote primary; forged, cross-node, stale and replay operations fail closed",t=>{
+  const temp=fs.mkdtempSync(path.join(os.tmpdir(),"uwa-peer-route-")),prior=process.env.UWA_STATE_DIR;
+  const repo=path.join(temp,"same-root");fs.mkdirSync(repo);
+  const git=(...args)=>require("node:child_process").execFileSync("git",["-C",repo,...args],{encoding:"utf8",stdio:["ignore","pipe","pipe"]}).trim();
+  git("init","-q","--initial-branch=main");const commit=()=>git("-c","user.name=Fixture","-c","user.email=fixture@example.invalid","commit","--allow-empty","-qm","peer");
+  commit();
+  const states=["source","destination","foreign"].map(x=>path.join(temp,x));
+  const on=i=>{process.env.UWA_STATE_DIR=states[i];};
+  t.after(()=>{if(prior===undefined)delete process.env.UWA_STATE_DIR;else process.env.UWA_STATE_DIR=prior;fs.rmSync(temp,{recursive:true,force:true});});
+  const botId="same-bot-id";
+  const endpoints=states.map((_,i)=>{
+    on(i);
+    service("bot.import",{profiles:[{id:botId,name:["Source","Destination","Foreign"][i],agent:"opencode",inboxRoot:repo}]});
+    const p=service("primary.ensure",{botId,root:repo});
+    return {nodeId:p.nodeId,root:repo,repoRoot:repo,base:git("rev-parse","HEAD"),branch:"main",botId,primaryId:p.id};
+  });
+  const {trackedRun}=require("../service.cjs");
+  on(0);
+  const d=service("peer.offer",{route:{source:endpoints[0],destination:endpoints[1],target:"fixture",port:"22"}});
+  assert(d.publicKey.includes("PUBLIC KEY")&&!JSON.stringify(d).includes("PRIVATE KEY"));
+  assert.equal(d.source.name,"Source");
+  assert.throws(()=>service("peer.send",{id:d.id,key:"owner",body:"FORGED"}),/Bot credential/);
+  let inactiveDone,inactiveCredential;
+  trackedRun({botId,root:repo,agent:"opencode",prompt:"inactive"},()=>{},(q,emit)=>{
+    inactiveDone=emit;inactiveCredential=q.serviceCredential;assert(!q.prompt.includes("approved peer routes"));return {kill(){}};
+  });
+  try{
+    assert.deepEqual(service("peer.routes",{},{credential:inactiveCredential}),[]);
+    assert.throws(()=>service("peer.send",{id:d.id,key:"inactive",body:"MUST NOT LEAVE"},{credential:inactiveCredential}),/approval not activated/);
+  }finally{inactiveDone({done:true,exitCode:0});}
+  on(1);
+  assert.throws(()=>service("peer.deliver",{packet:{routeId:d.id}}),/not authorized/);
+  assert.equal(service("primary.read",{botId,root:repo}).messages.length,0);
+  assert.throws(()=>service("peer.authorize",{route:{...d,destination:{...d.destination,primaryId:endpoints[0].primaryId}}}),/not registered|identity mismatch/);
+  const approval=service("peer.authorize",{route:d});
+  assert(approval.enabled&&approval.recipientPublicKey.includes("PUBLIC KEY"));
+  assert.match(approval.recipientKeyFingerprint,/^[a-f0-9]{64}$/);
+  assert(!JSON.stringify(approval).includes("PRIVATE KEY"));
+  assert.deepEqual(service("peer.authorize",{route:d}),approval);
+  on(0);
+  const fingerprint=approval.recipientKeyFingerprint;
+  assert.throws(()=>service("peer.activate",{route:{nodeId:endpoints[2].nodeId,result:approval},fingerprint}),/does not match/);
+  assert.throws(()=>service("peer.activate",{route:approval}),/fingerprint required/);
+  assert.throws(()=>service("peer.activate",{route:approval,fingerprint:"0".repeat(64)}),/fingerprint required/);
+  const crypto=require("node:crypto"),otherPublic=crypto.generateKeyPairSync("x25519").publicKey;
+  const otherKey=otherPublic.export({format:"pem",type:"spki"}),otherFingerprint=crypto.createHash("sha256").update(otherPublic.export({format:"der",type:"spki"})).digest("hex");
+  const substitution={...approval,recipientPublicKey:otherKey,recipientKeyFingerprint:otherFingerprint};
+  assert.throws(()=>service("peer.activate",{route:substitution,fingerprint}),/fingerprint required/);
+  assert(service("peer.activate",{route:{nodeId:endpoints[1].nodeId,result:approval},fingerprint}).activated);
+  assert(service("peer.activate",{route:approval,fingerprint}).activated);
+  assert.throws(()=>service("peer.activate",{route:substitution,fingerprint:otherFingerprint}),/key changed/);
+  let done,credential;
+  const sender=trackedRun({botId,root:repo,agent:"opencode",sessionId:endpoints[0].primaryId,primary:true,prompt:"source"},()=>{},(q,emit)=>{
+    done=emit;credential=q.serviceCredential;assert(q.prompt.includes("approved peer routes"));return {kill(){}};
+  });
+  let a,b;
+  try{
+    const ctx={credential};
+    assert.throws(()=>service("peer.offer",{route:{}},ctx),/cannot administer/);
+    const routes=service("peer.routes",{},ctx);
+    assert.equal(routes.length,1);assert(!JSON.stringify(routes).includes("fixture"));assert(!JSON.stringify(routes).includes("PRIVATE KEY"));
+    a=service("peer.send",{id:d.id,key:"same-key",body:"ONLY_CROSS"},ctx);
+    b=service("peer.send",{id:d.id,key:"second",body:"STALE_CROSS"},ctx);
+    assert.equal(service("peer.send",{id:d.id,key:"same-key",body:"ONLY_CROSS"},ctx).id,a.id);
+    assert.throws(()=>service("peer.send",{id:d.id,key:"same-key",body:"changed"},ctx),/different body/);
+    assert.throws(()=>service("peer.next",{},ctx),/cannot administer/);
+  }finally{done({done:true,exitCode:0});}
+  assert.equal(a.senderTaskId,sender.id);
+  const work=service("peer.next"),next=service("peer.next");
+  assert.equal(work.id,a.id);assert.equal(next.id,b.id);
+  assert(!JSON.stringify(work.packet).includes("ONLY_CROSS")&&!JSON.stringify(work.packet).includes(repo)&&!work.packet.envelope);
+  const {randomUUID,sign}=require("node:crypto"),{sealPacket}=require("../peers.cjs");
+  const {DatabaseSync}=require("node:sqlite");
+  const fixtureDb=new DatabaseSync(path.join(states[0],"state.sqlite"),{readOnly:true});
+  let alternate,forged,misbound;
+  try{
+    const packet=JSON.parse(fixtureDb.prepare("SELECT packet FROM peer_outbox WHERE id=?").get(a.id).packet);
+    const k=fixtureDb.prepare("SELECT privateKey FROM peer_routes WHERE id=?").get(d.id).privateKey;
+    const alt=structuredClone(packet);alt.envelope.id=randomUUID();
+    alt.signature=sign(null,Buffer.from(JSON.stringify(alt.envelope)),k).toString("hex");
+    alternate=sealPacket(alt,approval.recipientPublicKey).sealed;
+    const bad=structuredClone(packet);bad.envelope.body="FORGED";
+    forged=sealPacket(bad,approval.recipientPublicKey).sealed;
+    const wrong=structuredClone(packet);wrong.envelope.destination.primaryId=endpoints[2].primaryId;
+    misbound=sealPacket(wrong,approval.recipientPublicKey).sealed;
+  }finally{fixtureDb.close();}
+  on(1);
+  const damaged=structuredClone(work.packet);
+  damaged.ciphertext=(damaged.ciphertext[0]==="0"?"1":"0")+damaged.ciphertext.slice(1);
+  assert.throws(()=>service("peer.deliver",{packet:damaged}),/encryption.authentication invalid/);
+  assert.throws(()=>service("peer.deliver",{packet:forged}),/signature invalid/);
+  assert.throws(()=>service("peer.deliver",{packet:misbound}),/does not match authorized route/);
+  on(2);assert.throws(()=>service("peer.authorize",{route:d}),/binding required/);
+  assert.throws(()=>service("peer.deliver",{packet:work.packet}),/not authorized/);
+  assert.equal(service("primary.read",{botId,root:repo}).messages.length,0);
+  on(1);
+  const accepted=service("peer.deliver",{packet:work.packet});
+  assert.equal(accepted.id,a.id);assert.equal(accepted.primarySessionId,endpoints[1].primaryId);
+  assert.equal(accepted.state,"accepted");assert.equal(accepted.taskId,null);
+  assert.deepEqual(service("peer.deliver",{packet:work.packet}),accepted);
+  assert.throws(()=>service("peer.deliver",{packet:alternate}),/key already reserved/);
+  const main=service("primary.read",{botId,root:repo});assert.equal(main.messages.length,1);
+  assert.equal(main.messages[0].peerSource.nodeId,endpoints[0].nodeId);
+  assert.equal(main.messages[0].peerSource.botId,botId);
+  assert.notEqual(main.messages[0].senderId,botId);
+  const candidate=service("inbox.next");assert.equal(candidate.sessionId,endpoints[1].primaryId);
+  let finish,recipientCredential;
+  const run=trackedRun(candidate,()=>{},(q,emit)=>{finish=emit;recipientCredential=q.serviceCredential;assert(q.prompt.includes("Owner-approved remote teammate"));return {kill(){}};});
+  try{
+    assert.throws(()=>service("peer.authorize",{route:d},{credential:recipientCredential}),/cannot administer/);
+    assert.equal(service("message.get",{id:a.id},{credential:recipientCredential}).peerSource.nodeId,endpoints[0].nodeId);
+  }finally{finish({text:"CROSS_REPLY"});finish({done:true,exitCode:0});}
+  const ready=service("peer.receipt",{id:a.id,routeId:d.id});
+  assert.equal(ready.state,"completed");assert.equal(ready.result,"CROSS_REPLY");assert.equal(ready.taskId,run.id);
+  assert.equal(service("peer.deliver",{packet:work.packet}).taskId,run.id);
+  assert.equal(service("primary.read",{botId,root:repo}).messages.length,1);
+  commit();
+  const rejected=service("peer.deliver",{packet:next.packet});
+  assert.equal(rejected.state,"rejected");assert.equal(rejected.taskId,null);
+  git("reset","--hard",endpoints[1].base);
+  assert.deepEqual(service("peer.deliver",{packet:next.packet}),rejected);
+  assert.equal(service("inbox.next"),null);
+  on(0);
+  assert.throws(()=>service("peer.record",{id:a.id,receipt:{...ready,result:"FORGED RECEIPT"}}),/receipt authentication invalid/);
+  assert.equal(service("peer.get",{id:a.id}).state,"pending");
+  const sourceView=service("peer.record",{id:a.id,receipt:ready});
+  assert.equal(sourceView.state,"completed");assert.equal(sourceView.receipt.taskId,run.id);
+  assert.equal(service("peer.record",{id:b.id,receipt:rejected}).state,"rejected");
+  assert.equal(service("primary.read",{botId,root:repo}).messages.length,0);
+  assert.equal(service("peer.get",{id:a.id}).receipt.result,"CROSS_REPLY");
+  // Destination owner revocation blocks an accepted-but-unstarted request.
+  // The original receipt remains queryable after deletion; no new primary is
+  // created and a formerly signed but never accepted request is tombstoned.
+  let done2,cred2;
+  trackedRun({botId,root:repo,agent:"opencode",prompt:"source-next"},()=>{},(q,emit)=>{done2=emit;cred2=q.serviceCredential;return {kill(){}};});
+  let c,e;
+  try{
+    c=service("peer.send",{id:d.id,key:"revoked-pending",body:"NO_RUN"},{credential:cred2});
+    e=service("peer.send",{id:d.id,key:"deleted-unaccepted",body:"NO_RECEIVER"},{credential:cred2});
+  }finally{done2({done:true,exitCode:0});}
+  const cWork=service("peer.next"),eWork=service("peer.next");
+  assert.equal(cWork.id,c.id);assert.equal(eWork.id,e.id);
+  on(1);
+  assert.equal(service("peer.deliver",{packet:cWork.packet}).state,"accepted");
+  service("peer.revoke",{id:d.id});
+  assert.equal(service("inbox.next"),null);
+  const stopped=service("peer.receipt",{id:c.id,routeId:d.id});
+  assert.equal(stopped.state,"failed");assert.equal(stopped.taskId,null);assert.match(stopped.error,/disabled/);
+  service("bot.delete",{id:botId});
+  assert.deepEqual(service("peer.receipt",{id:a.id,routeId:d.id}),ready);
+  assert.deepEqual(service("peer.deliver",{packet:cWork.packet}),stopped);
+  const afterDelete=service("peer.deliver",{packet:eWork.packet});
+  assert.equal(afterDelete.state,"rejected");assert.equal(afterDelete.taskId,null);
+  assert.throws(()=>service("bot.get",{id:botId}),/not found/);
+  on(0);service("peer.revoke",{id:d.id});
+  const cancelledRoute=service("peer.routes")[0];assert.equal(cancelledRoute.enabled,false);
+});

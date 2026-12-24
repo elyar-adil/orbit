@@ -12,7 +12,7 @@ import tempfile
 
 FILES = {
     "backend.cjs", "bots.cjs", "cli.cjs", "daemon.cjs",
-    "daemon-client.cjs", "delegations.cjs", "local.cjs", "service.cjs", "memory.cjs",
+    "daemon-client.cjs", "delegations.cjs", "local.cjs", "service.cjs", "memory.cjs", "peers.cjs",
     "worker.py", "remote-daemon.cjs", "remote-bootstrap.py", "nodes.cjs",
 }
 
@@ -117,7 +117,8 @@ def process():
                    ("bot", "start"), ("bot", "stop"), ("session", "primary"), ("session", "catalog"), ("session", "task-create"), ("session", "view"), ("session", "enqueue"), ("session", "withdraw"), ("session", "stop"), ("session", "resume"), ("task", "list"), ("task", "get"), ("task", "events"),
                    ("worker", "start"), ("worker", "get"), ("worker", "cancel"), ("worker", "inspect"),
                    ("node", "info"), ("workspace", "inspect"), ("workspace", "read"), ("workspace", "status"),
-                   ("memory", "list"), ("memory", "search"), ("memory", "put"), ("memory", "get"), ("memory", "delete")}
+                   ("memory", "list"), ("memory", "search"), ("memory", "put"), ("memory", "get"), ("memory", "delete"),
+                   ("peer", "authorize"), ("peer", "revoke"), ("peer", "deliver"), ("peer", "receipt")}
         if not isinstance(argv, list) or not all(isinstance(x, str) for x in argv) or tuple(argv[:2]) not in allowed:
             raise ValueError("Unsupported remote owner command")
         if any(x == "--ssh" or x.startswith("--ssh=") or x == "--port" or x.startswith("--port=") or x == "--_stdin" for x in argv[2:]):
@@ -136,7 +137,7 @@ def process():
         identity = owner(["bot", "whoami"])
         if q.get("expectedNode") and identity["nodeId"] != q["expectedNode"]:
             raise ValueError("Pinned SSH node identity mismatch; refusing remote operation")
-        if (argv[0] == "memory" or argv[:2] == ["bot","update"]) and not q.get("expectedNode"):
+        if (argv[0] == "memory" or argv[0] == "peer" or argv[:2] == ["bot","update"]) and not q.get("expectedNode"):
             raise ValueError("Remote memory/profile operations require pinned node identity")
         if argv[:2] in (["session","catalog"],["session","task-create"],["session","view"],["session","enqueue"],["session","withdraw"],["session","stop"],["session","resume"]):
             if not q.get("expectedNode") or not any(x.startswith("--binding-json=") for x in argv[2:]):

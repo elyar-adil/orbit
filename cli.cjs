@@ -9,7 +9,7 @@ const botContext = Object.hasOwn(process.env, "UWA_BOT_TOKEN")
 const expectedNode=process.env.UWA_EXPECTED_NODE;
 const request = (method, data) => service(method, data, {...botContext,...(expectedNode?{expectedNode}:{})});
 const usage =
-  "uwa bot create --name NAME --engine ENGINE [--memory TEXT] [--role ROLE] [--inbox-root DIR|off] [--inbox-model MODEL]\nuwa node list [--probe] | info [--ssh HOST --node ID]\nuwa workspace list | inspect --root DIR | read --root DIR --base SHA --path REL | status --root DIR --base SHA [--ssh HOST --node ID]\nuwa bot bind REMOTE_BOT_ID --ssh HOST --name NAME --root REMOTE_GIT_ROOT --base SHA\nuwa bot list | get ID | discover | whoami | start ID --root DIR --prompt TEXT [--background --key UNIQUE_KEY] [--ssh HOST --port PORT] [--allow-delegation --verify-json JSON_ARGV] | stop TASK_ID\nuwa service start | status | stop [--ssh HOST --port PORT]\nuwa bot update ID [--engine ENGINE] [--memory-policy manual|inject|off] [--inbox-root DIR|off] [--inbox-model MODEL]\nuwa memory list|search --scope personal|project|session|task [--bot ID --root DIR --task ID --query TEXT]\nuwa memory put --scope SCOPE --key KEY --body TEXT [--source LABEL --record ID --version N --bot ID --root DIR --task ID]\nuwa memory get|delete MEMORY_ID [--bot ID --version N]\nuwa worker get | cancel JOB_ID --ssh HOST --node NODE_ID\nuwa session list | primary BOT_ID --root DIR [--ssh HOST --node NODE_ID]\n  bot start ID --primary --root DIR --prompt TEXT uses the main conversation; default starts an isolated task\n  remote primary start also requires --primary-id SESSION_ID --background --key UNIQUE --ssh HOST --node NODE_ID\nuwa session task-create PRIMARY_ID --bot BOT_ID --binding-json JSON --key UNIQUE --ssh HOST --node NODE_ID\n  session catalog | view SESSION_ID | enqueue SESSION_ID | withdraw SESSION_ID | stop SESSION_ID | resume SESSION_ID use the pinned Git workspace binding\nuwa message send BOT_ID --body TEXT --key UNIQUE_KEY | inbox | list | get ID | wait ID | ack ID | fail ID --reason TEXT | dismiss ID\nuwa delegate create BOT_ID --body TEXT --key KEY --check-json JSON | get ID | wait ID | events ID | waiters | cancel ID | retry ID --key KEY | list";
+  "uwa bot create --name NAME --engine ENGINE [--memory TEXT] [--role ROLE] [--inbox-root DIR|off] [--inbox-model MODEL]\nuwa node list [--probe] | info [--ssh HOST --node ID]\nuwa workspace list | inspect --root DIR | read --root DIR --base SHA --path REL | status --root DIR --base SHA [--ssh HOST --node ID]\nuwa bot bind REMOTE_BOT_ID --ssh HOST --name NAME --root REMOTE_GIT_ROOT --base SHA\nuwa bot list | get ID | discover | whoami | start ID --root DIR --prompt TEXT [--background --key UNIQUE_KEY] [--ssh HOST --port PORT] [--allow-delegation --verify-json JSON_ARGV] | stop TASK_ID\nuwa service start | status | stop [--ssh HOST --port PORT]\nuwa bot update ID [--engine ENGINE] [--memory-policy manual|inject|off] [--inbox-root DIR|off] [--inbox-model MODEL]\nuwa memory list|search --scope personal|project|session|task [--bot ID --root DIR --task ID --query TEXT]\nuwa memory put --scope SCOPE --key KEY --body TEXT [--source LABEL --record ID --version N --bot ID --root DIR --task ID]\nuwa memory get|delete MEMORY_ID [--bot ID --version N]\nuwa worker get | cancel JOB_ID --ssh HOST --node NODE_ID\nuwa session list | primary BOT_ID --root DIR [--ssh HOST --node NODE_ID]\n  bot start ID --primary --root DIR --prompt TEXT uses the main conversation; default starts an isolated task\n  remote primary start also requires --primary-id SESSION_ID --background --key UNIQUE --ssh HOST --node NODE_ID\nuwa session task-create PRIMARY_ID --bot BOT_ID --binding-json JSON --key UNIQUE --ssh HOST --node NODE_ID\n  session catalog | view SESSION_ID | enqueue SESSION_ID | withdraw SESSION_ID | stop SESSION_ID | resume SESSION_ID use the pinned Git workspace binding\nuwa peer offer --route-json JSON | authorize --route-json DESCRIPTOR [--ssh HOST --node NODE_ID] | activate --route-json VERIFIED_APPROVAL --fingerprint INDEPENDENTLY_VERIFIED_SHA256 | routes | revoke ROUTE_ID [--ssh HOST --node NODE_ID]\nuwa peer send ROUTE_ID --body TEXT --key UNIQUE | get ID | wait ID (task-bound, same approved route)\nuwa message send BOT_ID --body TEXT --key UNIQUE_KEY | inbox | list | get ID | wait ID | ack ID | fail ID --reason TEXT | dismiss ID\nuwa delegate create BOT_ID --body TEXT --key KEY --check-json JSON | get ID | wait ID | events ID | waiters | cancel ID | retry ID --key KEY | list";
 const print = (value) => process.stdout.write(JSON.stringify(value) + "\n");
 async function main() {
   const argv =
@@ -45,6 +45,10 @@ async function main() {
       primary: { type: "boolean" },
       "primary-id": { type: "string" },
       "binding-json": { type: "string" },
+      "route-json": { type: "string" },
+      "packet-json": { type: "string" },
+      "route-id": { type: "string" },
+      fingerprint: { type: "string" },
       "queue-id": { type: "string" },
       ssh: { type: "string" },
       port: { type: "string" },
@@ -122,6 +126,16 @@ async function main() {
     "session.withdraw": ["binding-json","bot","queue-id","ssh","port","node"],
     "session.stop": ["binding-json","bot","queue-id","ssh","port","node"],
     "session.resume": ["binding-json","bot","ssh","port","node"],
+    "peer.offer": ["route-json"],
+    "peer.authorize": ["route-json","ssh","port","node"],
+    "peer.activate": ["route-json","fingerprint"],
+    "peer.routes": [],
+    "peer.revoke": ["ssh","port","node"],
+    "peer.send": ["body","key"],
+    "peer.get": [],
+    "peer.wait": [],
+    "peer.deliver": ["packet-json","ssh","port","node"],
+    "peer.receipt": ["route-id","ssh","port","node"],
     "message.send": ["body", "key"],
     "message.inbox": [],
     "message.list": [],
@@ -165,6 +179,11 @@ async function main() {
     "bot.stop",
     "task.get",
     "task.events",
+    "peer.revoke",
+    "peer.send",
+    "peer.get",
+    "peer.wait",
+    "peer.receipt",
     "message.send",
     "message.get",
     "message.wait",
@@ -328,6 +347,7 @@ async function main() {
     }
   }
   if (values.ssh && !method.startsWith("service.")) {
+    if(method.startsWith("peer.")&&!values.node)throw Error("Peer remote owner operation requires pinned --node");
     if(["session.catalog","session.task-create","session.view","session.enqueue","session.withdraw","session.stop","session.resume"].includes(method)&&(!values.node||!values["binding-json"]))
       throw Error("Remote desktop primary view requires pinned --node and --binding-json");
     if((method==="session.primary" || values.primary) && (!values.node || !values.root?.startsWith("/")))
@@ -419,6 +439,31 @@ async function main() {
     print({ ...row, error: "Wait timed out; task remains tracked" });
     process.exitCode = 1;
     return;
+  }
+  if(method.startsWith("peer.")){
+    if(method==="peer.wait"){
+      const deadline=Date.now()+5*60*1000;
+      let row;
+      do{
+        row=request("peer.get",{id});
+        if(!["pending","accepted","running","reconcile"].includes(row.state)){
+          print(row);if(!["completed","received"].includes(row.state))process.exitCode=1;return;
+        }
+        await waitEvent();
+      }while(Date.now()<deadline);
+      print({...row,error:"Wait timed out; same peer message remains tracked"});
+      process.exitCode=1;return;
+    }
+    if(method==="peer.send"){
+      const row=request(method,{id,key:values.key,body:values.body});
+      try{await require("./daemon-client.cjs").ensure();}
+      catch{return print({...row,wakeError:"Local relay unavailable; resume the service to reconcile this message"});}
+      return print(request("peer.get",{id:row.id}));
+    }
+    const data={id,routeId:values["route-id"],fingerprint:values.fingerprint};
+    if(values["route-json"])data.route=JSON.parse(values["route-json"]);
+    if(values["packet-json"])data.packet=JSON.parse(values["packet-json"]);
+    return print(request(method,data));
   }
   if (method === "message.send") {
     let row = request(method, { recipientId: id, body: values.body, key: values.key });

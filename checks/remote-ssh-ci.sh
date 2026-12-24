@@ -11,9 +11,11 @@ pid2=
 task=
 local_task=
 local_state=
+peer_state=
 remote_job=
 remote_node=
 cleanup() {
+  if [[ -n "$peer_state" ]]; then UWA_STATE_DIR="$peer_state" node cli.cjs service stop >/dev/null 2>&1 || true; fi
   if [[ -n "$local_state" ]]; then
     if [[ -n "$local_task" ]]; then UWA_STATE_DIR="$local_state" node cli.cjs bot stop "$local_task" >/dev/null 2>&1 || true; fi
     sleep 1
@@ -341,6 +343,10 @@ process.stdin.setEncoding("utf8").on("data",v=>prompt+=v).on("end",()=>{
     if(uwa("message","send",peer.id,"--body","PEER_FIRST","--key","remote-peer-first").id!==m.id)throw Error("duplicate");
     const n=uwa("message","send",peer.id,"--body","PEER_SECOND","--key","remote-peer-second");
     reply(uwa("message","wait",m.id).result+" "+uwa("message","wait",n.id).result);
+  }else if(prompt.includes("PEER_CROSS_")){
+    const body=prompt.match(/PEER_CROSS_[A-Z]+/)[0];
+    fs.appendFileSync("peer-order",body+"\n");
+    reply("CROSS_REPLY_"+body);
   }else if(prompt.includes("PEER_FIRST")||prompt.includes("PEER_SECOND")){
     const payload=prompt.includes("PEER_SECOND")?"second":"first";
     fs.appendFileSync("primary-order",payload+"\n");
@@ -555,6 +561,8 @@ assert view==result("primary-after-restart")
 assert (Path(sys.argv[2])/"primary-order").read_text()=="busy-start\nbusy-end\nfirst\nsecond\n"
 PYCODE
 echo "PASS: actual verified remote primary lookup, pinned start, same-node peer FIFO, receipt linkage, alias/restart dedup, same-root/same-ID cross-node isolation"
+
+source checks/peer-ssh-scenario.sh
 
 cat > "$temp/bin/opencode" <<'EOF'
 #!/usr/bin/env node
