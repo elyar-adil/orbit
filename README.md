@@ -170,3 +170,16 @@ uwa delegate waiters
 The local executor listens for a file-change notification after a durable SQLite event commits; a bounded reconciliation interval handles missed signals. `delegate wait` sleeps waiting on the same signal without repeated model calls. A stale parent lease leaves the durable wait relationship and event history visible as unconfirmed; it is **not** automatically replayed. Reattaching or waking the actual model session after parent-process restart is still a pending requirement.
 
 Reliability controls: `uwa delegate cancel ID` requests cancellation; a queued request is cancelled without dispatch, a running worker remains cancelling until its exit is observed. `uwa delegate retry ID --key NEW_KEY` creates a linked attempt only for known failed/cancelled work, with the same original owner-approved verification command and within the same active parent budget. Unknown state blocks retry and further dispatch until reconciliation. Per-child wall time is bounded to five minutes and verification to two minutes. Provider token/cost budgets are not yet enforced and must not be represented as known. The desktop Stop action likewise waits for process exit or reports unknown rather than assuming success.
+
+### External Agent acceptance (ORB-084)
+
+The repo ships [uwa-cli Skill](skills/uwa-cli/SKILL.md). Local named parent runs with delegation enabled receive the same guide and the task-bound CLI shim. No provider subscription or authentication is changed. The acceptance harness must be run on a machine with two distinct already-installed and authenticated supported engines:
+
+```sh
+# Read-only prerequisite check (no inference):
+node checks/providers.cjs --parent codex --worker opencode
+# Explicit opt-in: actual engine calls may consume your quota.
+node checks/providers.cjs --parent codex --worker opencode --run-real
+```
+
+The harness creates an isolated fixture and service DB, asks only A to coordinate a fix by B, verifies the actual diff, SHA and check exit code and that A reports the evidence, and leaves artifacts for inspection. It does not touch a real project or push. The test checks provider versions but does not assume authenticated status until a real run succeeds. Production provider sandbox access and OS isolation must be independently verified; do not disable a provider sandbox for the CLI.

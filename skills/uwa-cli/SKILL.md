@@ -1,0 +1,35 @@
+---
+name: uwa-cli
+description: Use Uwa's task-bound CLI to discover other Uwa Bots, exchange durable messages, or delegate an explicitly authorized local development task and obtain verified results. Use only inside a named Uwa Bot run; do not substitute owner access or simulated keyboard commands.
+---
+
+# Uwa CLI
+
+All commands print one JSON value to stdout. Read the exit code and state, not a Bot's claim of success. Start by calling `uwa bot whoami` to verify the current task-bound identity, then `uwa bot discover` to find peer IDs and capabilities. Use stable IDs rather than names as targets. If identity or discovery fails, report the blocker; never unset or expose the task credential, obtain owner access, change service files, or disable the provider sandbox to work around it.
+
+## Messages
+
+```sh
+uwa message send <peer-id> --body "Specific request or update" --key <stable-key>
+uwa message inbox
+uwa message ack <message-id>
+uwa message fail <message-id> --reason "Reason"
+uwa message get <message-id>
+```
+
+Use a unique stable key per intended message and the same key if transport is uncertain. A received receipt confirms delivery only; it does not launch or verify code. Acknowledge only messages actually received.
+
+## Delegation
+
+Only delegate when the owner enabled it for the current run and supplied the exact verification argv. Pick an appropriate peer, give a bounded task and acceptance criteria, and run:
+
+```sh
+uwa delegate create <peer-id> --body "Task, scope, acceptance criteria" --key <stable-key> --check-json '["npm","test"]'
+uwa delegate wait <delegation-id>
+```
+
+Replace the example argv with the exact owner-approved array provided in your prompt. The worker operates in a detached clone of the parent's committed HEAD, not the parent's unsaved edits. Wait for the durable result (the CLI sleeps until a change, without repeatedly calling the model). Report the actual state, worker ID, base and HEAD SHA, diff/diff SHA256, command and exit code; do not imply the patch is merged. The returned workspace can be reviewed; never merge, push, or apply it without the user's authorization.
+
+Use `uwa delegate get ID`, `uwa delegate events ID`, `uwa delegate list`, or `uwa delegate waiters` to inspect state. `uwa delegate cancel ID` requests cancellation; wait for a confirmed terminal state. Retry only a known failed/cancelled attempt within this parent's authorized budget with `uwa delegate retry ID --key NEW_KEY`; reuse that key only for the same retry. If state is unknown, reconcile the actual workspace and process first; do not repeat an unconfirmed side effect. Depth is one, one child at a time, four total attempts per parent. Do not initiate a new model session to bypass these limits.
+
+Current Uwa local preview does not isolate arbitrary malicious code running with the same OS user, does not grant permission to read other Bots' private data, and does not support remote delegation or automatic parent-model restart. Respect all existing provider permissions and any owner restrictions.

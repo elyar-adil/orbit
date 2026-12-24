@@ -16,6 +16,7 @@ node = "node.exe" if sys.platform == "win32" else "node"
 shutil.copy2(shutil.which(node), dest / node)
 for name in ["sidecar.cjs", "ssh.cjs", "local.cjs", "backend.cjs", "projects.cjs", "bots.cjs", "service.cjs", "delegations.cjs", "cli.cjs", "worker.py"]:
     shutil.copy2(name, dest)
+shutil.copytree("skills", dest / "skills")
 pty = dest / module
 pty.mkdir(parents=True)
 shutil.copytree(module / "lib", pty / "lib")

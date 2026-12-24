@@ -53,6 +53,7 @@ with tempfile.TemporaryDirectory() as d:
     for name in ['package.json','main.cjs','preload.cjs','ssh.cjs','local.cjs','backend.cjs','projects.cjs','bots.cjs','service.cjs','delegations.cjs','cli.cjs','worker.py']:
         shutil.copy(name,app)
     shutil.copytree('dist',app/'dist')
+    shutil.copytree('skills',app/'skills')
     src=Path('node_modules/node-pty')
     dest=app/src
     shutil.copytree(src/'lib',dest/'lib')
