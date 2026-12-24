@@ -65,7 +65,7 @@ function command({ target, root, port, binding }, interactive = false, args = []
 
 function request(q) {
   if (q.op === "service") return require("./service.cjs").service(q.method, q.data);
-  const primaryOps={remotePrimaryCatalog:"catalog",remotePrimaryView:"view",remotePrimaryEnqueue:"enqueue",
+  const primaryOps={remotePrimaryCatalog:"catalog",remoteTaskCreate:"task-create",remotePrimaryView:"view",remotePrimaryEnqueue:"enqueue",
     remotePrimaryWithdraw:"withdraw",remotePrimaryStop:"stop",remotePrimaryResume:"resume"};
   if (Object.hasOwn(primaryOps,q.op)) {
     const binding=q.binding,verb=primaryOps[q.op];
@@ -76,6 +76,7 @@ function request(q) {
       throw Error("Observed remote Bot and primary identity required");
     const args=verb==="catalog"?["session","catalog"]:["session",verb,q.primaryId,"--bot="+q.botId];
     args.push("--binding-json="+JSON.stringify(binding));
+    if(verb==="task-create")args.push("--key="+q.requestKey);
     if(verb==="enqueue")args.push("--body="+q.body,"--key="+q.requestKey);
     if(["withdraw","stop"].includes(verb))args.push("--queue-id="+q.queueId);
     return require("./remote-daemon.cjs").remoteRpc(q.target,q.port,args,binding.nodeId).then(response=>{
@@ -85,6 +86,11 @@ function request(q) {
         if(!view?.binding||["nodeId","root","repoRoot","base","branch"].some(field=>view.binding[field]!==binding[field]) ||
           (verb==="view" && (view.id!==q.primaryId||view.botId!==q.botId)))
           throw Error("Remote primary identity mismatch");
+      }else if(verb==="task-create"){
+        if(view?.primaryId!==q.primaryId||view.botId!==q.botId||view.nodeId!==binding.nodeId||
+          view.root!==binding.root||view.requestKey!==q.requestKey||typeof view.id!=="string"||
+          !view.binding||["nodeId","root","repoRoot","base","branch"].some(field=>view.binding[field]!==binding[field])||!["created","rejected"].includes(view.state))
+          throw Error("Remote task creation acknowledgement mismatch");
       }else if(verb==="resume"){
         if(view?.id!==q.primaryId||!view.resumed)throw Error("Remote primary resume acknowledgement mismatch");
       }else if(view?.sessionId!==q.primaryId||view.botId!==q.botId||view.nodeId!==binding.nodeId||view.root!==binding.root||

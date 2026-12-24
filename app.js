@@ -1703,6 +1703,34 @@ async function readRemotePrimaryCatalog(p){
   }catch(error){remotePrimaryCatalogs.set(id,{error:String(error.message||error)});}
   if(current===p){records(p);paint();}
 }
+const remoteCreates=new Set();
+const remoteCreateKey=(p,bot)=>"uwa.remote.task-create:"+JSON.stringify([p.binding.nodeId,p.binding.root,bot.id,bot.primaryId]);
+async function createRemoteTask(p,bot){
+  const catalogKey=remoteCatalogKey(p);
+  if(!remotePrimaryReady(p)||!remotePrimaryCatalogs.get(catalogKey)?.catalog?.bots.some(x=>x.id===bot.id&&x.primaryId===bot.primaryId))return notice("请重新读取已验证的远端 Bot 目录");
+  const storageKey=remoteCreateKey(p,bot);
+  if(remoteCreates.has(storageKey))return;
+  let intent;
+  try{
+    intent=JSON.parse(localStorage.getItem(storageKey)||"null");
+    if(!intent){
+      intent={key:"ssh-task:"+crypto.randomUUID(),binding:{...p.binding}};
+      localStorage.setItem(storageKey,JSON.stringify(intent));
+    }
+    if(intent.binding.nodeId!==p.binding.nodeId||intent.binding.root!==p.binding.root)throw Error("任务创建请求身份不匹配");
+  }catch(error){return notice("无法保存或核对新任务："+error.message);}
+  remoteCreates.add(storageKey);records(p);
+  try{
+    const result=await api({...remoteSnapshot(p),binding:intent.binding},"remoteTaskCreate",{primaryId:bot.primaryId,botId:bot.id,requestKey:intent.key});
+    localStorage.removeItem(storageKey);
+    if(result.state==="rejected"){notice("旧基线上的任务未创建。确认新基线后可新建任务。");return;}
+    if(remoteCatalogKey(p)!==catalogKey)return;
+    await readRemotePrimaryCatalog(p);
+    const observed=remotePrimaryCatalogs.get(catalogKey)?.catalog?.bots.find(x=>x.id===bot.id&&x.primaryId===bot.primaryId);
+    if(observed?.tasks?.some(t=>t.id===result.id))openRemotePrimary(p,observed,result.id);
+  }catch(error){notice("任务创建未确认，请核对同一请求："+error.message);}
+  finally{remoteCreates.delete(storageKey);if(current===p){records(p);paint();}}
+}
 function remotePrimarySection(p,box,control){
   if(!p.target)return;
   const heading=row(box,"sidebar-section-heading remote-primary-heading");
@@ -1741,32 +1769,46 @@ function remotePrimarySection(p,box,control){
     const label=el("div",identity);label.className="botName";el("u",label,bot.name);
     label.title=bot.name;
     const meta=row(identity,"bot-card-meta");small(meta,(engines[bot.agent]||bot.agent)+" · SSH").className="bot-meta-label";
+    const createKey=remoteCreateKey(p,bot);
+    let pending=false;try{pending=!!localStorage.getItem(createKey)}catch{}
+    const add=control(btn(head,pending?"rotate-cw":"plus","",()=>void createRemoteTask(p,bot)),bot.primaryId,"remote-task-create");
+    add.className="newThread";add.disabled=remoteCreates.has(createKey);
+    add.title=pending?"核对同一任务创建请求":"新建远端独立任务";add.setAttribute("aria-label",bot.name+" · "+add.title);
     const threads=el("div",card);threads.className="card-threads";
     const line=row(threads,"threadLine primary-thread");
     const open=control(btn(line,"message-circle","主会话",()=>openRemotePrimary(p,bot)),bot.primaryId,"remote-primary");
-    open.className="thread"+(active?.remotePrimaryId===bot.primaryId&&active?.remoteIdentity===id?" active":"");
+    open.className="thread"+(active?.remoteSessionId===bot.primaryId&&active?.remoteIdentity===id?" active":"");
     open.setAttribute("aria-label",bot.name+" · 远端主会话");
     open.title="打开此节点的实际主会话";
+    for(const t of bot.tasks||[]){
+      const taskLine=row(threads,"threadLine remote-task-thread");
+      const name="独立任务 "+t.id.slice(0,6)+" · "+new Date(t.created).toLocaleTimeString([], {hour:"2-digit",minute:"2-digit",hour12:false});
+      const thread=control(btn(taskLine,"list-todo",name,()=>openRemotePrimary(p,bot,t.id)),t.id,"remote-task");
+      thread.className="thread"+(active?.remoteSessionId===t.id&&active?.remoteIdentity===id?" active":"");
+      thread.title=name+" · "+new Date(t.created).toLocaleString()+" · "+t.id;taskLine.dataset.remoteTaskId=t.id;
+    }
   }
 }
 function remoteStatus(value){
   return {pending:"等待处理",queued:"排队",running:"运行中",cancelling:"取消中",completed:"已完成",unknown:"状态未知",failed:"失败",cancelled:"已取消",received:"已接收",blocked:"基线已变化",withdrawn:"已撤回",rejected:"未接收"}[value]||String(value||"未知");
 }
-function openRemotePrimary(p,bot){
+function openRemotePrimary(p,bot,sessionId=bot.primaryId){
+  const isTask=sessionId!==bot.primaryId,label=isTask?"独立任务":"主会话";
+  const contextTitle=label+(isTask?" "+sessionId.slice(0,6):"");
   if(!remotePrimaryReady(p))return notice("SSH 节点未固定，请重新连接");
   const id=remoteCatalogKey(p),catalog=remotePrimaryCatalogs.get(id)?.catalog;
-  if(!catalog?.bots.some(x=>x.id===bot.id&&x.primaryId===bot.primaryId))
+  if(!catalog?.bots.some(x=>x.id===bot.id&&x.primaryId===bot.primaryId&&(!isTask||x.tasks?.some(t=>t.id===sessionId))))
     return notice("远端主会话目录已过期，请重新读取");
-  let t=tasks.find(x=>x.remotePrimaryId===bot.primaryId&&x.remoteNode===p.binding.nodeId&&x.remoteRoot===p.binding.root);
+  let t=tasks.find(x=>x.remoteSessionId===sessionId&&x.remoteNode===p.binding.nodeId&&x.remoteRoot===p.binding.root);
   if(t){if(t.remoteIdentity!==id)t.invalidate?.();t.remoteIdentity=id;t.remoteSnapshot=remoteSnapshot(p);show(p,t);void t.refresh();return;}
-  t=task(bot.name+" · SSH 主会话","message-circle");
-  t.remotePrimaryId=bot.primaryId;t.remoteNode=p.binding.nodeId;t.remoteRoot=p.binding.root;
+  t=task(bot.name+" · SSH "+contextTitle,isTask?"list-todo":"message-circle");
+  t.remotePrimaryId=bot.primaryId;t.remoteSessionId=sessionId;t.remoteNode=p.binding.nodeId;t.remoteRoot=p.binding.root;
   t.remoteIdentity=id;t.remoteSnapshot=remoteSnapshot(p);
   t.bar.hidden=true; // The scoped tab already owns its close action.
   t.surface.classList.add("remote-primary-view");
   const header=row(t.surface,"remote-primary-view-heading");
   const heading=el("div",header);
-  el("strong",heading,bot.name+" · 主会话");
+  el("strong",heading,bot.name+" · "+contextTitle);
   small(heading,"SSH 节点 "+p.binding.nodeId.slice(0,8)+" · "+p.binding.root);
   el("b",header);
   const refresh=btn(header,"refresh-cw","刷新",()=>void t.refresh());
@@ -1776,14 +1818,14 @@ function openRemotePrimary(p,bot){
   const footer=el("div",t.surface);footer.className="remote-primary-footer remote-primary-composer";
   const composerLabel=el("small",footer,"正在验证远端身份，发送暂不可用");
   const input=el("textarea",footer);input.rows=2;input.placeholder="给 "+bot.name+" 发送消息…";input.disabled=true;
-  input.setAttribute("aria-label","远端主会话消息");
+  input.setAttribute("aria-label","远端"+label+"消息");
   const actions=row(footer,"remote-primary-actions");
-  const detail=small(actions,"远端持久队列 · 独立远端任务创建尚未启用");
+  const detail=small(actions,isTask?"远端持久队列 · 独立上下文":"远端持久队列 · 唯一主会话");
   el("b",actions);
   const retryWithdraw=btn(actions,"rotate-cw","核对撤回",()=>void queueAction("Withdraw",{id:persisted.withdraw.id},true));retryWithdraw.hidden=true;
   const retry=btn(actions,"rotate-cw","核对同一请求",()=>void submit(true));retry.hidden=true;
   const send=btn(actions,"arrow-up","发送",()=>void submit(false));send.disabled=true;
-  const draftKey="uwa.remote.primary:"+JSON.stringify([t.remoteNode,t.remoteRoot,bot.id,bot.primaryId]);
+  const draftKey="uwa.remote.primary:"+JSON.stringify([t.remoteNode,t.remoteRoot,bot.id,sessionId]);
   let persisted={draft:"",intent:null,withdraw:null,restored:[]},storageOk=true;
   try{
     const raw=localStorage.getItem(draftKey);
@@ -1809,7 +1851,7 @@ function openRemotePrimary(p,bot){
     retry.disabled=!verified||!currentBinding||sending||!storageOk;
     composerLabel.textContent=persisted.intent?"发送确认未完成；仅可核对同一请求，不会生成新的发送。":
       persisted.withdraw?"撤回结果未确认；核对原请求可恢复正文。":
-      !verified||!currentBinding?"SSH 主会话未验证，发送已禁用":
+      !verified||!currentBinding?"SSH "+label+"未验证，发送已禁用":
       "消息提交到此节点的持久队列；关闭窗口不会取消已接受的请求。";
     send.title=send.disabled?"先核对连接、草稿及上一次发送":"提交远端持久队列";
   }
@@ -1829,7 +1871,7 @@ function openRemotePrimary(p,bot){
     sending=true;controls();
     try{
       const snapshot={...t.remoteSnapshot,root:intent.binding.root,binding:intent.binding};
-      const accepted=await api(snapshot,"remotePrimaryEnqueue",{primaryId:bot.primaryId,botId:bot.id,body:intent.body,requestKey:intent.key});
+      const accepted=await api(snapshot,"remotePrimaryEnqueue",{primaryId:sessionId,botId:bot.id,body:intent.body,requestKey:intent.key});
       if(accepted.requestKey!==intent.key)throw Error("远端确认不匹配");
       if(disposed)return; // Reopened pane owns the persisted intent; do not overwrite its draft.
       if(accepted.state==="rejected"){
@@ -1861,13 +1903,13 @@ function openRemotePrimary(p,bot){
     if(!verified||sending||remoteCatalogKey(t.p)!==t.remoteIdentity)return;
     if(verb==="Withdraw"){
       if(!reconcile){
-        if(persisted.withdraw||persisted.intent||!confirm("撤回尚未开始的消息？正文将返回此主会话草稿。"))return;
+        if(persisted.withdraw||persisted.intent||!confirm("撤回尚未开始的消息？正文将返回此"+label+"草稿。"))return;
         if(!save({...persisted,withdraw:{id:entry.id}}))return;
       }else if(persisted.withdraw?.id!==entry.id)return;
     }
     sending=true;controls();
     try{
-      const result=await api(t.remoteSnapshot,"remotePrimary"+verb,{primaryId:bot.primaryId,botId:bot.id,queueId:entry?.id});
+      const result=await api(t.remoteSnapshot,"remotePrimary"+verb,{primaryId:sessionId,botId:bot.id,queueId:entry?.id});
       if(disposed)return;
       if(verb==="Withdraw"){
         const draft=persisted.restored.includes(result.id)?input.value:input.value?input.value+"\n\n"+result.body:result.body;
@@ -1911,21 +1953,21 @@ function openRemotePrimary(p,bot){
     const token=++generation,snapshot=t.remoteSnapshot;
     if(remoteCatalogKey(t.p)!==t.remoteIdentity){
       verified=false;log.replaceChildren();queuePane.replaceChildren();queuePane.hidden=true;
-      status.textContent="工作区基线已更新，请从当前远端目录重新打开主会话。";controls();return;
+      status.textContent="工作区基线已更新，请从当前远端目录重新打开"+label+"。";controls();return;
     }
     refreshing=true;refresh.disabled=true;
     if(!quiet)status.textContent="正在核对远端身份与读取真实历史…";
     try{
-      const result=await api(snapshot,"remotePrimaryView",{primaryId:bot.primaryId,botId:bot.id});
+      const result=await api(snapshot,"remotePrimaryView",{primaryId:sessionId,botId:bot.id});
       if(disposed||token!==generation)return;
-      if(remoteCatalogKey(t.p)!==t.remoteIdentity||remoteCatalogKey(snapshot)!==t.remoteIdentity){verified=false;log.replaceChildren();queuePane.replaceChildren();queuePane.hidden=true;status.textContent="工作区已变化，请重新打开主会话。";controls();return;}
+      if(remoteCatalogKey(t.p)!==t.remoteIdentity||remoteCatalogKey(snapshot)!==t.remoteIdentity){verified=false;log.replaceChildren();queuePane.replaceChildren();queuePane.hidden=true;status.textContent="工作区已变化，请重新打开"+label+"。";controls();return;}
       verified=result.canSend===true;
       renderQueue(result);controls();
-      status.textContent="读取于 "+new Date().toLocaleTimeString()+" · 最近 "+result.limit+" 条用户记录与 "+result.limit+" 条 Bot 来信；历史保留在远端";
+      status.textContent="读取于 "+new Date().toLocaleTimeString()+" · 最近 "+result.limit+" 条用户记录"+(isTask?"；Bot 来信进入主会话":"与 "+result.limit+" 条 Bot 来信")+"；历史保留在远端";
       const beforeTop=log.scrollTop,atBottom=log.scrollHeight-log.clientHeight-log.scrollTop<50;
       log.replaceChildren();
       const entries=[...result.turns.map(turn=>({kind:"owner",time:turn.started,row:turn})),...result.messages.map(message=>({kind:"peer",time:message.created,row:message}))].sort((a,b)=>a.time-b.time);
-      if(!entries.length)el("div",log,"此主会话暂无消息").className="remote-primary-empty";
+      if(!entries.length)el("div",log,"此"+label+"暂无消息").className="remote-primary-empty";
       for(const entry of entries){
         const r=entry.row,article=el("div",log);
         article.className="remote-primary-message "+entry.kind;
@@ -1933,7 +1975,8 @@ function openRemotePrimary(p,bot){
         el("div",article,r.body||"");
         const receipt=el("div",article);
         receipt.className="remote-primary-receipt";
-        small(receipt,remoteStatus(r.state));
+        const state=small(receipt,remoteStatus(r.state));
+        const runId=entry.kind==="peer"?r.taskId:r.id;if(runId)state.title="执行 ID · "+runId;
         if(r.result)el("div",receipt,r.result);
         if(r.error||r.reason)el("div",receipt,r.error||r.reason);
         if(r.clipped?.length)small(receipt,"内容过长，当前只显示开头；原记录保留在远端。");
@@ -1942,7 +1985,7 @@ function openRemotePrimary(p,bot){
     }catch(error){
       if(!disposed&&token===generation){
         verified=false;log.replaceChildren();queuePane.replaceChildren();queuePane.hidden=true;controls();
-        status.textContent="SSH 主会话不可用："+String(error.message||error);
+        status.textContent="SSH "+label+"不可用："+String(error.message||error);
         remotePrimaryCatalogs.set(t.remoteIdentity,{error:String(error.message||error)});
         if(current===t.p)records(t.p);
       }

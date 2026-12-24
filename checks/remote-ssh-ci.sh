@@ -328,7 +328,7 @@ process.stdin.setEncoding("utf8").on("data",v=>prompt+=v).on("end",()=>{
     const body=prompt.split("Current owner message:\n").at(-1).split("\n\nUwa")[0].trim();
     fs.appendFileSync("gui-order","start:"+body+"\n");
     const done=()=>{fs.appendFileSync("gui-order","done:"+body+"\n");reply("GUI_REPLY_"+body);};
-    if(body==="GUI_HOLD"||body==="GUI_STOP"){
+    if(body==="GUI_HOLD"||body==="GUI_STOP"||body==="GUI_TASK_HOLD"){
       const timer=setInterval(()=>{if(fs.existsSync("release-"+body)){clearInterval(timer);done();}},70);
     }else if(body==="GUI_FAIL"){setTimeout(()=>{console.error("fixture failure");process.exitCode=4;},800);}
     else done();
@@ -457,10 +457,15 @@ if(q.method==="rpc"&&q.argv?.[0]==="session"&&q.argv?.[1]==="enqueue"&&q.argv.in
   const answer=JSON.parse(result.stdout.toString());
   if(answer.value?.result?.id){fs.writeFileSync(process.env.UWA_GUI_LOST_ACK,answer.value.result.id);process.stderr.write("fixture lost GUI enqueue acknowledgement\n");process.exit(255);}
 }
+if(q.method==="rpc"&&q.argv?.[0]==="session"&&q.argv?.[1]==="task-create"&&result.status===0&&!fs.existsSync(process.env.UWA_GUI_TASK_ACK)){
+  const answer=JSON.parse(result.stdout.toString());
+  if(answer.value?.result?.id){fs.writeFileSync(process.env.UWA_GUI_TASK_ACK,answer.value.result.id);process.stderr.write("fixture lost GUI task creation acknowledgement\n");process.exit(255);}
+}
 process.stdout.write(result.stdout||"");process.stderr.write(result.stderr||"");process.exit(result.status??1);
 NODE
   chmod 700 "$temp/gui-loss-bin/ssh"
   export UWA_GUI_LOST_ACK="$temp/gui-lost-ack"
+  export UWA_GUI_TASK_ACK="$temp/gui-task-ack"
   export UWA_GUI_BEFORE_ACK="$temp/gui-before-ack"
   if [[ "${UWA_HEADLESS:-0}" == 1 ]]; then
     PATH="$temp/gui-loss-bin:$PATH" node_modules/.bin/electron --no-sandbox --headless --ozone-platform=headless --ozone-override-screen-size=1600,1000 checks/remote-primary-desktop.cjs
@@ -492,6 +497,37 @@ lines=(Path(sys.argv[2])/"gui-order").read_text().splitlines()
 assert lines.count("start:GUI_LOST_BEFORE")==1,lines
 PYCODE
   echo "PASS real SSH lost-before-admission negative receipt survives daemon restart, restored old Git, late exact-key replay and wrong-node rejection"
+  # The real remote independent context survives daemon restart and its
+  # transcript remains scoped even though both nodes share a Bot ID/root.
+  remote_task=$(cat "$temp/gui-task-ack")
+  node cli.cjs session view "$remote_task" --bot "$bot" --binding-json="$old_binding" --ssh uwa-ci-alias --node "$remote_node" > "$temp/remote-task-restart"
+  node cli.cjs session view "$primary_id" --bot "$bot" --binding-json="$old_binding" --ssh uwa-ci --node "$remote_node" > "$temp/remote-main-unchanged"
+  if node cli.cjs session view "$remote_task" --bot "$bot" --binding-json="$old_binding" --ssh uwa-ci-2 --node "$remote_node" > "$temp/remote-task-wrong-node"; then
+    echo "Wrong node accepted task view"; exit 1
+  fi
+  initial_binding=$(python3 -c 'import json,sys;print(json.dumps(json.load(open(sys.argv[1]))["binding1"]))' "$temp/remote-primary-desktop.json")
+  initial_base=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["binding1"]["base"])' "$temp/remote-primary-desktop.json")
+  node cli.cjs session task-create "$primary_id" --bot "$bot" --binding-json="$initial_binding" --key stale-create-real --ssh uwa-ci --node "$remote_node" > "$temp/remote-task-rejected"
+  git -C "$primary_root" reset --hard "$initial_base" >/dev/null
+  node cli.cjs session task-create "$primary_id" --bot "$bot" --binding-json="$initial_binding" --key stale-create-real --ssh uwa-ci-alias --node "$remote_node" > "$temp/remote-task-late-rejected"
+  node cli.cjs session catalog --binding-json="$initial_binding" --ssh uwa-ci --node "$remote_node" > "$temp/remote-task-catalog-restored"
+  git -C "$primary_root" reset --hard "$old_base" >/dev/null
+  python3 - "$temp" "$remote_task" "$primary_id" <<'PYCODE'
+import sys,json
+from pathlib import Path
+p=Path(sys.argv[1]);result=lambda n:json.loads((p/n).read_text())["result"]
+task=result("remote-task-restart");main=result("remote-main-unchanged")
+assert task["id"]==sys.argv[2] and task["primaryId"]==sys.argv[3] and task["kind"]=="task"
+assert [x["body"] for x in task["turns"]]==["GUI_TASK_ONE","GUI_TASK_HOLD","GUI_TASK_TWO"]
+assert [x["state"] for x in task["turns"]]==["completed","cancelled","completed"]
+assert all(x["origin"]=="desktop-remote-task" for x in task["turns"]) and not task["messages"]
+assert not any(x["body"].startswith("GUI_TASK") for x in main["turns"])
+assert result("remote-task-rejected")==result("remote-task-late-rejected")
+assert result("remote-task-rejected")["state"]=="rejected"
+bot=next(x for x in result("remote-task-catalog-restored")["bots"] if x["primaryId"]==sys.argv[3])
+assert [x["id"] for x in bot["tasks"]]==[sys.argv[2]]
+PYCODE
+  echo "PASS actual remote task catalog/transcript after daemon restart, wrong-node refusal, stale create tombstone survives Git restoration"
 fi
 node cli.cjs service stop --ssh uwa-ci-2 >/dev/null
 python3 - "$temp" "$primary_root" "$remote_node" "$remote_node2" <<'PYCODE'

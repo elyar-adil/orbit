@@ -9,7 +9,7 @@ const botContext = Object.hasOwn(process.env, "UWA_BOT_TOKEN")
 const expectedNode=process.env.UWA_EXPECTED_NODE;
 const request = (method, data) => service(method, data, {...botContext,...(expectedNode?{expectedNode}:{})});
 const usage =
-  "uwa bot create --name NAME --engine ENGINE [--memory TEXT] [--role ROLE] [--inbox-root DIR|off] [--inbox-model MODEL]\nuwa node list [--probe] | info [--ssh HOST --node ID]\nuwa workspace list | inspect --root DIR | read --root DIR --base SHA --path REL | status --root DIR --base SHA [--ssh HOST --node ID]\nuwa bot bind REMOTE_BOT_ID --ssh HOST --name NAME --root REMOTE_GIT_ROOT --base SHA\nuwa bot list | get ID | discover | whoami | start ID --root DIR --prompt TEXT [--background --key UNIQUE_KEY] [--ssh HOST --port PORT] [--allow-delegation --verify-json JSON_ARGV] | stop TASK_ID\nuwa service start | status | stop [--ssh HOST --port PORT]\nuwa bot update ID [--engine ENGINE] [--memory-policy manual|inject|off] [--inbox-root DIR|off] [--inbox-model MODEL]\nuwa memory list|search --scope personal|project|session|task [--bot ID --root DIR --task ID --query TEXT]\nuwa memory put --scope SCOPE --key KEY --body TEXT [--source LABEL --record ID --version N --bot ID --root DIR --task ID]\nuwa memory get|delete MEMORY_ID [--bot ID --version N]\nuwa worker get | cancel JOB_ID --ssh HOST --node NODE_ID\nuwa session list | primary BOT_ID --root DIR [--ssh HOST --node NODE_ID]\n  bot start ID --primary --root DIR --prompt TEXT uses the main conversation; default starts an isolated task\n  remote primary start also requires --primary-id SESSION_ID --background --key UNIQUE --ssh HOST --node NODE_ID\nuwa message send BOT_ID --body TEXT --key UNIQUE_KEY | inbox | list | get ID | wait ID | ack ID | fail ID --reason TEXT | dismiss ID\nuwa delegate create BOT_ID --body TEXT --key KEY --check-json JSON | get ID | wait ID | events ID | waiters | cancel ID | retry ID --key KEY | list";
+  "uwa bot create --name NAME --engine ENGINE [--memory TEXT] [--role ROLE] [--inbox-root DIR|off] [--inbox-model MODEL]\nuwa node list [--probe] | info [--ssh HOST --node ID]\nuwa workspace list | inspect --root DIR | read --root DIR --base SHA --path REL | status --root DIR --base SHA [--ssh HOST --node ID]\nuwa bot bind REMOTE_BOT_ID --ssh HOST --name NAME --root REMOTE_GIT_ROOT --base SHA\nuwa bot list | get ID | discover | whoami | start ID --root DIR --prompt TEXT [--background --key UNIQUE_KEY] [--ssh HOST --port PORT] [--allow-delegation --verify-json JSON_ARGV] | stop TASK_ID\nuwa service start | status | stop [--ssh HOST --port PORT]\nuwa bot update ID [--engine ENGINE] [--memory-policy manual|inject|off] [--inbox-root DIR|off] [--inbox-model MODEL]\nuwa memory list|search --scope personal|project|session|task [--bot ID --root DIR --task ID --query TEXT]\nuwa memory put --scope SCOPE --key KEY --body TEXT [--source LABEL --record ID --version N --bot ID --root DIR --task ID]\nuwa memory get|delete MEMORY_ID [--bot ID --version N]\nuwa worker get | cancel JOB_ID --ssh HOST --node NODE_ID\nuwa session list | primary BOT_ID --root DIR [--ssh HOST --node NODE_ID]\n  bot start ID --primary --root DIR --prompt TEXT uses the main conversation; default starts an isolated task\n  remote primary start also requires --primary-id SESSION_ID --background --key UNIQUE --ssh HOST --node NODE_ID\nuwa session task-create PRIMARY_ID --bot BOT_ID --binding-json JSON --key UNIQUE --ssh HOST --node NODE_ID\n  session catalog | view SESSION_ID | enqueue SESSION_ID | withdraw SESSION_ID | stop SESSION_ID | resume SESSION_ID use the pinned Git workspace binding\nuwa message send BOT_ID --body TEXT --key UNIQUE_KEY | inbox | list | get ID | wait ID | ack ID | fail ID --reason TEXT | dismiss ID\nuwa delegate create BOT_ID --body TEXT --key KEY --check-json JSON | get ID | wait ID | events ID | waiters | cancel ID | retry ID --key KEY | list";
 const print = (value) => process.stdout.write(JSON.stringify(value) + "\n");
 async function main() {
   const argv =
@@ -116,6 +116,7 @@ async function main() {
     "session.list": [],
     "session.primary": ["root", "ssh", "port", "node"],
     "session.catalog": ["binding-json", "ssh", "port", "node"],
+    "session.task-create": ["binding-json","bot","key","ssh","port","node"],
     "session.view": ["binding-json", "bot", "ssh", "port", "node"],
     "session.enqueue": ["binding-json","bot","body","key","ssh","port","node"],
     "session.withdraw": ["binding-json","bot","queue-id","ssh","port","node"],
@@ -156,6 +157,7 @@ async function main() {
     "bot.start",
     "session.primary",
     "session.view",
+    "session.task-create",
     "session.enqueue",
     "session.withdraw",
     "session.stop",
@@ -326,7 +328,7 @@ async function main() {
     }
   }
   if (values.ssh && !method.startsWith("service.")) {
-    if(["session.catalog","session.view","session.enqueue","session.withdraw","session.stop","session.resume"].includes(method)&&(!values.node||!values["binding-json"]))
+    if(["session.catalog","session.task-create","session.view","session.enqueue","session.withdraw","session.stop","session.resume"].includes(method)&&(!values.node||!values["binding-json"]))
       throw Error("Remote desktop primary view requires pinned --node and --binding-json");
     if((method==="session.primary" || values.primary) && (!values.node || !values.root?.startsWith("/")))
       throw Error("Remote primary requires pinned --node ID and an absolute remote --root");
@@ -460,9 +462,9 @@ async function main() {
         inboxModel: values["inbox-model"],
       }),
     );
-  if(["session.catalog","session.view","session.enqueue","session.withdraw","session.stop","session.resume"].includes(method)){
+  if(["session.catalog","session.task-create","session.view","session.enqueue","session.withdraw","session.stop","session.resume"].includes(method)){
     if(!values["binding-json"])throw Error("--binding-json is required");
-    const serviceMethod={"session.catalog":"primary.desktopCatalog","session.view":"primary.desktopView",
+    const serviceMethod={"session.catalog":"primary.desktopCatalog","session.task-create":"primary.desktopTaskCreate","session.view":"primary.desktopView",
       "session.enqueue":"primary.queueEnqueue","session.withdraw":"primary.queueWithdraw",
       "session.stop":"primary.queueStop","session.resume":"primary.queueResume"}[method];
     return print(request(serviceMethod,{binding:JSON.parse(values["binding-json"]),botId:values.bot,id,

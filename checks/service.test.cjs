@@ -1245,3 +1245,71 @@ test("remote primary owner queue persists FIFO, exact request identity, stale ad
     assert.throws(()=>service("primary.queueResume",currentScope),/unknown/);
   }finally{finishFresh({done:true,error:"fixture reconciled",exitCode:4});}
 });
+
+test("remote independent task creation and owner queue preserve one primary and isolated provider context",t=>{
+  const temp=fs.mkdtempSync(path.join(os.tmpdir(),"uwa-remote-task-")),prior=process.env.UWA_STATE_DIR;
+  const root=path.join(temp,"repo");fs.mkdirSync(root);
+  process.env.UWA_STATE_DIR=path.join(temp,"state");
+  t.after(()=>{if(prior===undefined)delete process.env.UWA_STATE_DIR;else process.env.UWA_STATE_DIR=prior;fs.rmSync(temp,{recursive:true,force:true});});
+  const git=(...args)=>require("node:child_process").execFileSync("git",["-C",root,...args],{encoding:"utf8",stdio:["ignore","pipe","pipe"]}).trim();
+  const commit=()=>git("-c","user.name=Fixture","-c","user.email=fixture@example.invalid","commit","--allow-empty","-qm","fixture");
+  git("init","-q","--initial-branch=main");commit();
+  const bot=service("bot.create",{name:"Task Context",agent:"opencode",inboxRoot:root});
+  const main=service("primary.ensure",{botId:bot.id,root});
+  const binding={nodeId:main.nodeId,root:fs.realpathSync(root),repoRoot:fs.realpathSync(root),base:git("rev-parse","HEAD"),branch:"main"};
+  const scope={id:main.id,botId:bot.id,binding};
+  const create=(key,b=binding)=>service("primary.desktopTaskCreate",{...scope,binding:b,key});
+  const a=create("create-a"),b=create("create-b");
+  assert(a.id!==b.id&&a.id!==main.id&&b.id!==main.id);
+  assert.deepEqual(create("create-a"),a);
+  assert.equal(service("primary.read",{botId:bot.id,root}).id,main.id);
+  const catalog=()=>service("primary.desktopCatalog",{binding}).bots.find(x=>x.id===bot.id);
+  assert.deepEqual(catalog().tasks.map(x=>x.id),[b.id,a.id]);
+  const taskScope={...scope,id:a.id};
+  assert.throws(()=>service("primary.desktopTaskCreate",{...taskScope,key:"nested"}),/registered primary/);
+  assert.throws(()=>service("primary.desktopView",{...taskScope,binding:{...binding,nodeId:"other"}}),/binding required/);
+  assert.throws(()=>service("primary.desktopView",{...taskScope,botId:"other"}),/identity mismatch/);
+  const enqueue=(s,key,body)=>service("primary.queueEnqueue",{...s,key,body});
+  const {trackedRun}=require("../service.cjs");
+  const primaryEntry=enqueue(scope,"main-turn","MAIN_PRIVATE");
+  const taskEntry=enqueue(taskScope,"task-turn","TASK_ONLY");
+  let emitMain;
+  const r=trackedRun(service("primary.queueNext"),()=>{},(q,emit)=>{emitMain=emit;assert.equal(q.session,undefined);return {kill(){}};});
+  try{
+    assert.equal(r.id,service("primary.desktopView",scope).queue[0].taskId);
+    assert.equal(service("primary.queueNext"),null);
+    assert.equal(service("primary.desktopView",taskScope).queue[0].id,taskEntry.id);
+  }finally{emitMain({session:"provider-primary"});emitMain({text:"MAIN_REPLY"});emitMain({done:true,exitCode:0});}
+  const next=service("primary.queueNext");
+  assert.equal(next.sessionId,a.id);assert.equal(next.origin,"desktop-remote-task");assert.equal(next.primary,false);
+  assert.throws(()=>trackedRun({...next,primaryQueueId:undefined},()=>{},()=>{throw Error("must not run")}),/verified durable queue/);
+  let emitTask;
+  const tr=trackedRun(next,()=>{},(q,emit)=>{emitTask=emit;assert.equal(q.session,undefined);assert(!q.prompt.includes("MAIN_PRIVATE"));return {kill(){}};});
+  emitTask({session:"provider-task"});emitTask({text:"TASK_REPLY"});emitTask({done:true,exitCode:0});
+  assert.equal(service("task.get",{id:tr.id}).sessionId,a.id);
+  assert.deepEqual(service("primary.desktopView",scope).turns.map(x=>x.body),["MAIN_PRIVATE"]);
+  assert.deepEqual(service("primary.desktopView",taskScope).turns.map(x=>x.body),["TASK_ONLY"]);
+  assert.equal(service("primary.desktopView",taskScope).messages.length,0);
+  enqueue(taskScope,"task-two","TASK_TWO");
+  let emitTwo;
+  const two=trackedRun(service("primary.queueNext"),()=>{},(q,emit)=>{emitTwo=emit;assert.equal(q.session,"provider-task");return {kill(){}};});
+  try{
+    const {DatabaseSync}=require("node:sqlite"),db=new DatabaseSync(path.join(process.env.UWA_STATE_DIR,"state.sqlite"));
+    db.prepare("UPDATE tasks SET updated=0 WHERE id=?").run(two.id);db.close();
+    assert.equal(service("primary.desktopView",taskScope).queue[0].state,"unknown");
+    assert.throws(()=>trackedRun({botId:bot.id,root,agent:"opencode",sessionId:main.id,primary:true,prompt:"DIRECT_BYPASS"},()=>{},()=>{throw Error("must not run")}),/active or unconfirmed remote owner execution/);
+    enqueue(scope,"main-after-unknown","WAIT");
+    assert.equal(service("primary.queueNext"),null);
+    assert.throws(()=>service("primary.queueResume",taskScope),/unknown/);
+  }finally{emitTwo({done:true,error:"fixture resolved",exitCode:4});}
+  commit();
+  const rejected=create("stale-create");
+  assert.equal(rejected.state,"rejected");
+  assert.equal(enqueue(taskScope,"stale-task-send","NEVER").state,"rejected");
+  git("reset","--hard",binding.base);
+  assert.deepEqual(create("stale-create"),rejected);
+  assert.equal(enqueue(taskScope,"stale-task-send","NEVER").state,"rejected");
+  assert.deepEqual(catalog().tasks.map(x=>x.id),[b.id,a.id]);
+  assert.throws(()=>service("primary.desktopView",{...taskScope,id:rejected.id}),/identity mismatch/);
+  assert.equal(service("primary.ensure",{botId:bot.id,root}).id,main.id);
+});

@@ -114,7 +114,7 @@ def process():
     if method == "rpc":
         argv = q.get("argv")
         allowed = {("bot", "create"), ("bot", "update"), ("bot", "list"), ("bot", "get"), ("bot", "whoami"),
-                   ("bot", "start"), ("bot", "stop"), ("session", "primary"), ("session", "catalog"), ("session", "view"), ("session", "enqueue"), ("session", "withdraw"), ("session", "stop"), ("session", "resume"), ("task", "list"), ("task", "get"), ("task", "events"),
+                   ("bot", "start"), ("bot", "stop"), ("session", "primary"), ("session", "catalog"), ("session", "task-create"), ("session", "view"), ("session", "enqueue"), ("session", "withdraw"), ("session", "stop"), ("session", "resume"), ("task", "list"), ("task", "get"), ("task", "events"),
                    ("worker", "start"), ("worker", "get"), ("worker", "cancel"), ("worker", "inspect"),
                    ("node", "info"), ("workspace", "inspect"), ("workspace", "read"), ("workspace", "status"),
                    ("memory", "list"), ("memory", "search"), ("memory", "put"), ("memory", "get"), ("memory", "delete")}
@@ -138,7 +138,7 @@ def process():
             raise ValueError("Pinned SSH node identity mismatch; refusing remote operation")
         if (argv[0] == "memory" or argv[:2] == ["bot","update"]) and not q.get("expectedNode"):
             raise ValueError("Remote memory/profile operations require pinned node identity")
-        if argv[:2] in (["session","catalog"],["session","view"],["session","enqueue"],["session","withdraw"],["session","stop"],["session","resume"]):
+        if argv[:2] in (["session","catalog"],["session","task-create"],["session","view"],["session","enqueue"],["session","withdraw"],["session","stop"],["session","resume"]):
             if not q.get("expectedNode") or not any(x.startswith("--binding-json=") for x in argv[2:]):
                 raise ValueError("Remote desktop primary operation requires pinned node and Git binding")
         primary_operation = argv[:2] == ["session", "primary"] or (argv[:2] == ["bot", "start"] and "--primary" in argv)

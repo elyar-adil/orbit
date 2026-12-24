@@ -11,8 +11,8 @@ dialog.showOpenDialog=async()=>({filePaths:[local],canceled:false});
 const {service}=require("../service.cjs");
 service("bot.import",{profiles:[{id:fixture.botId,name:"LocalSameId",agent:"opencode",inboxRoot:local}]});
 let finished=false;
-function finish(code,error){if(finished)return;finished=true;clearTimeout(timer);if(error){console.error(error);for(const name of ["GUI_HOLD","GUI_STOP"]){try{fs.writeFileSync(path.join(fixture.repo,"release-"+name),"fixture teardown")}catch{}}}fs.rmSync(root,{recursive:true,force:true});app.exit(code);}
-const timer=setTimeout(()=>finish(1,new Error("Remote primary GUI timeout")),200000);
+function finish(code,error){if(finished)return;finished=true;clearTimeout(timer);if(error){console.error(error);for(const name of ["GUI_HOLD","GUI_STOP","GUI_TASK_HOLD"]){try{fs.writeFileSync(path.join(fixture.repo,"release-"+name),"fixture teardown")}catch{}}}fs.rmSync(root,{recursive:true,force:true});app.exit(code);}
+const timer=setTimeout(()=>finish(1,new Error("Remote primary GUI timeout")),280000);
 app.on("browser-window-created",(_,w)=>{
   const c=w.webContents,js=async code=>{try{return await c.executeJavaScript(code)}catch(e){console.error("Failed renderer operation:",code.slice(0,500));throw e;}},literal=JSON.stringify;
   async function wait(code){
@@ -53,8 +53,8 @@ app.on("browser-window-created",(_,w)=>{
       assert.equal(await js(`${remoteCard}.dataset.remotePrimaryId`),fixture.primary1);
       assert(!await js("document.querySelector('.remote-primary-cards').innerText.includes('LocalSameId')"));
       assert.equal(await js(`${remoteCard}.querySelectorAll('.primary-thread').length`),1);
-      assert(!await js(`${remoteCard}.querySelector('.newThread,.removeThread')`));
-      assert(await js("document.querySelector('#panes section:not([hidden]) .remote-primary-footer').innerText.includes('独立远端任务创建尚未启用')"));
+      assert(await js(`${remoteCard}.querySelector('.newThread') && !${remoteCard}.querySelector('.removeThread')`));
+      assert(await js("document.querySelector('#panes section:not([hidden]) .remote-primary-footer').innerText.includes('唯一主会话')"));
       await wait("!document.querySelector('#panes section:not([hidden]) textarea').disabled");
       assert(!await js("document.querySelector('#panes section:not([hidden]) .remote-primary-log').innerText.includes('LOCAL_OLD_PRIVATE')"));
       assert(await js("document.querySelector('#panes section:not([hidden]) .remote-primary-log').innerText.includes('RemoteSender → RemoteFixture')"));
@@ -183,11 +183,62 @@ app.on("browser-window-created",(_,w)=>{
       await connect("uwa-ci-alias");await openRemote();
       await wait("document.querySelector('#panes section:not([hidden]) .remote-primary-log').innerText.includes('REMOTE_REPLY_second')");
       assert.equal(await js("document.querySelectorAll('#panes .remote-primary-view').length"),1);
+      // Losing the actual create response is reconciled by a persisted
+      // exact key; it must not create a second independent task.
+      await js(`${remoteCard}.querySelector('.newThread').click()`);
+      await wait(`!!${remoteCard}.querySelector('.newThread[title="核对同一任务创建请求"]:not(:disabled)')`);
+      assert(fs.existsSync(process.env.UWA_GUI_TASK_ACK));
+      const createReload=new Promise(resolve=>c.once("did-finish-load",resolve));c.reload();await createReload;
+      await wait(`document.querySelector('#connection').title.includes(${literal(fixture.node1)})`);
+      await openRemote();
+      await wait(`!!${remoteCard}.querySelector('.newThread[title="核对同一任务创建请求"]:not(:disabled)')`);
+      await js(`${remoteCard}.querySelector('.newThread').click()`);
+      await wait(`document.querySelector('${pane} .remote-primary-view-heading strong').innerText.includes('独立任务')`);
+      assert.equal(await js(`${remoteCard}.querySelectorAll('.primary-thread').length`),1);
+      assert.equal(await js(`${remoteCard}.querySelectorAll('.remote-task-thread').length`),1);
+      const taskId=await js(`${remoteCard}.querySelector('.remote-task-thread').dataset.remoteTaskId`);
+      assert(taskId&&taskId!==fixture.primary1);
+      assert(await js(`${remoteCard}.querySelector(".remote-task-thread").innerText.includes(${literal(taskId.slice(0,6))})`));
+      await wait(`document.querySelector('${pane} .remote-primary-status').innerText.includes("Bot 来信进入主会话")`);
+      const taskInput=pane+" textarea[aria-label=远端独立任务消息]";
+      const sendTask=async text=>{
+        await wait(`!document.querySelector(${literal(taskInput)}).disabled`);
+        await js(`{const x=document.querySelector(${literal(taskInput)});x.value=${literal(text)};x.dispatchEvent(new Event("input",{bubbles:true}));}`);
+        await wait(`!document.querySelector('${pane} .remote-primary-actions button:last-child').disabled`);
+        await js(`document.querySelector('${pane} .remote-primary-actions button:last-child').click()`);
+      };
+      await wait(`document.querySelector('${pane} .remote-primary-log').innerText.includes('暂无消息')`);
+      assert(!await js(`document.querySelector('${pane} .remote-primary-log').innerText.includes('REMOTE_REPLY')`));
+      await sendTask("GUI_TASK_ONE");await reply("GUI_TASK_ONE");
+      await sendTask("GUI_TASK_HOLD");
+      await wait(`document.querySelector('${pane} .remote-queue-row[data-state=running]')?.innerText.includes('GUI_TASK_HOLD')`);
+      await sendTask("GUI_TASK_TWO");await queueCount(1);
+      if(process.env.UWA_REMOTE_PRIMARY_SHOTS){
+        w.setContentSize(1360,880);await wait("innerWidth===1360&&innerHeight===880");
+        await js("new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>r(true))))");
+        fs.writeFileSync(path.join(process.env.UWA_REMOTE_PRIMARY_SHOTS,"uwa-ssh-independent-task.png"),(await c.capturePage()).toPNG());
+      }
+      await js(`${remoteCard}.querySelector('.primary-thread .thread').click()`);
+      await wait(`document.querySelector('${pane} .remote-primary-log').innerText.includes('REMOTE_REPLY_second')`);
+      assert(!await js(`document.querySelector('${pane} .remote-primary-log').innerText.includes('GUI_TASK')`));
+      await js(`${remoteCard}.querySelector('.remote-task-thread .thread').click()`);
+      await wait(`document.querySelector('${pane} .remote-queue-row[data-state=running]')?.innerText.includes('GUI_TASK_HOLD')`);
+      await js(`document.querySelector('${pane} .remote-queue-row[data-state=running] button').click()`);
+      await wait(`document.querySelector('${pane} .remote-queue-pause')!==null`);
+      await wait(`!!document.querySelector('${pane} .remote-queue-title button')&&!document.querySelector('${pane} .remote-queue-title button').disabled`);
+      await js(`document.querySelector('${pane} .remote-queue-title button').click()`);
+      await reply("GUI_TASK_TWO");
+      assert(!await js(`document.querySelector('${pane} .remote-primary-log').innerText.includes('REMOTE_REPLY')`));
+      await js(`${remoteCard}.querySelector('.primary-thread .thread').click()`);
+      await wait(`document.querySelector('${pane} .remote-primary-log').innerText.includes('REMOTE_REPLY_second')`);
+      assert(!await js(`document.querySelector('${pane} .remote-primary-log').innerText.includes('GUI_TASK')`));
+      console.log("PASS remote independent task creation lost response/reload, exactly one primary, separate transcript, durable queue and task stop/resume");
       await connect("uwa-ci-2");
       await wait(`document.querySelector('#connection').title.includes(${literal(fixture.node2)})`);
       await openRemote();
       await wait("document.querySelector('#panes section:not([hidden]) .remote-primary-log').innerText.includes('暂无消息')");
       assert.equal(await js(`${remoteCard}.dataset.remotePrimaryId`),fixture.primary2);
+      assert.equal(await js(`${remoteCard}.querySelectorAll(".remote-task-thread").length`),0);
       assert.equal(await js(`document.querySelector(${literal(input())}).value`),"");
       assert(!await js("document.querySelector('#panes section:not([hidden]) .remote-primary-log').innerText.includes('REMOTE_REPLY')"));
       // Actual Git revision changed outside the product. Read must fail, no
