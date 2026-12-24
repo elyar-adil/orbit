@@ -38,7 +38,8 @@ function action(method, data) {
   if (method === "status")
     return { pid: process.pid, version: 1, active: handles.size, runtime };
   if (method === "stop") {
-    if (data?.runtime && data.runtime !== runtime) throw Error("Daemon runtime version mismatch");
+    if (data?.runtime && data.runtime !== runtime)
+      throw Error("Daemon runtime version mismatch");
     if (handles.size)
       throw Error("Daemon has active tasks; stop those explicitly first");
     stopping = true;
@@ -60,8 +61,8 @@ function action(method, data) {
       },
       runBot,
     );
-    handles.set(handle.id, handle);
-    return { id: handle.id };
+    if (!handle.reused) handles.set(handle.id, handle);
+    return { id: handle.id, reused: handle.reused === true };
   }
   throw Error("Unknown daemon method");
 }

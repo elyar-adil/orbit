@@ -98,6 +98,7 @@ function database() {
       state TEXT NOT NULL, started INTEGER NOT NULL, updated INTEGER NOT NULL,
       exitCode INTEGER, error TEXT
     );
+    CREATE TABLE IF NOT EXISTS daemon_requests (requestKey TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, taskId TEXT NOT NULL UNIQUE REFERENCES tasks(id));
     CREATE TABLE IF NOT EXISTS task_events (
       seq INTEGER PRIMARY KEY AUTOINCREMENT, taskId TEXT NOT NULL,
       time INTEGER NOT NULL, event TEXT NOT NULL
@@ -848,6 +849,37 @@ function begin(q, credential) {
     throw Error("Invalid engine or workspace");
   return withDb((db) => {
     expire(db);
+    let fingerprint;
+    if (q.requestKey !== undefined) {
+      if (
+        typeof q.requestKey !== "string" ||
+        !/^[a-zA-Z0-9_.:-]{1,160}$/.test(q.requestKey)
+      )
+        throw Error("Invalid durable request key");
+      fingerprint = digest(
+        JSON.stringify([
+          q.botId,
+          q.agent,
+          q.root,
+          q.target,
+          q.origin,
+          q.sessionId,
+          q.session,
+          q.prompt,
+          q.model,
+          q.allowDelegation === true,
+          q.delegationCheck,
+        ]),
+      );
+      const prior = db
+        .prepare("SELECT * FROM daemon_requests WHERE requestKey=?")
+        .get(q.requestKey);
+      if (prior) {
+        if (prior.fingerprint !== fingerprint)
+          throw Error("Request key already used for a different task");
+        return { ...task(db, prior.taskId), reused: true };
+      }
+    }
     if (q.botId) getProfile(db, q.botId);
     const id = randomUUID(),
       now = Date.now();
@@ -867,6 +899,12 @@ function begin(q, credential) {
       now,
       now,
     );
+    if (fingerprint)
+      db.prepare("INSERT INTO daemon_requests VALUES (?,?,?)").run(
+        q.requestKey,
+        fingerprint,
+        id,
+      );
     if (credential)
       db.prepare("INSERT INTO task_credentials VALUES (?,?)").run(
         digest(credential),
@@ -907,6 +945,7 @@ function trackedRun(q, emit, runner) {
   const credential =
     q.botId && !q.target ? randomBytes(32).toString("hex") : null;
   const entry = begin(q, credential);
+  if (entry.reused) return { id: entry.id, trackedTask: true, reused: true };
   let child,
     timer,
     cancelled = false,

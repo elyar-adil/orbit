@@ -17,6 +17,12 @@ FILES = {
 }
 
 
+class OwnerCommandError(Exception):
+    def __init__(self, error, uncertain=False):
+        super().__init__(error)
+        self.uncertain = uncertain
+
+
 def private_dir(p):
     p.mkdir(mode=0o700, exist_ok=True)
     s = p.lstat()
@@ -46,7 +52,7 @@ def process():
         raise ValueError("SSH daemon currently requires Linux")
     q = json.loads(sys.stdin.buffer.read(2 * 1024 * 1024))
     method = q["method"]
-    if method not in ("probe", "start", "status", "stop"):
+    if method not in ("probe", "start", "status", "stop", "rpc"):
         raise ValueError("Unsupported remote daemon operation")
     manifest = q["manifest"]
     if set(manifest) != FILES or any(not isinstance(v, str) or not re.fullmatch("[a-f0-9]{64}", v) for v in manifest.values()):
@@ -105,6 +111,28 @@ def process():
             raise ValueError(response.get("error", "Remote daemon command failed"))
         return response
 
+    if method == "rpc":
+        argv = q.get("argv")
+        allowed = {("bot", "create"), ("bot", "list"), ("bot", "get"), ("bot", "whoami"),
+                   ("bot", "start"), ("bot", "stop"), ("task", "list"), ("task", "get"), ("task", "events")}
+        if not isinstance(argv, list) or not all(isinstance(x, str) for x in argv) or tuple(argv[:2]) not in allowed:
+            raise ValueError("Unsupported remote owner command")
+        if any(x == "--ssh" or x.startswith("--ssh=") or x == "--port" or x.startswith("--port=") or x == "--_stdin" for x in argv[2:]):
+            raise ValueError("Remote command cannot relay to a further SSH node")
+        if tuple(argv[:2]) == ("bot", "start"):
+            if "--background" not in argv or not any(x.startswith("--key=") and len(x)>6 for x in argv):
+                raise ValueError("Remote start requires background and durable request key")
+            if call("status").get("runtime") != fingerprint:
+                raise ValueError("Running daemon version mismatch")
+        def owner(args):
+            result = subprocess.run([node, str(runtime / "cli.cjs"), "--_stdin"], input=json.dumps(args), env=env, capture_output=True, text=True, timeout=20)
+            response = json.loads(result.stdout)
+            if result.returncode:
+                raise OwnerCommandError(response.get("error", "Remote owner command failed"), response.get("state") == "unknown")
+            return response
+        identity = owner(["bot", "whoami"])
+        return {"nodeId": identity["nodeId"], "result": owner(argv)}
+
     # A running daemon may have been started from a different install. Do not
     # mistake matching files on disk for a matching running version.
     if method == "stop":
@@ -121,4 +149,4 @@ def process():
 try:
     print(json.dumps({"value": process()}))
 except Exception as error:
-    print(json.dumps({"error": str(error)}))
+    print(json.dumps({"error": str(error), "uncertain": getattr(error, "uncertain", False) or isinstance(error, (subprocess.TimeoutExpired, json.JSONDecodeError))}))

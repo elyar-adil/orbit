@@ -214,4 +214,18 @@ uwa service stop --ssh my-linux-host
 
 The first start uploads the small, hash-checked Uwa backend over SSH stdin into a private `~/.uwa/remote-runtime` directory; repeat starts verify the manifest and reuse the running daemon. No sudo, global npm install, port forwarding, public listener, or provider credential transfer is involved. State lives in the remote user's private `~/.uwa/service` directory. The SSH transport requires strict host-key checking and disables forwarding and connection multiplexing. An incompatible installed or running runtime is explicitly refused; no automatic upgrade or process termination occurs. For an intentional upgrade, sign in using the existing trusted SSH account, stop the previous runtime using its original CLI, confirm no tasks are active, then move `~/.uwa/remote-runtime` to a private backup directory and start with the new client. Preserve `~/.uwa/service` and reconcile unknown tasks before retrying. An interrupted upload never activates a partial bundle; the next start can retry if no runtime was published. A broken installed runtime must be reconciled rather than overwritten.
 
-This phase supports remote daemon administration; cross-node task submission, remote task event replay and desktop connection integration are further milestones. See [ORB-086 acceptance](checks/ORB-086.md).
+See [ORB-086 acceptance](checks/ORB-086.md).
+
+### Persistent remote task commands (ORB-087, preview)
+
+```sh
+uwa bot create --ssh my-linux-host --name Worker --engine opencode
+uwa bot start <REMOTE_BOT_ID> --ssh my-linux-host --root /absolute/remote/project --prompt "Run tests" --background --key my-unique-task-key
+uwa task list --ssh my-linux-host
+uwa task get <TASK_ID> --ssh my-linux-host
+uwa task events <TASK_ID> --after 0 --ssh my-linux-host
+uwa task events <TASK_ID> --after <NEXT_CURSOR> --ssh my-linux-host
+uwa bot stop <TASK_ID> --ssh my-linux-host
+```
+
+Commands return the selected SSH target, the stable remote node ID and a result; all task and profile IDs belong to that node. The remote start requires a caller-chosen durable key. The key and task ID are bound atomically in SQLite. Reissue the same key with the same parameters after an unconfirmed submission and the existing task is returned, even after daemon restart. A different payload with the same key is rejected; an unknown execution is never silently replayed. Run on the intended remote workspace, not a local path. Background operations continue after the SSH session exits, and event pages use a durable cursor. The remote shell only accepts the explicit owner command set; a Bot-scoped credential cannot perform remote owner administration. This is a CLI transport prerequisite for automatic A→remote B delegation; cross-node isolated Git worktrees, verified artifacts, UI routing and autonomous A→B→A are not yet complete.

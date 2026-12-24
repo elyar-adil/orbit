@@ -8,13 +8,18 @@ const botContext = Object.hasOwn(process.env, "UWA_BOT_TOKEN")
   : {};
 const request = (method, data) => service(method, data, botContext);
 const usage =
-  "uwa bot create --name NAME --engine ENGINE [--memory TEXT] [--role ROLE]\nuwa bot list | get ID | discover | whoami | start ID --root DIR --prompt TEXT [--background] [--allow-delegation --verify-json JSON_ARGV] | stop TASK_ID\nuwa service start | status | stop [--ssh HOST --port PORT]\nuwa task list | get ID | events ID --after CURSOR\nuwa session list\nuwa message send BOT_ID --body TEXT --key UNIQUE_KEY | inbox | list | get ID | ack ID | fail ID --reason TEXT\nuwa delegate create BOT_ID --body TEXT --key KEY --check-json JSON | get ID | wait ID | events ID | waiters | cancel ID | retry ID --key KEY | list";
+  "uwa bot create --name NAME --engine ENGINE [--memory TEXT] [--role ROLE]\nuwa bot list | get ID | discover | whoami | start ID --root DIR --prompt TEXT [--background --key UNIQUE_KEY] [--ssh HOST --port PORT] [--allow-delegation --verify-json JSON_ARGV] | stop TASK_ID\nuwa service start | status | stop [--ssh HOST --port PORT]\nuwa task list | get ID | events ID --after CURSOR\nuwa session list\nuwa message send BOT_ID --body TEXT --key UNIQUE_KEY | inbox | list | get ID | ack ID | fail ID --reason TEXT\nuwa delegate create BOT_ID --body TEXT --key KEY --check-json JSON | get ID | wait ID | events ID | waiters | cancel ID | retry ID --key KEY | list";
 const print = (value) => process.stdout.write(JSON.stringify(value) + "\n");
 async function main() {
+  const argv =
+    process.argv[2] === "--_stdin" && process.argv.length === 3
+      ? JSON.parse(fs.readFileSync(0, "utf8"))
+      : process.argv.slice(2);
   const {
     positionals: [noun, verb, id, ...rest],
     values,
   } = parseArgs({
+    args: argv,
     allowPositionals: true,
     options: {
       name: { type: "string" },
@@ -45,11 +50,11 @@ async function main() {
   if (rest.length) throw Error(usage);
   const method = noun + "." + verb;
   const allowed = {
-    "bot.create": ["name", "engine", "memory", "role"],
-    "bot.list": [],
-    "bot.get": [],
+    "bot.create": ["name", "engine", "memory", "role", "ssh", "port"],
+    "bot.list": ["ssh", "port"],
+    "bot.get": ["ssh", "port"],
     "bot.discover": [],
-    "bot.whoami": [],
+    "bot.whoami": ["ssh", "port"],
     "bot.start": [
       "root",
       "prompt",
@@ -57,11 +62,14 @@ async function main() {
       "allow-delegation",
       "verify-json",
       "background",
+      "key",
+      "ssh",
+      "port",
     ],
-    "bot.stop": [],
-    "task.list": [],
-    "task.get": [],
-    "task.events": ["after"],
+    "bot.stop": ["ssh", "port"],
+    "task.list": ["ssh", "port"],
+    "task.get": ["ssh", "port"],
+    "task.events": ["after", "ssh", "port"],
     "service.start": ["ssh", "port"],
     "service.status": ["ssh", "port"],
     "service.stop": ["ssh", "port"],
@@ -106,16 +114,54 @@ async function main() {
     "delegate.retry",
   ].includes(method);
   if (requiresId !== !!id) throw Error(usage);
+  if (Object.hasOwn(values, "ssh") && !values.ssh)
+    throw Error("--ssh requires a nonempty host");
+  if (values.port && !values.ssh) throw Error("--port requires --ssh");
+  if (values.ssh && !method.startsWith("service.")) {
+    if (Object.hasOwn(botContext, "credential"))
+      throw Error("Bot credential cannot administer remote nodes");
+    if (method === "bot.start" && (!values.background || !values.key))
+      throw Error("Remote start requires --background and a durable --key");
+    if (method === "bot.start" && values["allow-delegation"])
+      throw Error("Cross-node automatic delegation is not supported yet");
+    // Reconstruct structured args, never forward raw flags or interpolate a shell.
+    const args = [noun, verb, ...(id ? [id] : [])];
+    for (const [key, value] of Object.entries(values)) {
+      if (["ssh", "port", "json"].includes(key)) continue;
+      if (value === true) args.push("--" + key);
+      else if (typeof value === "string") args.push("--" + key + "=" + value);
+    }
+    return print(
+      await require("./remote-daemon.cjs").remoteRpc(
+        values.ssh,
+        values.port,
+        args,
+      ),
+    );
+  }
+  if (method === "bot.start" && values.key && !values.background)
+    throw Error("--key requires --background");
   if (method.startsWith("service.")) {
     if (Object.hasOwn(botContext, "credential"))
       throw Error("Bot credential cannot manage the daemon");
-    if (values.port && !values.ssh) throw Error("--port requires --ssh");
-    if (values.ssh) return print(await require("./remote-daemon.cjs").remoteService(verb, values.ssh, values.port));
+    if (values.ssh)
+      return print(
+        await require("./remote-daemon.cjs").remoteService(
+          verb,
+          values.ssh,
+          values.port,
+        ),
+      );
     const daemon = require("./daemon-client.cjs");
     return print(
       method === "service.start"
         ? await daemon.ensure()
-        : await daemon.request(verb, verb === "stop" ? { runtime: process.env.UWA_EXPECTED_RUNTIME } : {}),
+        : await daemon.request(
+            verb,
+            verb === "stop"
+              ? { runtime: process.env.UWA_EXPECTED_RUNTIME }
+              : {},
+          ),
     );
   }
   if (method === "task.events")
@@ -209,6 +255,7 @@ async function main() {
       prompt,
       model: values.model,
       origin: "cli",
+      requestKey: values.key,
       allowDelegation: values["allow-delegation"] === true,
       delegationCheck,
     });

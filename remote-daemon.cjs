@@ -65,7 +65,7 @@ function exchange(target, port, payload) {
       args,
       {
         timeout: 35000,
-        maxBuffer: 1024 * 1024,
+        maxBuffer: 4 * 1024 * 1024,
         windowsHide: true,
       },
       (error, stdout, stderr) => {
@@ -78,7 +78,11 @@ function exchange(target, port, payload) {
           );
         try {
           const result = JSON.parse(stdout);
-          if (result.error) return reject(Error(result.error));
+          if (result.error) {
+            const error = Error(result.error);
+            error.known = result.uncertain !== true;
+            return reject(error);
+          }
           if (!result.value) throw Error("No confirmed remote response");
           resolve(result.value);
         } catch (error) {
@@ -106,4 +110,22 @@ async function remoteService(method, target, port) {
   }
   return exchange(target, port, { method, manifest });
 }
-module.exports = { remoteService, runtimeFingerprint };
+async function remoteRpc(target, port, argv) {
+  if (!target) throw Error("SSH target is required");
+  const { manifest } = bundle();
+  try {
+    const response = await exchange(target, port, {
+      method: "rpc",
+      manifest,
+      argv,
+    });
+    return { target, port: port || null, ...response };
+  } catch (error) {
+    // An error during transport may occur after remote submission. Never
+    // silently retry a different key or give a false failure confirmation.
+    if (!error.known && argv[0] === "bot" && argv[1] === "start")
+      error.uncertain = true;
+    throw error;
+  }
+}
+module.exports = { remoteService, remoteRpc, runtimeFingerprint };
