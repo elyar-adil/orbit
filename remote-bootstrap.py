@@ -13,7 +13,7 @@ import tempfile
 FILES = {
     "backend.cjs", "bots.cjs", "cli.cjs", "daemon.cjs",
     "daemon-client.cjs", "delegations.cjs", "local.cjs", "service.cjs",
-    "worker.py", "remote-daemon.cjs", "remote-bootstrap.py",
+    "worker.py", "remote-daemon.cjs", "remote-bootstrap.py", "nodes.cjs",
 }
 
 
@@ -115,7 +115,8 @@ def process():
         argv = q.get("argv")
         allowed = {("bot", "create"), ("bot", "list"), ("bot", "get"), ("bot", "whoami"),
                    ("bot", "start"), ("bot", "stop"), ("task", "list"), ("task", "get"), ("task", "events"),
-                   ("worker", "start"), ("worker", "get"), ("worker", "cancel"), ("worker", "inspect")}
+                   ("worker", "start"), ("worker", "get"), ("worker", "cancel"), ("worker", "inspect"),
+                   ("node", "info"), ("workspace", "inspect"), ("workspace", "read"), ("workspace", "status")}
         if not isinstance(argv, list) or not all(isinstance(x, str) for x in argv) or tuple(argv[:2]) not in allowed:
             raise ValueError("Unsupported remote owner command")
         if any(x == "--ssh" or x.startswith("--ssh=") or x == "--port" or x.startswith("--port=") or x == "--_stdin" for x in argv[2:]):

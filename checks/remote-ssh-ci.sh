@@ -277,6 +277,50 @@ export UWA_LOST_ACK_MARKER="$temp/lost-ack"
 export PATH="$temp/local-bin:$PATH"
 # Pin and validate remote node and baseline before any delegation.
 node cli.cjs bot bind "$bot" --name Remote-B --ssh uwa-ci --root "$repo" --base "$base" > "$temp/proxy"
+# Probe only the explicitly bound node; identical canonical paths on distinct
+# nodes retain distinct workspace/revision identities.
+node cli.cjs node list > "$temp/nodes-unprobed"
+node cli.cjs node list --probe > "$temp/nodes-probed"
+node cli.cjs node info > "$temp/local-info"
+node cli.cjs node info --ssh uwa-ci --node "$remote_node" > "$temp/remote-info"
+node cli.cjs workspace list > "$temp/workspaces"
+node cli.cjs workspace inspect --root "$repo" --ssh uwa-ci --node "$remote_node" > "$temp/remote-workspace"
+node cli.cjs workspace inspect --root "$repo" > "$temp/local-workspace"
+node cli.cjs workspace read --root "$repo" --base "$base" --path README --ssh uwa-ci --node "$remote_node" > "$temp/remote-read"
+node cli.cjs workspace status --root "$repo" --base "$base" --ssh uwa-ci --node "$remote_node" > "$temp/remote-status"
+ln -s "$temp/client-key" "$repo/outside-link"
+if node cli.cjs workspace read --root "$repo" --base "$base" --path outside-link --ssh uwa-ci --node "$remote_node" > "$temp/workspace-denied"; then
+  echo "Workspace symlink escape was not rejected"; exit 1
+fi
+rm "$repo/outside-link"
+grep -q 'outside pinned workspace' "$temp/workspace-denied"
+if node cli.cjs workspace read --root "$repo" --base 0000000000000000000000000000000000000000 --path README --ssh uwa-ci --node "$remote_node" > "$temp/workspace-stale"; then
+  echo "Workspace stale base was not rejected"; exit 1
+fi
+grep -q 'Git base changed' "$temp/workspace-stale"
+python3 - "$temp" "$base" "$remote_node" <<'PYCODE'
+import json,sys,hashlib
+from pathlib import Path
+p=Path(sys.argv[1])
+base,node=sys.argv[2:]
+def load(name): return json.loads((p/name).read_text())
+a,b=load("nodes-unprobed"),load("nodes-probed")
+assert len(a)==len(b)==2
+assert a[1]["status"]=="unverified" and b[1]["status"]=="reachable"
+assert b[1]["nodeId"]==node==b[1]["resources"]["nodeId"]
+for info in (load("local-info"),load("remote-info")["result"]):
+    assert info["cpu"]["available"]>=1 and info["memory"]["osTotalBytes"]>0
+    assert info["gpu"]["status"] in ("reported","unknown")
+r,l=load("remote-workspace")["result"],load("local-workspace")
+assert r["root"]==l["root"] and r["base"]==l["base"]==base
+assert r["nodeId"]!=l["nodeId"] and r["workspaceKey"]!=l["workspaceKey"] and r["revisionKey"]!=l["revisionKey"]
+assert load("workspaces")[0]["workspaceKey"]==r["workspaceKey"]
+read=load("remote-read")["result"]
+assert read["workspaceKey"]==r["workspaceKey"] and read["body"]=="original\n"
+assert read["version"]==hashlib.sha256(read["body"].encode()).hexdigest()
+assert load("remote-status")["result"]["status"]==""
+PYCODE
+echo "PASS: pinned node resources and workspace reads/status, identical path on distinct nodes, wrong base and out-of-root symlink rejected"
 if node cli.cjs bot bind "$bot" --name WrongBase --ssh uwa-ci --root "$repo" --base 0000000000000000000000000000000000000000 > "$temp/wrong-base"; then
   echo "Wrong base was not rejected"; exit 1
 fi

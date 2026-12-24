@@ -8,7 +8,7 @@ const botContext = Object.hasOwn(process.env, "UWA_BOT_TOKEN")
   : {};
 const request = (method, data) => service(method, data, botContext);
 const usage =
-  "uwa bot create --name NAME --engine ENGINE [--memory TEXT] [--role ROLE]\nuwa bot bind REMOTE_BOT_ID --ssh HOST --name NAME --root REMOTE_GIT_ROOT --base SHA\nuwa bot list | get ID | discover | whoami | start ID --root DIR --prompt TEXT [--background --key UNIQUE_KEY] [--ssh HOST --port PORT] [--allow-delegation --verify-json JSON_ARGV] | stop TASK_ID\nuwa service start | status | stop [--ssh HOST --port PORT]\nuwa task list | get ID | events ID --after CURSOR\nuwa worker get | cancel JOB_ID --ssh HOST --node NODE_ID\nuwa session list\nuwa message send BOT_ID --body TEXT --key UNIQUE_KEY | inbox | list | get ID | ack ID | fail ID --reason TEXT\nuwa delegate create BOT_ID --body TEXT --key KEY --check-json JSON | get ID | wait ID | events ID | waiters | cancel ID | retry ID --key KEY | list";
+  "uwa bot create --name NAME --engine ENGINE [--memory TEXT] [--role ROLE]\nuwa node list [--probe] | info [--ssh HOST --node ID]\nuwa workspace list | inspect --root DIR | read --root DIR --base SHA --path REL | status --root DIR --base SHA [--ssh HOST --node ID]\nuwa bot bind REMOTE_BOT_ID --ssh HOST --name NAME --root REMOTE_GIT_ROOT --base SHA\nuwa bot list | get ID | discover | whoami | start ID --root DIR --prompt TEXT [--background --key UNIQUE_KEY] [--ssh HOST --port PORT] [--allow-delegation --verify-json JSON_ARGV] | stop TASK_ID\nuwa service start | status | stop [--ssh HOST --port PORT]\nuwa task list | get ID | events ID --after CURSOR\nuwa worker get | cancel JOB_ID --ssh HOST --node NODE_ID\nuwa session list\nuwa message send BOT_ID --body TEXT --key UNIQUE_KEY | inbox | list | get ID | ack ID | fail ID --reason TEXT\nuwa delegate create BOT_ID --body TEXT --key KEY --check-json JSON | get ID | wait ID | events ID | waiters | cancel ID | retry ID --key KEY | list";
 const print = (value) => process.stdout.write(JSON.stringify(value) + "\n");
 async function main() {
   const argv =
@@ -39,6 +39,8 @@ async function main() {
       root: { type: "string" },
       base: { type: "string" },
       node: { type: "string" },
+      probe: { type: "boolean" },
+      path: { type: "string" },
       "job-json": { type: "string" },
       prompt: { type: "string" },
       model: { type: "string" },
@@ -53,6 +55,12 @@ async function main() {
   if (rest.length) throw Error(usage);
   const method = noun + "." + verb;
   const allowed = {
+    "node.list": ["probe"],
+    "node.info": ["ssh", "port", "node"],
+    "workspace.list": [],
+    "workspace.inspect": ["root", "ssh", "port", "node"],
+    "workspace.read": ["root", "base", "path", "ssh", "port", "node"],
+    "workspace.status": ["root", "base", "ssh", "port", "node"],
     "bot.bind": ["name", "ssh", "port", "root", "base"],
     "worker.start": ["job-json"],
     "worker.inspect": ["root"],
@@ -128,6 +136,42 @@ async function main() {
   if (Object.hasOwn(values, "ssh") && !values.ssh)
     throw Error("--ssh requires a nonempty host");
   if (values.port && !values.ssh) throw Error("--port requires --ssh");
+  if (method.startsWith("node.") || method.startsWith("workspace.")) {
+    if (Object.hasOwn(botContext, "credential"))
+      throw Error("Bot credential cannot administer node workspaces");
+    const nodes = require("./nodes.cjs");
+    if (values.ssh) {
+      if (!values.node)
+        throw Error("Remote workspace access requires pinned --node ID");
+      const args = [noun, verb];
+      for (const [key, value] of Object.entries(values))
+        if (
+          !["ssh", "port", "node", "json"].includes(key) &&
+          typeof value === "string"
+        )
+          args.push("--" + key + "=" + value);
+      return print(
+        await require("./remote-daemon.cjs").remoteRpc(
+          values.ssh,
+          values.port,
+          args,
+          values.node,
+        ),
+      );
+    }
+    if (values.node) throw Error("--node requires --ssh");
+    if (method === "node.list")
+      return print(await nodes.nodeList(values.probe));
+    if (method === "node.info") return print(nodes.nodeInfo());
+    if (method === "workspace.list")
+      return print(nodes.nodeBindings().flatMap((n) => n.workspaces));
+    if (method === "workspace.inspect")
+      return print(nodes.workspaceInfo(values.root));
+    if (method === "workspace.read")
+      return print(nodes.workspaceRead(values.root, values.base, values.path));
+    if (method === "workspace.status")
+      return print(nodes.workspaceStatus(values.root, values.base));
+  }
   if (method === "bot.bind") {
     if (Object.hasOwn(botContext, "credential"))
       throw Error("Bot credential cannot bind remote nodes");
@@ -190,22 +234,8 @@ async function main() {
     }
     if (values.node && !values.ssh) throw Error("--node requires --ssh");
     if (method === "worker.get") return print(request(method, { id }));
-    if (method === "worker.inspect") {
-      if (!values.root?.startsWith("/"))
-        throw Error("Absolute remote workspace is required");
-      const root = fs.realpathSync(values.root);
-      const git = (...args) =>
-        require("node:child_process")
-          .execFileSync("git", ["-C", root, ...args], {
-            encoding: "utf8",
-            timeout: 10000,
-            maxBuffer: 65536,
-          })
-          .trim();
-      if (git("rev-parse", "--show-toplevel") !== root)
-        throw Error("Remote workspace must be the Git worktree root");
-      return print({ root, base: git("rev-parse", "--verify", "HEAD") });
-    }
+    if (method === "worker.inspect")
+      return print(require("./nodes.cjs").workspaceInfo(values.root));
     const daemon = require("./daemon-client.cjs");
     try {
       return print(

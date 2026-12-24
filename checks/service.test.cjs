@@ -909,3 +909,59 @@ test("remote worker reservations remain idempotent when execution becomes unknow
     /credential/,
   );
 });
+
+test("node workspace keys bind the observed node, canonical root and Git revision", (t) => {
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), "uwa-node-workspace-"));
+  const old = process.env.UWA_STATE_DIR;
+  process.env.UWA_STATE_DIR = path.join(temp, "state");
+  t.after(() => {
+    if (old === undefined) delete process.env.UWA_STATE_DIR;
+    else process.env.UWA_STATE_DIR = old;
+    fs.rmSync(temp, { recursive: true, force: true });
+  });
+  const root = path.join(temp, "repo");
+  fs.mkdirSync(root);
+  const git = (...args) => {
+    const r = spawnSync("git", args, { cwd: root, encoding: "utf8" });
+    assert.equal(r.status, 0, r.stderr);
+    return r.stdout.trim();
+  };
+  git("init");
+  fs.writeFileSync(path.join(root, "text"), "hello");
+  git("add", "text");
+  git(
+    "-c",
+    "user.name=Fixture",
+    "-c",
+    "user.email=fixture@example.invalid",
+    "commit",
+    "-m",
+    "initial",
+  );
+  const {
+    workspaceInfo,
+    workspaceRead,
+    workspaceStatus,
+    workspaceKey,
+    revisionKey,
+  } = require("../nodes.cjs");
+  const w = workspaceInfo(root);
+  assert.equal(w.base, git("rev-parse", "HEAD"));
+  assert.equal(w.workspaceKey, workspaceKey(w.nodeId, w.root));
+  assert.notEqual(w.workspaceKey, workspaceKey("another-node", w.root));
+  assert.notEqual(w.revisionKey, revisionKey(w.nodeId, w.root, "0".repeat(40)));
+  assert.equal(workspaceRead(root, w.base, "text").body, "hello");
+  assert.equal(workspaceStatus(root, w.base).status, "");
+  assert.throws(
+    () => workspaceRead(root, "0".repeat(40), "text"),
+    /base changed/,
+  );
+  if (process.platform !== "win32") {
+    fs.writeFileSync(path.join(temp, "outside"), "private");
+    fs.symlinkSync(path.join(temp, "outside"), path.join(root, "outside"));
+    assert.throws(
+      () => workspaceRead(root, w.base, "outside"),
+      /outside pinned workspace/,
+    );
+  }
+});

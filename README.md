@@ -263,3 +263,29 @@ SHA-256 checksums. The preview is published against the precise tested commit;
 existing published releases/tags are never moved or overwritten. A failed build
 leaves the previous preview available; rerun the workflow after fixing the issue.
 Mac builds are ad-hoc signed, not Apple notarized.
+
+### Node and pinned workspace inventory (ORB-088 preview)
+
+```sh
+uwa node info
+uwa node list --probe
+uwa node info --ssh my-linux-host --node <PINNED_NODE_ID>
+uwa workspace list
+uwa workspace inspect --root /absolute/remote/project --ssh my-linux-host --node <PINNED_NODE_ID>
+uwa workspace read --root /absolute/remote/project --base <HEAD_SHA> --path README.md --ssh my-linux-host --node <PINNED_NODE_ID>
+uwa workspace status --root /absolute/remote/project --base <HEAD_SHA> --ssh my-linux-host --node <PINNED_NODE_ID>
+```
+
+The catalog groups explicitly bound remote workers by stable node ID. Without
+`--probe`, remote reachability is unverified; probing contacts only the bound
+SSH routes, with strict host-key/node identity checks. CPU, OS/process memory
+and GPU values are reported at observation time. GPU information uses driver
+or adapter inventory when available, and unknown rather than zero when
+unavailable; adapter presence alone does not guarantee compute access.
+
+Read-only workspace inspection returns a canonical Git root, actual HEAD,
+node-scoped workspace key and revision key. Remote reads and status require
+both a pinned node ID and exact base; wrong node, stale base and out-of-root
+symlinks are rejected. The same canonical path on different nodes yields
+different workspace keys. Existing direct desktop PTY, file-write and Git
+mutation paths are not yet migrated to these node-scoped guards.

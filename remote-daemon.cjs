@@ -17,6 +17,7 @@ const names = [
   "worker.py",
   "remote-daemon.cjs",
   "remote-bootstrap.py",
+  "nodes.cjs",
 ];
 function bundle() {
   const files = Object.fromEntries(
