@@ -22,6 +22,7 @@ contextBridge.exposeInMainWorld("uwa", {
     return key;
   },
   send: (key, data) => ipc.send("input", key, data),
+  cancel: (key) => ipc.send("stop",key),
   close(key) {
     sessions.delete(key);
     ipc.send("stop", key);

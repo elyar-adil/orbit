@@ -8,7 +8,7 @@ const botContext = Object.hasOwn(process.env, "UWA_BOT_TOKEN")
   : {};
 const request = (method, data) => service(method, data, botContext);
 const usage =
-  "uwa bot create --name NAME --engine ENGINE [--memory TEXT] [--role ROLE]\nuwa bot list | get ID | discover | whoami | start ID --root DIR --prompt TEXT [--allow-delegation --verify-json JSON_ARGV] | stop TASK_ID\nuwa task list | get ID\nuwa session list\nuwa message send BOT_ID --body TEXT --key UNIQUE_KEY | inbox | list | get ID | ack ID | fail ID --reason TEXT\nuwa delegate create BOT_ID --body TEXT --key KEY --check-json JSON | get ID | wait ID | events ID | waiters | list";
+  "uwa bot create --name NAME --engine ENGINE [--memory TEXT] [--role ROLE]\nuwa bot list | get ID | discover | whoami | start ID --root DIR --prompt TEXT [--allow-delegation --verify-json JSON_ARGV] | stop TASK_ID\nuwa task list | get ID\nuwa session list\nuwa message send BOT_ID --body TEXT --key UNIQUE_KEY | inbox | list | get ID | ack ID | fail ID --reason TEXT\nuwa delegate create BOT_ID --body TEXT --key KEY --check-json JSON | get ID | wait ID | events ID | waiters | cancel ID | retry ID --key KEY | list";
 const print = (value) => process.stdout.write(JSON.stringify(value) + "\n");
 async function main() {
   const {
@@ -62,6 +62,8 @@ async function main() {
     "delegate.wait": [],
     "delegate.events": [],
     "delegate.waiters": [],
+    "delegate.cancel": [],
+    "delegate.retry": ["key"],
     "delegate.list": [],
   };
   if (
@@ -84,6 +86,8 @@ async function main() {
     "delegate.get",
     "delegate.wait",
     "delegate.events",
+    "delegate.cancel",
+    "delegate.retry",
   ].includes(method);
   if (requiresId !== !!id) throw Error(usage);
   if (method === "delegate.create") {
@@ -102,12 +106,14 @@ async function main() {
       }),
     );
   }
+  if (method === "delegate.retry")
+    return print(request(method, { id, key: values.key }));
   if (method === "delegate.wait") {
     const deadline = Date.now() + 5 * 60 * 1000;
     let row;
     do {
       row = request("delegate.wait", { id });
-      if (!["queued", "running"].includes(row.state)) {
+      if (!["queued", "running", "cancelling"].includes(row.state)) {
         print(row);
         if (row.state !== "completed") process.exitCode = 1;
         return;

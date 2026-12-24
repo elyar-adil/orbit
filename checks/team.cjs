@@ -45,7 +45,7 @@ fs.writeFileSync(
   [
     "#!/usr/bin/env node",
     'if (process.argv[2] === "models") console.log("openai/gpt-test\\nanthropic/claude-test");',
-    'else {process.stdin.resume(); process.stdin.on("end",()=>{require("fs").writeFileSync("result.txt",process.cwd()); console.log(JSON.stringify({type:"text",part:{text:"## 任务完成\\n\\n- **已验证**\\n\\n<script>blocked</script>"}}))})}',
+    'else {let prompt="";process.stdin.setEncoding("utf8").on("data",s=>prompt+=s).on("end",()=>{if(prompt.includes("SLOW_GUI")){setInterval(()=>{},1000);return;}require("fs").writeFileSync("result.txt",process.cwd()); console.log(JSON.stringify({type:"text",part:{text:"## 任务完成\\n\\n- **已验证**\\n\\n<script>blocked</script>"}}))})}',
   ].join("\n"),
   { mode: 0o755 },
 );
@@ -245,9 +245,17 @@ app.on("browser-window-created", (_, w) => {
       assert.equal(completed.state, "completed");
       await js("document.querySelector('#inbox').click()");
       await wait(`document.querySelector('.inbox').textContent.includes('${completed.id}')`);
+      await js("document.querySelector('.inbox').close()");
+      await js("Array.from(document.querySelectorAll('#records .botName')).find(b=>b.textContent.includes('Headless')).click()");
+      await wait("!!document.querySelector('#soloEngine')");
+      await js("document.querySelector('#brief').value='SLOW_GUI'; document.querySelector('#dispatch').click()");
+      await wait("document.querySelector('#dispatch').dataset.icon==='square'");
+      await js("document.querySelector('#dispatch').click()");
+      await wait("document.querySelector('#dispatch').dataset.icon==='arrow-up' && document.body.innerText.includes('已停止')");
+      assert.equal(cli("task","list")[0].state,"cancelled");
       clearTimeout(timeout);
       console.log(
-        "PASS welcome, local, mentions, single agent, approval, parallel worktrees, synthesis, durable history, CLI ↔ GUI shared state",
+        "PASS welcome, local, mentions, single agent, approval, parallel worktrees, synthesis, durable history, CLI ↔ GUI shared state, confirmed GUI cancellation",
       );
       app.exit(0);
     } catch (error) {

@@ -89,7 +89,7 @@ ipcMain.on("input", (e, id, q) => {
 });
 function stop(id) {
   const t = sessions.get(id);
-  sessions.delete(id);
+  if (!t?.trackedTask) sessions.delete(id);
   t?.kill();
 }
 ipcMain.on("stop", (e, id) => {

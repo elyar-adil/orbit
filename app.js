@@ -870,7 +870,7 @@ const key = (p) => JSON.stringify([p.target, p.port, p.root]);
 const now = () => Date.now();
 const uid = () => crypto.randomUUID().replaceAll("-", "").slice(0, 12);
 const busy = (b) => runs.has(b.id);
-const status = (b) => (busy(b) ? "运行中" : b.state || "待分配");
+const status = (b) => (runs.get(b.id)?.stopping ? "取消中" : busy(b) ? "运行中" : b.state || "待分配");
 const projectGroups = (p) =>
   groups.filter((g) => key(g.p) === key(p) && !archived(g));
 const engines = {
@@ -932,7 +932,7 @@ async function loadGroups() {
   const people = profiles();
   for (const g of data.sort((a, b) => b.time - a.time)) {
     for (const b of g.bots)
-      if (["运行中", "排队中"].includes(b.state)) b.state = "已中断";
+      if (["运行中", "排队中", "取消中"].includes(b.state)) b.state = "状态未知";
     const legacy = g.mode === "solo" && !g.profile;
     if (legacy) {
       const b = g.bots[0];
@@ -1498,9 +1498,9 @@ function records(p) {
         () => openChat(p, g, g.bots[0]),
         g,
       );
-      if (g.bots.some(busy)) small(button, "运行中").className = "running";
+      if (g.bots.some(busy)) small(button, g.bots.filter(busy).every(b=>runs.get(b.id)?.stopping) ? "取消中" : "运行中").className = "running";
       else if (g.approval) small(button, "待确认");
-      else if (g.bots.some((b) => ["失败", "已中断"].includes(b.state)))
+      else if (g.bots.some((b) => ["失败", "已中断", "状态未知"].includes(b.state)))
         small(button, "需处理").className = "failed";
     }
   }
@@ -2389,28 +2389,33 @@ function run(g, b, message, taskType = "chat", room) {
     const token = {};
     runs.set(b.id, token);
     let reply, update;
-    const finish = (error, stop = false) => {
+    const finish = (error, stop = false, unknown = false) => {
       if (runs.get(b.id) !== token) return;
       for (const m of calls.values())
         if (m.tool.status === "running")
           m.tool.status = stop ? "stopped" : undefined;
       runs.delete(b.id);
       clearTimeout(update);
-      b.state = stop ? "已停止" : error ? "失败" : "已完成";
+      b.state = unknown ? "状态未知" : stop ? "已停止" : error ? "失败" : "已完成";
       b.duration = now() - b.started;
-      if (error) remember(g, b, "error", String(error));
-      if (!error && !stop && b.queued) {
+      if (error && !stop) remember(g, b, "error", String(error));
+      if (!error && !stop && !unknown && b.queued) {
         const next = b.queued;
         b.queued = null;
         run(g, b, next).then(resolve);
         return;
       }
       refresh(g);
-      resolve(!error && !stop);
+      resolve(!error && !stop && !unknown);
     };
     token.stop = () => {
-      if (token.channel) window.uwa.close(token.channel);
-      finish("", true);
+      if(token.stopping) return;
+      token.stopping=true;
+      b.state="取消中";
+      if (token.channel) {
+        window.uwa.cancel(token.channel);
+        refresh(g);
+      } else finish("", true);
     };
     refresh(g);
     async function start() {
@@ -2435,7 +2440,7 @@ function run(g, b, message, taskType = "chat", room) {
         },
         (e) => {
           if (runs.get(b.id) !== token) return;
-          if (!e || e.done) return finish(e?.error || (!e ? "连接已断开" : ""), e?.state === "cancelled");
+          if (!e || e.done) return finish(e?.error || (!e ? "连接已断开" : ""), e?.state === "cancelled", !e || e?.state === "unknown");
           if (e.session) b.session = e.session;
           if (e.tokens) b.tokens = (b.tokens || 0) + e.tokens;
           if (e.tool) recordTool(b.log, calls, e.tool);
@@ -2748,7 +2753,7 @@ function renderGroup(g) {
     if (compact) {
       const bar = $("#chatTools");
 
-      if (b.state === "失败") bar.append(state);
+      if (["失败", "取消中", "已停止", "已中断", "状态未知"].includes(status(b))) bar.append(state);
       h.remove();
       for (const action of [...header.children]) {
         if (action.textContent) action.title = action.textContent;
@@ -2780,7 +2785,7 @@ function renderGroup(g) {
     }
     const actions = row(lane, "actions");
     if (!busy(b) && !g.approval) {
-      if (["失败", "已中断", "已停止"].includes(b.state))
+      if (["失败", "已停止"].includes(b.state))
         btn(actions, "rotate-cw", "重试", () => retry(g, b));
       btn(actions, "repeat-2", "换引擎", () => swap(g, b));
       if (last(b) && g.bots.length > 1)
@@ -2942,8 +2947,8 @@ function updateDispatch(group) {
     send.firstElementChild.replaceWith(icon(iconName));
   }
   if (stopping) {
-    send.disabled = false;
-    send.lastChild.textContent = targets.length > 1 ? "全部停止" : "停止";
+    send.disabled = targets.every(b=>runs.get(b.id)?.stopping);
+    send.lastChild.textContent = send.disabled ? "取消中" : targets.length > 1 ? "全部停止" : "停止";
   }
   const label = send.textContent.trim();
   send.setAttribute("aria-label", label);

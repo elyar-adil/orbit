@@ -5,10 +5,12 @@ const { trackedRun } = require("./service.cjs");
 const { hosts, saveHost } = require("./ssh.cjs");
 const { createProject } = require("./projects.cjs");
 const sessions = new Map();
-const send = (message) => process.stdout.write(JSON.stringify(message) + "\n");
+let closing=false;
+const send = (message) => { if(!closing) process.stdout.write(JSON.stringify(message)+"\n"); };
+process.stdout.on("error",()=>{closing=true;});
 function stop(key) {
   const session = sessions.get(key);
-  sessions.delete(key);
+  if (!session?.trackedTask) sessions.delete(key);
   session?.kill();
 }
 function open(key, data) {
@@ -62,6 +64,8 @@ readline.createInterface({ input: process.stdin }).on("line", async (line) => {
     send({ id, error: error.message });
   }
 }).on("close", () => {
+  closing=true;
   for (const key of sessions.keys()) stop(key);
-  process.exit(0);
+  const deadline=setTimeout(()=>process.exit(0),7000);
+  const wait=setInterval(()=>{if(!sessions.size){clearTimeout(deadline);clearInterval(wait);process.exit(0);}},100);
 });

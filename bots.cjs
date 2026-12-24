@@ -254,7 +254,7 @@ function runBot(q, output) {
   let diag = "",
     error = "",
     text = "",
-    closed = false;
+    closed = false, killTimer;
   function send(e) {
     if (e.error) error = String(e.error);
     if (e.text) text += e.text;
@@ -274,11 +274,13 @@ function runBot(q, output) {
     }
   });
   child.on("error", (e) => (error = e.message));
-  child.on("close", (code) => {
+  child.on("close", (code, signal) => {
     closed = true;
+    clearTimeout(killTimer);
     output({
       done: true,
       exitCode: code,
+      signal,
       error:
         error ||
         (code !== 0 || !text ? diag || "未收到 Bot 回复，退出码 " + code : ""),
@@ -286,7 +288,7 @@ function runBot(q, output) {
   });
   return {
     kill() {
-      if (closed || !child.pid) return;
+      if (closed || !child.pid || killTimer) return;
       if (process.platform === "win32")
         spawn("taskkill", ["/pid", String(child.pid), "/t", "/f"], {
           windowsHide: true,
@@ -294,6 +296,7 @@ function runBot(q, output) {
       else {
         try {
           process.kill(-child.pid, "SIGTERM");
+          killTimer=setTimeout(()=>{if(!closed)try{process.kill(-child.pid,"SIGKILL");}catch{}},5000);
         } catch {}
       }
     },

@@ -8,9 +8,23 @@ const { createHash } = require("node:crypto");
 const hash = (s) => createHash("sha256").update(s).digest("hex");
 const maxBuffer = 2 * 1024 * 1024;
 const bounded = (s, n) => String(s || "").slice(0, n);
-function execute(record, parent, api) {
+function execute(record, parent, api, limits = {}) {
   const controller = new AbortController();
-  let worker, workspace;
+  let worker,
+    workspace,
+    workerFinished = false,
+    checkStarted = false,
+    checkFinished = false,
+    cancelled = false,
+    timedOut = false;
+  const deadline = setTimeout(
+    () => {
+      timedOut = true;
+      controller.abort();
+      worker?.kill();
+    },
+    limits.totalMs ?? 5 * 60 * 1000,
+  );
   const env = {};
   for (const key of [
     "PATH",
@@ -114,7 +128,15 @@ function execute(record, parent, api) {
         .filter(Boolean)
         .join("\n\n");
       let reply = "";
-      const event = await new Promise((resolve) => {
+      const event = await new Promise((resolve, reject) => {
+        let confirmationTimer;
+        const abort = () => {
+          confirmationTimer = setTimeout(
+            () => reject(Error("Worker termination unconfirmed")),
+            limits.confirmMs ?? 6000,
+          );
+        };
+        controller.signal.addEventListener("abort", abort, { once: true });
         worker = api.start(
           {
             botId: bot.id,
@@ -126,11 +148,16 @@ function execute(record, parent, api) {
           },
           (event) => {
             if (event.text) reply = bounded(reply + event.text, 64000);
-            if (event.done) resolve(event);
+            if (event.done) {
+              clearTimeout(confirmationTimer);
+              controller.signal.removeEventListener("abort", abort);
+              resolve(event);
+            }
           },
         );
         api.record(record.id, null, null, worker.id);
       });
+      workerFinished = true;
       if (controller.signal.aborted)
         throw Error("Cancelled during worker execution");
       const before = await snapshot(base);
@@ -145,12 +172,14 @@ function execute(record, parent, api) {
         checkExitCode: null,
       };
       if (event.error) throw Error("Worker failed");
+      checkStarted = true;
       const check = await command(
         record.checkArgv[0],
         record.checkArgv.slice(1),
         workspace,
-        120000,
+        limits.checkMs ?? 120000,
       );
+      checkFinished = check.exitCode !== null;
       result.checkExitCode = check.exitCode;
       result.checkOutput = bounded(check.stdout + "\n" + check.stderr, 16000);
       const after = await snapshot(base);
@@ -161,12 +190,24 @@ function execute(record, parent, api) {
         throw Error("Verification changed the workspace; result needs review");
       api.record(record.id, result, null, null);
     } catch (error) {
-      api.record(record.id, result, error.message, null);
+      const aborted = controller.signal.aborted;
+      const unconfirmed =
+        (aborted && worker && !workerFinished) ||
+        (checkStarted && !checkFinished);
+      api.record(
+        record.id,
+        result,
+        timedOut ? "Delegation time budget exhausted" : error.message,
+        null,
+        unconfirmed ? "unknown" : aborted && cancelled ? "cancelled" : "failed",
+      );
     }
   }
   return {
-    done: run(),
+    id: record.id,
+    done: run().finally(() => clearTimeout(deadline)),
     cancel() {
+      cancelled = true;
       controller.abort();
       worker?.kill();
     },

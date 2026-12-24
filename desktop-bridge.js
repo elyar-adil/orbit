@@ -15,7 +15,7 @@ if (!window.uwa && window.__TAURI_INTERNALS__) {
     const session = sessions.get(key);
     if (!session) return;
     sessions.delete(key);
-    session.callback(session.bot ? { done: true, error: String(error) } : String(error));
+    session.callback(session.bot ? { done: true, error: String(error), state: "unknown" } : String(error));
     session.callback(null);
   }
   listen("backend-stopped", () => {
@@ -43,6 +43,9 @@ if (!window.uwa && window.__TAURI_INTERNALS__) {
     },
     send(key, data) {
       sessions.get(key)?.ready.then(() => backend("input", { key, data })).catch(error => fail(key, error));
+    },
+    cancel(key) {
+      sessions.get(key)?.ready.then(() => backend("stop", { key })).catch(error=>fail(key,error));
     },
     close(key) {
       const session = sessions.get(key);

@@ -114,6 +114,7 @@ function database() {
       UNIQUE(parentTaskId,requestKey)
     );
     CREATE INDEX IF NOT EXISTS delegate_queue ON delegations(parentTaskId,state,created);
+    CREATE TABLE IF NOT EXISTS delegation_retries (id TEXT PRIMARY KEY, priorId TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS delegation_events (
       seq INTEGER PRIMARY KEY AUTOINCREMENT, delegationId TEXT NOT NULL, parentTaskId TEXT NOT NULL,
       state TEXT NOT NULL, childTaskId TEXT, time INTEGER NOT NULL
@@ -132,7 +133,7 @@ function database() {
       INSERT INTO delegation_events(delegationId,parentTaskId,state,childTaskId,time)
         VALUES(NEW.id,NEW.parentTaskId,NEW.state,NEW.childTaskId,NEW.updated);
       UPDATE delegation_waiters SET state='ready',updated=NEW.updated
-        WHERE delegationId=NEW.id AND state='waiting' AND NEW.state NOT IN ('queued','running');
+        WHERE delegationId=NEW.id AND state='waiting' AND NEW.state NOT IN ('queued','running','cancelling');
     END;`);
   return db;
 }
@@ -215,7 +216,7 @@ function expire(db) {
   ).run(Date.now() - expiry);
   db.prepare(
     `UPDATE delegations SET state='unknown',updated=?,error='Parent execution interrupted; reconcile before retry'
-    WHERE state IN ('queued','running') AND parentTaskId IN (SELECT id FROM tasks WHERE state='unknown')`,
+    WHERE state IN ('queued','running','cancelling') AND parentTaskId IN (SELECT id FROM tasks WHERE state='unknown')`,
   ).run(Date.now());
 }
 const digest = (value) => createHash("sha256").update(value).digest("hex");
@@ -393,9 +394,51 @@ function delegation(db, id) {
     ...row,
     checkArgv: JSON.parse(row.checkArgv),
     result: row.result ? JSON.parse(row.result) : null,
+    retryOf:
+      db
+        .prepare("SELECT priorId FROM delegation_retries WHERE id=?")
+        .get(row.id)?.priorId || null,
   };
 }
 function delegationService(db, method, data, actor) {
+  if (method === "delegate.retry") {
+    const prior = delegation(db, data.id);
+    if (!actor || actor.taskId !== prior.parentTaskId)
+      throw Error("Only the original active parent can retry");
+    if (!["failed", "cancelled"].includes(prior.state))
+      throw Error(
+        "Only a known failed or cancelled attempt may be retried; reconcile unknown state first",
+      );
+    if (data.key === prior.requestKey)
+      throw Error("A retry requires a new idempotency key");
+    const existing = db
+      .prepare(
+        "SELECT id FROM delegations WHERE parentTaskId=? AND requestKey=?",
+      )
+      .get(actor.taskId, data.key);
+    if (existing) {
+      const previous = delegation(db, existing.id);
+      if (previous.retryOf !== prior.id)
+        throw Error("Retry key belongs to a different execution");
+      return previous;
+    }
+    const row = delegationService(
+      db,
+      "delegate.create",
+      {
+        recipientId: prior.recipientId,
+        body: prior.body,
+        checkArgv: prior.checkArgv,
+        key: data.key,
+      },
+      actor,
+    );
+    db.prepare("INSERT OR IGNORE INTO delegation_retries VALUES (?,?)").run(
+      row.id,
+      prior.id,
+    );
+    return delegation(db, row.id);
+  }
   if (method === "delegate.create") {
     const permission =
       actor &&
@@ -439,6 +482,14 @@ function delegationService(db, method, data, actor) {
       return row;
     }
     getProfile(db, data.recipientId);
+    if (
+      db
+        .prepare(
+          "SELECT id FROM delegations WHERE parentTaskId=? AND state='unknown'",
+        )
+        .get(actor.taskId)
+    )
+      throw Error("An unconfirmed delegation requires reconciliation");
     const { count } = db
       .prepare("SELECT COUNT(*) AS count FROM delegations WHERE parentTaskId=?")
       .get(actor.taskId);
@@ -487,7 +538,7 @@ function delegationService(db, method, data, actor) {
           "SELECT COALESCE(MAX(seq),0) AS seq FROM delegation_events WHERE delegationId=?",
         )
         .get(row.id).seq;
-      const state = ["queued", "running"].includes(row.state)
+      const state = ["queued", "running", "cancelling"].includes(row.state)
         ? "waiting"
         : "observed";
       db.prepare(
@@ -508,6 +559,24 @@ function delegationService(db, method, data, actor) {
       .prepare("SELECT * FROM delegation_waiters ORDER BY started")
       .all();
   }
+  if (method === "delegate.cancel") {
+    const row = delegation(db, data.id);
+    if (actor && row.parentTaskId !== actor.taskId)
+      throw Error("Only the parent can request cancellation");
+    if (row.state === "cancelled" || row.state === "cancelling") return row;
+    if (!["queued", "running"].includes(row.state))
+      throw Error("Delegation is not active");
+    const state = row.state === "queued" ? "cancelled" : "cancelling";
+    db.prepare(
+      "UPDATE delegations SET state=?,updated=?,error=? WHERE id=?",
+    ).run(
+      state,
+      Date.now(),
+      state === "cancelled" ? "Cancelled before dispatch" : null,
+      row.id,
+    );
+    return delegation(db, row.id);
+  }
   if (method === "delegate.list") {
     const rows = actor
       ? db
@@ -527,7 +596,7 @@ function claimDelegation(parentId) {
     if (
       db
         .prepare(
-          "SELECT id FROM delegations WHERE parentTaskId=? AND state='running'",
+          "SELECT id FROM delegations WHERE parentTaskId=? AND state IN ('running','cancelling','unknown')",
         )
         .get(parentId)
     )
@@ -544,10 +613,10 @@ function claimDelegation(parentId) {
     return delegation(db, queued.id);
   });
 }
-function recordDelegation(id, result, error, childTaskId) {
+function recordDelegation(id, result, error, childTaskId, terminalState) {
   return withDb((db) => {
     const row = delegation(db, id);
-    if (row.state !== "running") return row;
+    if (!["running", "cancelling"].includes(row.state)) return row;
     if (childTaskId)
       db.prepare(
         "UPDATE delegations SET childTaskId=?,updated=? WHERE id=?",
@@ -556,7 +625,7 @@ function recordDelegation(id, result, error, childTaskId) {
       db.prepare(
         "UPDATE delegations SET state=?,result=?,error=?,updated=? WHERE id=?",
       ).run(
-        error ? "failed" : "completed",
+        terminalState || (error ? "failed" : "completed"),
         result ? JSON.stringify(result) : null,
         error || null,
         Date.now(),
@@ -575,7 +644,7 @@ function abandonDelegations(parentId) {
       .run(now, parentId).changes;
     const running = db
       .prepare(
-        "UPDATE delegations SET state='unknown',error='Parent ended during child execution; reconcile',updated=? WHERE parentTaskId=? AND state='running'",
+        "UPDATE delegations SET state='unknown',error='Parent ended during child execution; reconcile',updated=? WHERE parentTaskId=? AND state IN ('running','cancelling')",
       )
       .run(now, parentId).changes;
     const unresolved = db
@@ -841,10 +910,17 @@ function trackedRun(q, emit, runner) {
     delegationRun?.cancel();
   }
   function kick() {
-    if (done || cancelled || !q.allowDelegation || !credential || delegationRun)
-      return;
+    if (done || cancelled || !q.allowDelegation || !credential) return;
     lastReconcile = Date.now();
     try {
+      if (delegationRun) {
+        if (
+          service("delegate.get", { id: delegationRun.id }).state ===
+          "cancelling"
+        )
+          delegationRun.cancel();
+        return;
+      }
       const next = claimDelegation(entry.id);
       if (!next) return;
       delegationRun = require("./delegations.cjs").execute(next, q, {
@@ -887,6 +963,7 @@ function trackedRun(q, emit, runner) {
   }
   return {
     id: entry.id,
+    trackedTask: true,
     kill,
     write: (...args) => child?.write?.(...args),
     resize: (...args) => child?.resize?.(...args),

@@ -456,7 +456,8 @@ test(
     fs.writeFileSync(
       path.join(temp, "opencode"),
       `#!/usr/bin/env node
-process.stdin.resume(); process.stdin.on("end",()=>{
+let prompt=""; process.stdin.setEncoding("utf8").on("data",s=>prompt+=s).on("end",()=>{
+ if(prompt.includes("SLOW_WORKER")){setInterval(()=>{},1000);return;}
  const fs=require("node:fs");
  const identity=JSON.parse(require("node:child_process").execFileSync("uwa",["bot","whoami"],{encoding:"utf8"}));
  if(identity.botId!==${JSON.stringify(b.id)}) process.exit(3);
@@ -475,11 +476,17 @@ let prompt=""; process.stdin.setEncoding("utf8").on("data",s=>prompt+=s).on("end
  const run=(...args)=>JSON.parse(exec("uwa",args,{encoding:"utf8",timeout:16000}));
  const peer=run("bot","discover").find(b=>b.name==="Bob");
  const check=prompt.includes("FAIL_CHECK")?["node","-e","process.exit(7)"]:["node","-e","if(require('node:fs').readFileSync('worker.txt','utf8')!=='worker delivered')process.exit(5)"];
- const args=["delegate","create",peer.id,"--body","Create worker.txt","--key","work-1","--check-json",JSON.stringify(check)];
+ const args=["delegate","create",peer.id,"--body",prompt.includes("CANCEL_TASK")?"SLOW_WORKER":"Create worker.txt","--key","work-1","--check-json",JSON.stringify(check)];
  const created=run(...args);
  if(run(...args).id!==created.id)process.exit(2);
  const unauthorized=cp.spawnSync("uwa",["delegate","create",peer.id,"--body","Not authorized","--key","wrong-check","--check-json",JSON.stringify(["node","-e","process.exit(0)"])],{encoding:"utf8"});
  if(unauthorized.status!==1)process.exit(8);
+ if(prompt.includes("CANCEL_TASK")){
+   const until=Date.now()+10000;
+   while(!run("delegate","get",created.id).childTaskId && Date.now()<until) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,50);
+   if(!run("delegate","get",created.id).childTaskId)process.exit(9);
+   run("delegate","cancel",created.id);
+ }
  const waited=cp.spawnSync("uwa",["delegate","wait",created.id],{encoding:"utf8",timeout:16000});
  const result=JSON.parse(waited.stdout);
  if((waited.status===0)!==(result.state==="completed"))process.exit(5);
@@ -539,6 +546,22 @@ let prompt=""; process.stdin.setEncoding("utf8").on("data",s=>prompt+=s).on("end
     assert.equal(failed.state, "failed");
     assert.equal(failed.result.checkExitCode, 7);
     assert.match(failed.error, /Verification failed/);
+    const stopped = JSON.parse(
+      call([
+        ...start,
+        "CANCEL_TASK",
+        "--allow-delegation",
+        "--verify-json",
+        check,
+      ]).reply,
+    );
+    assert.equal(stopped.state, "cancelled");
+    assert.equal(call(["task", "get", stopped.childTaskId]).state, "cancelled");
+    assert.ok(
+      call(["delegate", "events", stopped.id]).some(
+        (e) => e.state === "cancelling",
+      ),
+    );
   },
 );
 
@@ -589,6 +612,32 @@ test(
       "queued",
     );
     assert.equal(service("delegate.waiters", {}, context)[0].state, "waiting");
+    const other = service(
+      "delegate.create",
+      {
+        recipientId: b.id,
+        body: "Cancel queued",
+        key: "queued-cancel",
+        checkArgv,
+      },
+      context,
+    );
+    assert.equal(
+      service("delegate.cancel", { id: other.id }, context).state,
+      "cancelled",
+    );
+    const retry = service(
+      "delegate.retry",
+      { id: other.id, key: "retry-cancel" },
+      context,
+    );
+    assert.equal(retry.retryOf, other.id);
+    assert.equal(
+      service("delegate.retry", { id: other.id, key: "retry-cancel" }, context)
+        .id,
+      retry.id,
+    );
+    service("delegate.cancel", { id: retry.id }, context);
     // Simulate a dead executor's lease at the durable DB boundary, then open a new CLI process.
     const { DatabaseSync } = require("node:sqlite");
     const db = new DatabaseSync(
@@ -618,5 +667,82 @@ test(
     assert.equal(call(["delegate", "get", queued.id]).state, "unknown");
     finish({ done: true, exitCode: 0 });
     assert.equal(call(["task", "get", parent.id]).state, "failed");
+  },
+);
+
+test(
+  "delegation budget and verification timeout cannot be reported as verified",
+  { timeout: 10000 },
+  async (t) => {
+    const temp = fs.mkdtempSync(path.join(os.tmpdir(), "uwa-deadline-"));
+    const repo = path.join(temp, "repo");
+    fs.mkdirSync(repo);
+    const prior = process.env.UWA_STATE_DIR;
+    process.env.UWA_STATE_DIR = path.join(temp, "state");
+    t.after(() => {
+      if (prior === undefined) delete process.env.UWA_STATE_DIR;
+      else process.env.UWA_STATE_DIR = prior;
+      fs.rmSync(temp, { recursive: true, force: true });
+    });
+    const exec = (args) =>
+      require("node:child_process").execFileSync("git", args, {
+        cwd: repo,
+        encoding: "utf8",
+      });
+    exec(["init", "-q"]);
+    fs.writeFileSync(path.join(repo, "base"), "base");
+    exec(["add", "base"]);
+    exec([
+      "-c",
+      "user.name=Test",
+      "-c",
+      "user.email=test@example.invalid",
+      "commit",
+      "-qm",
+      "base",
+    ]);
+    const { execute } = require("../delegations.cjs");
+    const bot = { id: "b", name: "B", agent: "codex" };
+    let outcome;
+    const record = {
+      id: "budget-test",
+      recipientId: bot.id,
+      body: "work",
+      checkArgv: ["node", "--version"],
+    };
+    const api = {
+      getBot: () => bot,
+      start: (q, emit) => ({
+        id: "worker",
+        kill() {
+          emit({ done: true, error: "killed" });
+        },
+      }),
+      record: (id, result, error, childTaskId, state) => {
+        if (result || error) outcome = { result, error, state };
+      },
+    };
+    await execute(record, { root: repo }, api, { totalMs: 300 }).done;
+    assert.match(outcome.error, /budget/);
+    assert.equal(outcome.state, "failed");
+    outcome = null;
+    const slow = {
+      ...record,
+      id: "check-timeout",
+      checkArgv: [process.execPath, "-e", "setTimeout(()=>{},2000)"],
+    };
+    const api2 = {
+      ...api,
+      start: (q, emit) => {
+        fs.writeFileSync(path.join(q.root, "edited"), "edit");
+        queueMicrotask(() => emit({ done: true, exitCode: 0 }));
+        return { id: "worker", kill() {} };
+      },
+    };
+    await execute(slow, { root: repo }, api2, { totalMs: 5000, checkMs: 100 })
+      .done;
+    assert.equal(outcome.state, "unknown");
+    assert.equal(outcome.result.checkExitCode, null);
+    assert.equal(fs.existsSync(path.join(repo, "edited")), false);
   },
 );
