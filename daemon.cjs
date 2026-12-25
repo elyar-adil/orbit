@@ -3,13 +3,14 @@ const net = require("node:net");
 const fs = require("node:fs");
 const path = require("node:path");
 const { randomBytes, timingSafeEqual } = require("node:crypto");
-const { service, trackedRun, serviceDir } = require("./service.cjs");
+const { service, trackedRun, serviceDir, managedProofLease } = require("./service.cjs");
 const { runBot } = require("./bots.cjs");
 const dir = serviceDir(),
   descriptor = path.join(dir, "daemon.json"),
   lock = path.join(dir, "daemon.lock");
 const token = randomBytes(32).toString("hex");
 // Fingerprint the actual running code at boot, not the files found by a later client.
+const managedProof=managedProofLease();
 const runtime = require("./remote-daemon.cjs").runtimeFingerprint();
 const handles = new Map();
 const workerJobs = new Map();
@@ -45,7 +46,7 @@ function authorized(value) {
 // At most one network operation in flight. Every retry uses the same signed
 // packet or a receipt-only query. No transport exception is a delivery ACK.
 async function kickPeer(){
-  if(stopping||peerRelaying||maintenance())return;
+  if(managedProof||stopping||peerRelaying||maintenance())return;
   peerRelaying=true;
   let row;
   try{
@@ -74,7 +75,7 @@ async function kickPeer(){
   }finally{peerRelaying=false;}
 }
 function kickInbox() {
-  if (stopping||maintenance()) return;
+  if (managedProof||stopping||maintenance()) return;
   try {
     // Bound dispatch work per tick, independent recipients can run concurrently.
     for (let i = 0; i < 4; i++) {
@@ -93,11 +94,16 @@ function kickInbox() {
   }
 }
 function action(method, data) {
+  if(managedProof){
+    if(managedProofLease()?.generation!==managedProof.generation)throw Error("Managed proof daemon generation changed");
+    if(!["status","stop"].includes(method))throw Error("Managed proof mode: daemon application admission unavailable");
+  }
   if (method === "status")
     return {
       pid: process.pid,
       version: 1,
       active: handles.size + workerJobs.size,
+      ...(managedProof?{managedProof:true,generation:managedProof.generation}:{}),
       runtime,
     };
   if (method === "stop") {

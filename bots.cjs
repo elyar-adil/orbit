@@ -236,6 +236,7 @@ function parseEvent(e, emit) {
   if (e.usage?.output_tokens) emit({ tokens: e.usage.output_tokens });
 }
 function runBot(q, output) {
+  if(require("./service.cjs").managedProofLease())throw Error("Managed proof mode: provider execution unavailable");
   if(q.allowDelegation && q.serviceCredential && !q.target) {
     const guide=fs.readFileSync(path.join(__dirname,"skills","uwa-cli","SKILL.md"),"utf8");
     q={...q,prompt:q.prompt+"\n\n"+guide};

@@ -98,7 +98,21 @@ const PRIOR_222=Object.freeze({
     "remote-bootstrap.py":"221cd2d55e1e77178dde38d60cc40a355693b49a8a7b6e2dfe534a1a0bb0d3ad"
   }),capabilities:UPGRADE_219_220_CAPABILITIES
 });
-const KNOWN_UPGRADE_RELEASES=Object.freeze([PRIOR_218,PRIOR_219,PRIOR_220,PRIOR_221,PRIOR_222]);
+// Published Preview 24: the ordinary signed v1 read-only predecessor only.
+const PRIOR_223=Object.freeze({
+  version:"2.0.23",sourceRevision:"0548c67d69b4138b20a7b9ae8c3188d16c09b24a",
+  runtime:"ebfeebec23e3558cf3279ea9f1dd9865469a5de0fe1aef31c6ea633942304c82",
+  manifest:Object.freeze({...PRIOR_222.manifest,
+    "backend.cjs":"6b5f8beaf30053734da0fe959884f8584c7444cc4685b82baa70e647bff06e13",
+    "cli.cjs":"91265bcdb63d34005006bf38447ad3b60109bbf7d078c6fbdc3ef3890314fa71",
+    "service.cjs":"561f1c60aed762bc98c3c261375a10b28fbbf124815a9bb39948a31b8e211fcf",
+    "server-identity.cjs":"744485569ade8e4d7d3782aca583567211afbd9054a827f6bc4f2f394331abd7",
+    "remote-channel.cjs":"fa0487c9324039166ab530fddac571290c0924c22c59f85171fc32c4b1010baa",
+    "remote-daemon.cjs":"ac000871c7ffdacbd9841fca9fca7768a8d92a7f08ad3cf556adac191e8cf2e8",
+    "remote-bootstrap.py":"6ee6f14a5e1334680c64d9318e8c10d74cec813afd65b85ccfe9fae2aeb4e454"
+  }),capabilities:Object.freeze([...UPGRADE_219_220_CAPABILITIES,"primary.queueMove","primary.queueMutationReceipt"].sort())
+});
+const KNOWN_UPGRADE_RELEASES=Object.freeze([PRIOR_218,PRIOR_219,PRIOR_220,PRIOR_221,PRIOR_222,PRIOR_223]);
 const knownUpgradeRuntime=runtime=>KNOWN_UPGRADE_RELEASES.find(r=>r.runtime===runtime)||null;
 
 function bundle() {
@@ -445,9 +459,9 @@ function stagedTransfer(method,data,scope,serviceDir){
   return transferStore.actual(root,scope,names,method,data);
 }
 
-function exchange(target, port, payload) {
+function exchange(target, port, payload, scriptFile="remote-bootstrap.py") {
   const script = fs.readFileSync(
-    path.join(__dirname, "remote-bootstrap.py"),
+    path.join(__dirname, scriptFile),
     "utf8",
   );
   const [bin, args] = command({ target, port, root: "." }, true, [
@@ -490,6 +504,16 @@ function exchange(target, port, payload) {
     child.stdin.on("error", () => {});
     child.stdin.end(JSON.stringify(payload));
   });
+}
+const stableManifest=Object.freeze({"launcher.py":"0d3eda1131d29f1dfe4535c655f5ada84494e63763c170e1f28a7422b3cc6085","lease.cjs":"c0b216ae0452589c76726db1a37c3bb8116b234065b2a411ba77412dc02b938f"});
+const stableLauncher="0ed738e8c3e92053c331f988e296c9f9caf8c13ab2fdb70c8ca6e34016e5e47b";
+async function managedProofService(method,target,port,generation){
+  if(!target||!candidateHex(generation)||!["install","status","stop","key"].includes(method))
+    throw Error("Explicit exact managed proof owner scope required");
+  const {files,manifest}=bundle(),stable=Object.fromEntries(Object.keys(stableManifest).map(n=>[n,fs.readFileSync(path.join(__dirname,"managed-launcher",n),"utf8")]));
+  if(Object.keys(stable).some(n=>sha256(Buffer.from(stable[n]))!==stableManifest[n])||Object.values(stable).reduce((a,v)=>a+Buffer.byteLength(v),0)>16384)
+    throw Error("Local stable launcher pin mismatch or size exceeded");
+  return exchange(target,port,{method:"managed-proof-"+method,manifest,stableManifest,launcher:stableLauncher,generation,...(method==="install"?{files,stable}:{})},"managed-launcher/bootstrap.py");
 }
 async function remoteService(method, target, port, expectedInstallNode = undefined) {
   if (!target) throw Error("SSH target is required");
@@ -689,7 +713,7 @@ module.exports = {
   remoteMaintenance,
   inspectInstalledRuntime,
   knownUpgradeRuntime,
-  remoteService,
+  remoteService,managedProofService,
   remoteRpc,
   runtimeManifest:()=>bundle().manifest,
   runtimeFingerprint,

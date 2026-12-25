@@ -423,6 +423,8 @@ def process():
     manifest = q["manifest"]
     if set(manifest) != FILES or any(not isinstance(v, str) or not re.fullmatch("[a-f0-9]{64}", v) for v in manifest.values()):
         raise ValueError("Invalid runtime manifest")
+    if any(p.exists() or p.is_symlink() for p in (Path.home()/".uwa"/n for n in ("managed-proof-v1","stable-launcher-v1","stable-admission-v1"))):
+        raise ValueError("Managed proof generation rejects ordinary/legacy runtime entry")
     # Explicit GUI installation is bound to the observed node (or a genuinely
     # unregistered SSH account). Check in each SSH request before any write.
     if method in ("probe", "start") and "expectedInstallNode" in q:
@@ -431,11 +433,11 @@ def process():
             raise ValueError("Invalid installation identity")
         if existing_node() != expected:
             raise ValueError("SSH node changed before installation; reconnect and review")
-    if method == "probe" and not (Path.home() / ".uwa" / "remote-runtime").exists():
-        return {"installed": False}
     base = Path.home() / ".uwa"
     runtime = base / "remote-runtime"
     fingerprint = digest(json.dumps(sorted(manifest.items()), separators=(",", ":")).encode())
+    if method == "probe" and not runtime.exists():
+        return {"installed": False}
     lease = transfer_lease(base, q, fingerprint) if transfer else None
     if method == "inspect-installed":
         return inspect_installed(q, base, runtime)
