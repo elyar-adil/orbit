@@ -1,11 +1,12 @@
 // Actual current Electron renderer/IPCs and two real SSH nodes. Owner
 // maintenance concerns the entire selected node, never a local fake service.
 // Fixture only drops IPC acknowledgements after actual remote acceptance.
-const {app}=require("electron"),fs=require("node:fs"),path=require("node:path"),os=require("node:os"),assert=require("node:assert/strict"),{execFileSync}=require("node:child_process"),{randomUUID}=require("node:crypto");
+const {app}=require("electron"),fs=require("node:fs"),path=require("node:path"),os=require("node:os"),assert=require("node:assert/strict"),{execFileSync}=require("node:child_process"),{randomUUID,createHash}=require("node:crypto");
 const f=JSON.parse(fs.readFileSync(process.env.UWA_SCOPED_PEER_FIXTURE,"utf8")),a=f.address.a,b=f.address.b;
 const profile=fs.mkdtempSync(path.join(os.tmpdir(),"uwa-maintenance-gui-"));app.setPath("userData",profile);
 const backend=require("../backend.cjs"),channel=require("../remote-channel.cjs"),realRequest=backend.request;
-const runtime=require("../remote-daemon.cjs").runtimeFingerprint();
+const remote=require("../remote-daemon.cjs"),runtime=remote.runtimeFingerprint(),{service}=require("../service.cjs");
+const sha=value=>createHash("sha256").update(value).digest("hex");
 let droppedSeal=null,droppedRelease=null,delayNextSeal=false,delayed=null,dropNewSeal=false,lateReturned=false;
 backend.request=async q=>{
   const value=await realRequest(q);
@@ -65,7 +66,7 @@ app.on("browser-window-created",(_,w)=>{
       assert(!local("status").admissionSealed);
       cli("bot","stop",id,"--ssh",b.ssh,"--node",b.binding.nodeId);
       while(Object.values(local("status").blockers).some(Boolean)){if(Date.now()>end)throw Error("real stopped task did not settle");await pause(200)}
-      await click(dialog,"核对状态");await wait("!document.querySelector('.maintenance-blocker')");
+      await click(dialog,"核对状态");await wait("!!document.querySelector('.maintenance-status[data-sealed=false]')&&!document.querySelector('.maintenance-blocker')&&[...document.querySelectorAll('.maintenance-dialog button')].some(x=>x.innerText==='核对状态'&&!x.disabled)");
       // Stale observed generation must reject rather than seal after another
       // owner's intervening exact epoch and release.
       const external=local("seal",...exact,"--key","other-owner-between");
@@ -84,6 +85,64 @@ app.on("browser-window-created",(_,w)=>{
       await wait("!Object.keys(localStorage).filter(k=>k.startsWith('uwa:maintenance:')).some(k=>JSON.parse(localStorage[k]).seal)");
       await wait("!document.querySelector('.maintenance-dialog [role=alert]').innerText");
       assert.equal(local("status").epoch.id,droppedSeal);
+      // Real sealed node candidate bytes are staged by the explicit owner
+      // CLI fixture only. The GUI has no staging/execution/upgrade action.
+      const pinB=service("server.lookup",{target:b.ssh,nodeId:b.binding.nodeId});
+      const expectedServer={nodeId:pinB.nodeId,fingerprint:pinB.fingerprint,created:pinB.created,runtime};
+      const candidateRequest=(side,extra={})=>request(side,"remoteMaintenanceCandidateStatus",{expectedServer,epochId:droppedSeal,...extra});
+      const beforeDenials=channel.stats.requests;
+      await assert.rejects(candidateRequest(b,{expectedServer:{...expectedServer,created:expectedServer.created-1}}),/Expected current Server/);
+      await assert.rejects(candidateRequest(b,{expectedFingerprint:"0".repeat(64)}),/fingerprint or exact runtime/);
+      await assert.rejects(candidateRequest(b,{epochId:"invalid"}),/live sealed maintenance epoch/);
+      await assert.rejects(candidateRequest(a),/Expected current Server/);
+      assert.equal(channel.stats.requests,beforeDenials,"bad local candidate identity emitted application frames");
+      await assert.rejects(candidateRequest(b,{epochId:randomUUID()}),/Exact live sealed maintenance epoch/);
+      await click(dialog,"核对状态");await wait("document.querySelector('.maintenance-candidate-status[data-candidate-state=absent]')");
+      assert(await js("document.querySelector('.maintenance-readiness').innerText.includes('系统静默（OS）未确认')&&document.querySelector('.maintenance-readiness').innerText.includes('升级未支持')"));
+      assert(!await js("[...document.querySelectorAll('.maintenance-dialog button')].some(x=>/暂存|上传|执行候选|升级|删除候选/.test(x.innerText))"));
+      const rootB=path.join(f.dir,"b",".uwa"),activeDir=path.join(rootB,"remote-runtime"),dbFile=path.join(rootB,"service","state.sqlite");
+      const hashFiles=()=>Object.fromEntries(fs.readdirSync(activeDir).sort().map(name=>[name,sha(fs.readFileSync(path.join(activeDir,name)))]));
+      const activeBefore=hashFiles(),dbBefore=sha(fs.readFileSync(dbFile)),pidBefore=cli("service","status","--ssh",b.ssh).pid;
+      const keyBefore=owner("b","server","key").fingerprint;
+      const original=remote.runtimeManifest(),files=Object.fromEntries(Object.keys(original).map(name=>[name,fs.readFileSync(path.join(__dirname,"..",name),"utf8")]));
+      files["nodes.cjs"]+='\n// disposable inactive candidate execution detector\nrequire("node:fs").writeFileSync(require("node:path").join(process.env.HOME,"candidate-executed-sentinel"),"unexpected");\n';
+      const manifest=Object.fromEntries(Object.entries(files).map(([name,text])=>[name,sha(text)]));
+      const candidateRuntime=remote.runtimeFingerprint(manifest),sourceRevision="b".repeat(40);
+      assert.notEqual(candidateRuntime,runtime);
+      const bundle=path.join(f.dir,"gui-inactive-candidate.json");
+      fs.writeFileSync(bundle,JSON.stringify({sourceRevision,candidateRuntime,manifest,files}),{mode:0o600});
+      const staged=cli("server","candidate-stage","--ssh",b.ssh,"--node",b.binding.nodeId,"--epoch",droppedSeal,
+        "--key","candidate-gui-fixture","--candidate-file",bundle);
+      assert.equal(staged.state,"validated-inactive");assert(!staged.executed&&!staged.upgradeSupported&&!staged.quiescenceVerified);
+      const validated=await candidateRequest(b);
+      assert.equal(validated.state,"validated-inactive");assert.equal(validated.candidateRuntime,candidateRuntime);
+      assert.equal(validated.sourceRevision,sourceRevision);assert(!validated.executed&&!validated.upgradeSupported&&!validated.quiescenceVerified);
+      assert(!Object.hasOwn(validated,"key")&&!Object.hasOwn(validated,"manifest")&&!Object.hasOwn(validated,"files"));
+      await click(dialog,"核对状态");await wait("document.querySelector('.maintenance-candidate-status[data-candidate-state=validated-inactive]')");
+      assert(await js("document.querySelector('.maintenance-candidate').innerText.includes('未执行')&&document.querySelector('.maintenance-candidate').innerText.includes('未验证来源')"));
+      assert(!await js(`document.querySelector('.maintenance-candidate').innerText.includes(${literal(candidateRuntime)})`));
+      assert(await js(`document.querySelector('.maintenance-candidate details').textContent.includes(${literal(candidateRuntime)})`));
+      const candidateDir=path.join(rootB,"maintenance-candidates",droppedSeal),marker=candidateDir+".intent.json",inactive=path.join(candidateDir,"nodes.cjs");
+      const originalBytes=fs.readFileSync(inactive),markerBytes=fs.readFileSync(marker);
+      fs.writeFileSync(inactive,"tampered inactive GUI fixture");
+      await assert.rejects(candidateRequest(b),/checksum\/size mismatch/);
+      await click(dialog,"核对状态");await wait("document.querySelector('.maintenance-candidate-status[data-candidate-state=unconfirmed]')");
+      assert(await js("document.querySelector('.maintenance-candidate').innerText.includes('checksum/size mismatch')"));
+      assert.equal(fs.readFileSync(inactive,"utf8"),"tampered inactive GUI fixture");
+      fs.writeFileSync(inactive,originalBytes);
+      const withheld=path.join(f.dir,"gui-withheld-intent");fs.renameSync(marker,withheld);
+      try{
+        await assert.rejects(candidateRequest(b),/Incomplete inactive candidate/);
+        await click(dialog,"核对状态");await wait("document.querySelector('.maintenance-candidate-status[data-candidate-state=unconfirmed]')");
+        assert(await js("document.querySelector('.maintenance-candidate').innerText.includes('Incomplete inactive candidate')"));
+        assert(!fs.existsSync(marker)&&fs.existsSync(inactive));
+      }finally{fs.renameSync(withheld,marker);}
+      assert(fs.readFileSync(marker).equals(markerBytes));
+      await click(dialog,"核对状态");await wait("document.querySelector('.maintenance-candidate-status[data-candidate-state=validated-inactive]')");
+      assert.equal(sha(fs.readFileSync(dbFile)),dbBefore);assert.deepEqual(hashFiles(),activeBefore);
+      assert.equal(cli("service","status","--ssh",b.ssh).pid,pidBefore);
+      assert.equal(owner("b","server","key").fingerprint,keyBefore);assert(!fs.existsSync(path.join(f.dir,"b","candidate-executed-sentinel")));
+      console.log("PASS actual Electron same-pin sealed epoch candidate absent/validated inactive, tamper and missing intent retained unconfirmed, wrong scopes rejected, active runtime/DB/key/PID unchanged, no candidate execution or upgrade");
       await close();await wait("document.querySelector('.remote-server-panel').dataset.admissionSealed==='true'");
       await js("document.querySelector('.remoteCatalogRead').click()");await wait("!!document.querySelector('.remote-primary-cards [data-remote-bot-id]')");
       assert(await js("document.querySelector('.remote-primary-cards .newThread').disabled"));
@@ -104,6 +163,8 @@ app.on("browser-window-created",(_,w)=>{
       await js("void(window.confirm=()=>Promise.resolve(true))");
       await click(dialog,"解除封锁");await wait("document.querySelector('.maintenance-dialog [role=alert]').innerText.includes('fixture lost actual release')");
       assert.equal(droppedRelease,droppedSeal);assert(!local("status").admissionSealed);
+      await assert.rejects(candidateRequest(b),/Exact live sealed maintenance epoch/);
+      assert(fs.existsSync(candidateDir)&&fs.existsSync(marker));
       await close();await open();await click(dialog,"核对同一解除请求");
       await wait("!Object.keys(localStorage).filter(k=>k.startsWith('uwa:maintenance:')).some(k=>JSON.parse(localStorage[k]).release)");
       await wait("!document.querySelector('.maintenance-dialog [role=alert]').innerText");
@@ -138,6 +199,29 @@ app.on("browser-window-created",(_,w)=>{
       await click(dialog,"解除封锁");
       await wait("document.querySelector('.maintenance-status[data-sealed=false]')");await close();
       assert(!local("status").admissionSealed);
+      // Actual epoch is released between candidate response and backend's
+      // independent post-read status. No forged response is used. The GUI
+      // sees current open status and cannot accept a stale absence/receipt.
+      const race=local("seal",...exact,"--key","candidate-status-epoch-race");
+      const actualChannelRequest=channel.request;
+      let interposed=false;
+      channel.request=async(pin,method,data)=>{
+        const value=await actualChannelRequest(pin,method,data);
+        if(!interposed&&method==="maintenance.candidateStatus"&&data.epochId===race.epoch.id){
+          interposed=true;assert.equal(value.state,"absent");local("release",race.epoch.id,...exact);
+        }
+        return value;
+      };
+      try{
+        await open();
+        await wait("document.querySelector('.maintenance-status[data-sealed=false]')");
+        assert(interposed&&!local("status").admissionSealed);
+        assert(await js("document.querySelector('.maintenance-candidate-status[data-candidate-state=not-checked]')!==null"));
+        assert(await js("document.querySelector('.maintenance-dialog [role=alert]').innerText.includes('维护代次或未完成记录已变化')"));
+        await close();
+      }finally{channel.request=actualChannelRequest;}
+      assert(!fs.existsSync(path.join(f.dir,"b","candidate-executed-sentinel")));
+      console.log("PASS actual candidate read lost live epoch before post-read status; stale summary refused, GUI reflects current open admission without deleting old bytes or upgrade");
       console.log("PASS actual node B maintenance GUI blocker counts, stale epoch and decline refusal, fail-closed durable storage, lost seal/release same-key recovery, late IPC cannot clear newer intent, reconnect, isolated A, sealed drafts and explicit release; no upgrade");
       finish(0);
     }catch(e){finish(1,e);}

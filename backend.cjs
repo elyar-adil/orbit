@@ -237,21 +237,72 @@ async function remotePeer(q){
 }
 const maintenanceOps={
   remoteMaintenanceStatus:"maintenance.status",
+  remoteMaintenanceCandidateStatus:"maintenance.candidateStatus",
   remoteMaintenanceSeal:"maintenance.seal",
   remoteMaintenanceRelease:"maintenance.release"
 };
+// Metadata only. Never expose a candidate stage/upload/execute adapter.
+// The existing authenticated Server verifies the inactive directory and
+// durable intent before returning this report; discard key and manifest
+// from the desktop result, after independently checking its shape/hash.
+function inactiveCandidateSummary(value,scope,remote){
+  const hex=v=>typeof v==="string"&&/^[a-f0-9]{64}$/.test(v);
+  const keys=(o,expected)=>!!o&&typeof o==="object"&&!Array.isArray(o)&&
+    Object.keys(o).length===expected.length&&expected.every(k=>Object.hasOwn(o,k));
+  const base=["state","epochId","nodeId","runtime","serverFingerprint","upgradeSupported","quiescenceVerified"];
+  const invalid=()=>{throw Error("Inactive candidate response scope or validation receipt mismatch");};
+  if(!value||!Object.keys(scope).every(k=>value[k]===scope[k])||
+     value.upgradeSupported!==false||value.quiescenceVerified!==false)invalid();
+  if(value.state==="absent"){
+    if(!keys(value,base))invalid();
+    return {state:"absent",...scope,upgradeSupported:false,quiescenceVerified:false};
+  }
+  if(value.state!=="validated-inactive"||!keys(value,[...base,"version","key","sourceRevision","candidateRuntime","manifest","executed"])||
+     value.version!==1||value.executed!==false||
+     typeof value.key!=="string"||!/^[\w.-]{1,160}$/.test(value.key)||
+     typeof value.sourceRevision!=="string"||!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(value.sourceRevision)||
+     !hex(value.candidateRuntime)||value.candidateRuntime===scope.runtime||
+     !keys(value.manifest,Object.keys(remote.runtimeManifest()))||Object.values(value.manifest).some(v=>!hex(v))||
+     remote.runtimeFingerprint(value.manifest)!==value.candidateRuntime)invalid();
+  return {state:"validated-inactive",...scope,sourceRevision:value.sourceRevision,
+    candidateRuntime:value.candidateRuntime,executed:false,upgradeSupported:false,quiescenceVerified:false};
+}
+const maintenanceBlockerKeys=["tasks","queues","messages","delegations","workers","peerOutbound","peerInbound","credentials","waiters","finalEvents"];
+
 async function remoteMaintenanceOwner(q){
-  const method=maintenanceOps[q.op],write=method!=="maintenance.status";
+  const method=maintenanceOps[q.op],candidate=method==="maintenance.candidateStatus",write=method!=="maintenance.status"&&!candidate;
   const knownError=message=>Object.assign(Error(message),{known:true});
   try{
     if(!q.target||!q.binding?.nodeId||q.root!==q.binding.root)
       throw knownError("Exact observed SSH node required");
+    const scoped={...q,serverRequired:true};
+    if(candidate&&(!Object.hasOwn(q,"expectedServer")||typeof q.epochId!=="string"||!/^[a-f0-9-]{36}$/.test(q.epochId)))
+      throw knownError("Exact current Server pin and live sealed maintenance epoch required for candidate status");
     let policy;
-    try{policy=serverPolicy({...q,serverRequired:true});}catch(e){e.known=true;throw e;}
+    try{policy=candidate?expectedCurrentServer(scoped):serverPolicy(scoped);}catch(e){e.known=true;throw e;}
     if(!policy.pin||previousMode(q,policy.pin))throw knownError("Current independently verified Uwa Server required; predecessor maintenance disabled");
-    const pin=policy.pin,runtime=require("./remote-daemon.cjs").runtimeFingerprint();
+    const pin=policy.pin,remote=require("./remote-daemon.cjs"),runtime=remote.runtimeFingerprint();
     if(q.expectedFingerprint!==pin.fingerprint||q.expectedRuntime!==runtime)
       throw knownError("Verified Server fingerprint or exact runtime changed");
+    if(candidate){
+      const scope={nodeId:pin.nodeId,runtime,serverFingerprint:pin.fingerprint,epochId:q.epochId};
+      const channel=require("./remote-channel.cjs");
+      const value=await channel.request(pin,method,scope);
+      expectedCurrentServer(scoped);
+      const summary=inactiveCandidateSummary(value,scope,remote);
+      // A second authoritative read refuses a result after the exact epoch
+      // was released/replaced or application blockers reappeared. Neither
+      // status read proves OS quiescence or authorizes runtime exchange.
+      const status=await channel.request(pin,"maintenance.status",{});
+      expectedCurrentServer(scoped);
+      if(status?.nodeId!==scope.nodeId||status.runtime!==scope.runtime||status.admissionSealed!==true||
+         status.epoch?.id!==scope.epochId||status.epoch?.state!=="sealed"||
+         status.upgradeSupported!==false||status.quiescenceVerified!==false||
+         !status.blockers||Object.keys(status.blockers).length!==maintenanceBlockerKeys.length||
+         !maintenanceBlockerKeys.every(k=>Object.hasOwn(status.blockers,k)&&status.blockers[k]===0))
+        throw Error("Maintenance epoch or application blockers changed; candidate status not confirmed");
+      return summary;
+    }
     if(write&&q.authorized!==true)throw knownError("Explicit owner confirmation required");
     const data=write?{nodeId:pin.nodeId,runtime}:{};
     if(method==="maintenance.seal"){
@@ -278,7 +329,7 @@ async function remoteMaintenanceOwner(q){
   }
 }
 function request(q) {
-  if(Object.hasOwn(q,"expectedServer")&&!["remoteServerStatus","remotePrimaryCatalog","remotePrimaryView","remotePeerOutbox","remotePeerGet"].includes(q.op))
+  if(Object.hasOwn(q,"expectedServer")&&!["remoteServerStatus","remotePrimaryCatalog","remotePrimaryView","remotePeerOutbox","remotePeerGet","remoteMaintenanceCandidateStatus"].includes(q.op))
     throw Error("Expected Server pin is restricted to recovery reads");
   if(Object.hasOwn(maintenanceOps,q.op))return remoteMaintenanceOwner(q);
   if (["remoteServerStatus","remoteServerTrust","remoteServerInstall","remoteServerUpgrade","remoteServerPreviousEnable","remoteServerPreviousDisable"].includes(q.op))return setupServer(q);

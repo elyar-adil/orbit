@@ -1951,10 +1951,11 @@ function maintenancePanel(p){
   const id=serverEndpointKey(p),snapshot=serverSnapshot(p),state=remoteServers.get(id);
   if(state?.state!=="ready"||!state.pin||!state.status?.runtime||
     !["maintenance.status","maintenance.seal","maintenance.release"].every(x=>state.capabilities?.includes(x)))return;
-  const identity={nodeId:state.pin.nodeId,fingerprint:state.pin.fingerprint,runtime:state.status.runtime};
-  void openMaintenanceUI({identity,invoke:(op,data)=>api(snapshot,op,data),
+  const identity={nodeId:state.pin.nodeId,fingerprint:state.pin.fingerprint,created:state.pin.created,runtime:state.status.runtime};
+  void openMaintenanceUI({identity,candidateReadable:state.capabilities.includes("maintenance.candidateStatus"),invoke:(op,data)=>api(snapshot,op,data),
     isCurrent:()=>{const latest=remoteServers.get(id);return current===p&&serverEndpointKey(p)===id&&
-      latest?.state==="ready"&&latest.pin?.fingerprint===identity.fingerprint&&latest.status?.runtime===identity.runtime;},
+      latest?.state==="ready"&&latest.pin?.nodeId===identity.nodeId&&latest.pin?.fingerprint===identity.fingerprint&&
+      latest.pin?.created===identity.created&&latest.status?.runtime===identity.runtime;},
     onChanged:()=>void checkRemoteServer(p)});
 }
 function remoteServerSection(p,box,control){

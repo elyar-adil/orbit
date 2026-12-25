@@ -7,3 +7,9 @@ dialog.maintenance-dialog {width:min(480px,calc(100vw - 32px))}
 .maintenance-blocker {display:flex;align-items:center;justify-content:space-between;padding:8px 0;border-bottom:1px solid var(--line);font-size:13px}
 .maintenance-blocker strong {font-variant-numeric:tabular-nums}
 .maintenance-epoch {overflow-wrap:anywhere;user-select:text}
+
+.maintenance-identity {margin-top:7px;font-size:12px;color:var(--muted);overflow-wrap:anywhere}
+.maintenance-identity summary {cursor:pointer}
+.maintenance-readiness,.maintenance-candidate {padding:9px 0 4px;border-top:1px solid var(--line);display:flex;flex-direction:column;gap:4px;font-size:13px}
+.maintenance-readiness>div,.maintenance-candidate-status {font-weight:550}
+.maintenance-candidate-status {overflow-wrap:anywhere}

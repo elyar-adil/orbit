@@ -7,23 +7,24 @@ const rejected=e=>/^(?:Error invoking remote method 'request': Error: )?REMOTE_R
 
 // The operation affects an entire pinned node, not merely the open repo.
 // Exact durable intent survives the window, a lost acknowledgement and reload.
-export async function openMaintenanceUI({identity,invoke,isCurrent,onChanged}){
+export async function openMaintenanceUI({identity,candidateReadable=false,invoke,isCurrent,onChanged}){
   const existing=document.querySelector(".maintenance-dialog");if(existing){existing.focus();return;}
   const d=el(document.body,"dialog","","maintenance-dialog peer-routes-dialog");
   d.setAttribute("aria-label","Server 维护准入");
   const head=el(d,"header","","peer-route-head");
   el(head,"h3","维护准入");button(head,"关闭",()=>d.close());
   el(d,"div","影响整个 SSH 节点 · 仅限制新准入，不停止任务、不升级、不替换运行时。","peer-route-hint");
-  const details=el(d,"div","","peer-route-scope");
-  details.textContent="节点 "+identity.nodeId+"\n运行时 "+identity.runtime+"\n指纹 "+identity.fingerprint;
+  const details=el(d,"details","","maintenance-identity");
+  el(details,"summary","节点身份与运行时");
+  el(details,"pre","节点 "+identity.nodeId+"\n运行时 "+identity.runtime+"\n指纹 "+identity.fingerprint,"peer-route-scope");
   const status=el(d,"div","","maintenance-status");status.setAttribute("role","status");
   const body=el(d,"div","","peer-route-body");
   const controls=el(d,"div","","peer-route-actions");
   const error=el(d,"div","","peer-route-status");error.setAttribute("role","alert");
-  let active=true,busy=false,report=null,storageKey=null,intents={},storageOK=false;
+  let active=true,busy=false,report=null,candidate=null,storageKey=null,intents={},storageOK=false;
   d.addEventListener("close",()=>{active=false;d.remove();});
   const live=()=>active&&isCurrent();
-  const guard=()=>{if(!live())throw Error("工作区或 Server 身份已变化，请重新打开");};
+  const guard=()=>{if(!live()){report=null;candidate=null;throw Error("工作区或 Server 身份已变化，请重新打开");}};
   const readStore=()=>{
     try{
       if(!storageKey)throw Error("未验证维护记录身份");
@@ -54,11 +55,38 @@ export async function openMaintenanceUI({identity,invoke,isCurrent,onChanged}){
     const v={...intents};delete v[name];save(v);
   };
   const request=(op,data={})=>invoke(op,{expectedFingerprint:identity.fingerprint,expectedRuntime:identity.runtime,...data});
-  const refresh=async()=>{
-    guard();
-    const r=await request("remoteMaintenanceStatus");guard();
-    if(r.nodeId!==identity.nodeId||r.runtime!==identity.runtime)throw Error("维护状态身份不匹配");
-    report=r;
+  const readReport=async()=>{
+    guard();const r=await request("remoteMaintenanceStatus");guard();
+    if(r.nodeId!==identity.nodeId||r.runtime!==identity.runtime||r.quiescenceVerified!==false||r.upgradeSupported!==false)
+      throw Error("维护状态或安全边界不匹配");
+    return r;
+  };
+  const idleSealed=r=>r?.admissionSealed===true&&uuid(r.epoch?.id)&&r.epoch?.state==="sealed"&&
+    Object.keys(labels).every(k=>r.blockers?.[k]===0);
+  // Only opening the dialog or a user's status refresh reads the inactive
+  // candidate. Seal/release reconciliation still refreshes blockers but
+  // does not stage, execute, inspect automatically, or authorize upgrade.
+  const refresh=async(inspect=false)=>{
+    candidate=null;report=null;render();
+    report=await readReport();
+    if(!inspect||!candidateReadable||!idleSealed(report))return;
+    const observed=report.epoch.id;
+    try{
+      const r=await request("remoteMaintenanceCandidateStatus",{expectedServer:identity,epochId:observed});guard();
+      if(r.nodeId!==identity.nodeId||r.serverFingerprint!==identity.fingerprint||r.runtime!==identity.runtime||
+         r.epochId!==observed||r.upgradeSupported!==false||r.quiescenceVerified!==false||
+         !["absent","validated-inactive"].includes(r.state)||(r.state==="validated-inactive"&&r.executed!==false))
+        throw Error("候选校验状态身份不匹配");
+      candidate=r;
+    }catch(e){
+      // A corrupt/incomplete candidate remains unconfirmed and untouched;
+      // a released/replaced epoch must not leave a stale candidate visible.
+      guard();report=null;
+      const latest=await readReport();report=latest;
+      if(idleSealed(latest)&&latest.epoch.id===observed)
+        candidate={state:"unconfirmed",message:String(e.message||e).replace(/^Error invoking remote method 'request': Error: /,"")};
+      else error.textContent="维护代次或未完成记录已变化；未接受原候选校验状态。请重新核对。";
+    }
   };
   const run=async fn=>{
     if(busy||!active)return;busy=true;error.textContent="";render();
@@ -111,8 +139,8 @@ export async function openMaintenanceUI({identity,invoke,isCurrent,onChanged}){
   };
   function render(){
     body.replaceChildren();controls.replaceChildren();
-    const refreshButton=button(controls,"核对状态",()=>void run(async()=>{await refresh();onChanged();}));refreshButton.disabled=busy;
-    if(!report){status.textContent=busy?"正在核对当前节点…":"维护状态未确认";return;}
+    const refreshButton=button(controls,"核对状态",()=>void run(async()=>{await refresh(true);onChanged();}));refreshButton.disabled=busy;
+    if(!report){delete status.dataset.sealed;status.textContent=busy?"正在核对当前节点…":"维护状态未确认";return;}
     status.dataset.sealed=String(report.admissionSealed);
     status.textContent=report.admissionSealed?"新准入已封锁":"新准入开放";
     if(report.admissionSealed)el(body,"div","当前维护代次："+report.epoch?.id,"maintenance-epoch peer-route-hint");
@@ -124,6 +152,28 @@ export async function openMaintenanceUI({identity,invoke,isCurrent,onChanged}){
       for(const [kind,count] of rows){const r=el(list,"div","","maintenance-blocker");r.dataset.kind=kind;el(r,"span",labels[kind]||kind);el(r,"strong",String(count));}
       el(body,"div","请在原会话处理或核对未确认记录，再刷新。不会自动停止、撤回或删除。","peer-route-hint");
     }else el(body,"div","没有检测到未完成的准入记录。","peer-route-hint");
+    const readiness=el(body,"div","","maintenance-readiness");
+    el(readiness,"div","系统静默（OS）未确认");
+    el(readiness,"div","升级未支持");
+    el(readiness,"small","应用准入封锁不等于系统已安全停机。","peer-route-hint");
+    const state=el(body,"div","","maintenance-candidate");
+    el(state,"h4","未激活候选");
+    const candidateStatus=el(state,"div","","maintenance-candidate-status");
+    candidateStatus.dataset.candidateState=candidate?.state||"not-checked";
+    if(!candidateReadable)candidateStatus.textContent="当前 Server 不提供此候选校验读取。";
+    else if(!idleSealed(report))candidateStatus.textContent="仅核对当前封锁且无未完成应用记录的代次。";
+    else if(!candidate)candidateStatus.textContent="候选状态未核对 · 点击核对状态";
+    else if(candidate.state==="absent")candidateStatus.textContent="当前代次没有已封存候选。";
+    else if(candidate.state==="validated-inactive"){
+      candidateStatus.textContent="候选字节已校验 · 未执行";
+      el(state,"small","未验证来源或可运行性；不可升级。","peer-route-hint");
+      const receipt=el(state,"details","","maintenance-identity");
+      el(receipt,"summary","校验标识");
+      el(receipt,"pre","候选运行时 "+candidate.candidateRuntime+"\n声明的源版本 "+candidate.sourceRevision+"\n维护代次 "+candidate.epochId,"peer-route-scope");
+    }else{
+      candidateStatus.textContent="候选状态未确认 · 保留供核对";
+      el(state,"small",candidate.message,"peer-route-error");
+    }
     if(intents.seal||intents.release)el(body,"div","有未核对的维护请求；只重试同一代次/请求，不生成新的动作。","peer-route-hint");
     const lock=button(controls,intents.seal?"核对同一封锁请求":"封锁新准入",()=>void run(seal));lock.className="primary";
     lock.disabled=busy||!storageOK||(!intents.seal&&(report.admissionSealed||rows.length>0));
@@ -135,6 +185,6 @@ export async function openMaintenanceUI({identity,invoke,isCurrent,onChanged}){
   await run(async()=>{
     const bytes=new TextEncoder().encode(JSON.stringify([identity.nodeId,identity.fingerprint,identity.runtime]));
     storageKey="uwa:maintenance:"+Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",bytes)),n=>n.toString(16).padStart(2,"0")).join("");
-    readStore();await refresh();
+    readStore();await refresh(true);
   });
 }

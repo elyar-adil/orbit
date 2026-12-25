@@ -453,3 +453,65 @@ daemon PID, no bundle/start). Existing fresh automatic Connect, cancellation
 before/after installation, strict SSH host key, no duplicate submission and
 matching runtime reuse also exercised. No physical hosts, real user data,
 native macOS/Windows, automatic upgrade or release are implied.
+
+
+## Desktop read-only inactive candidate readiness (no upgrade)
+
+The owner maintenance dialog previously showed application blocker counts and
+admission sealed/open, but did not expose the already-existing inactive
+candidate inspection at all. In particular, zero application blockers and an
+admission seal are **not** proof that OS sessions/filesystem are quiescent.
+The dialog now states these three distinct facts: application admission
+sealed/open, OS quiescence unverified, and upgrade unsupported.
+
+Only opening the dialog or explicitly pressing **核对状态** reads candidate
+metadata; the existing seal/release actions still operate on their original
+durable intents, without automatically inspecting, staging or promoting
+a candidate. The new local desktop adapter
+`remoteMaintenanceCandidateStatus` uses the already-existing typed
+`maintenance.candidateStatus` read. It requires the independently verified
+current pin (node, fingerprint **and creation identity**), exact runtime and
+live sealed epoch. The Server itself checks the same authenticated session
+and zero application blockers. After the candidate response the adapter
+checks the same pin again, validates exact scope, metadata and manifest
+digest, and reads authoritative `maintenance.status` again to confirm the
+same live sealed epoch and all known application blocker counts zero before
+returning a small summary. Neither read authorizes runtime exchange. It
+does not return the durable candidate intent key, full manifest or source
+bytes to the desktop.
+
+The UI distinguishes no committed candidate for this epoch, verified
+inactive bytes (not executed; source provenance and behavior unverified),
+and incomplete/tampered/uncertain candidate retained for explicit inspection.
+Exact identifiers and declared source revision are in a collapsed detail
+disclosure. If the epoch changes or the selected node/pin/runtime changes
+during inspection, the old result is not presented; the owner must refresh.
+The existing admission controls remain separate. No stage/upload/delete,
+candidate execution, installation, release or upgrade action is added; no
+automatic release. A byte checksum never establishes trusted source, runtime
+compatibility, OS quiescence or safe upgrade.
+
+Only the local backend adapter and desktop presentation change; there is
+no new remote-side RPC or mechanism. Because `backend.cjs` is included in
+the current **unreleased** runtime manifest, its fingerprint changes. The
+exact released 2.0.18 primary compatibility capability set remains fixed
+and cannot access candidate maintenance. Current source refuses mismatched
+immediate previous runtime without payload or modification:
+`UWA_RECOVERY_EXACT_PREVIOUS=1 UWA_RECOVERY_PREVIOUS_REVISION=2a2ecb454992cac51b5dcaba0f1ced9b2aa8112f bash checks/previous-server-ssh-ci.sh`
+(the exact commit object must already be available locally).
+
+Acceptance: `UWA_MAINTENANCE_GUI=1 UWA_SCOPED_PEER_GUI=1 bash checks/scoped-peer-ssh-ci.sh`
+uses two real disposable SSH owner HOMEs and Linux Electron. Existing
+maintenance blocker/unknown intent/reconciliation regression is exercised.
+The fixture explicitly stages inactive bytes via the existing authorized
+CLI (not the GUI), validates absent/byte-validated inactive status, tampers
+a disposable inactive file and withholds its intent marker (no cleanup or
+overwrite; unconfirmed shown), then restores its own fixture bytes.
+Wrong exact pin/node/epoch is refused; active runtime file hashes, resident
+daemon PID, Server key and sealed SQLite digest remain identical, and an
+inactive fixture execution sentinel stays absent. An actual epoch release
+between the candidate reply and post-read maintenance status makes the
+adapter refuse the stale result and reflect current admission status. Old
+released epoch cannot be inspected; inactive bytes remain retained. No real
+user host, paid model, cross-platform native packaging, OS quiescence or
+upgrade support is claimed.
