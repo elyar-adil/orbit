@@ -1,1 +1,19 @@
 frame-runtime.txt text eol=lf
+
+# Runtime identity is the actual installed bytes, independent of client OS.
+/backend.cjs text eol=lf
+/bots.cjs text eol=lf
+/cli.cjs text eol=lf
+/daemon-client.cjs text eol=lf
+/daemon.cjs text eol=lf
+/delegations.cjs text eol=lf
+/local.cjs text eol=lf
+/memory.cjs text eol=lf
+/nodes.cjs text eol=lf
+/peers.cjs text eol=lf
+/remote-bootstrap.py text eol=lf
+/remote-channel.cjs text eol=lf
+/remote-daemon.cjs text eol=lf
+/server-identity.cjs text eol=lf
+/service.cjs text eol=lf
+/worker.py text eol=lf

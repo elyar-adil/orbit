@@ -98,7 +98,58 @@ const PRIOR_222=Object.freeze({
     "remote-bootstrap.py":"221cd2d55e1e77178dde38d60cc40a355693b49a8a7b6e2dfe534a1a0bb0d3ad"
   }),capabilities:UPGRADE_219_220_CAPABILITIES
 });
-const KNOWN_UPGRADE_RELEASES=Object.freeze([PRIOR_218,PRIOR_219,PRIOR_220,PRIOR_221,PRIOR_222]);
+// Preview 24 shipped the same version with two actual runtime identities.
+// SHA-verified published macOS/Linux packages match the canonical tag; the
+// actual Windows installer contains CRLF in all sixteen sidecar files. Treat
+// both exact manifests separately; never convert or guess installed bytes.
+const UPGRADE_223_CAPABILITIES=Object.freeze([...UPGRADE_219_220_CAPABILITIES,"primary.queueMove","primary.queueMutationReceipt"].sort());
+const PRIOR_223=Object.freeze({
+  version:"2.0.23",sourceRevision:"0548c67d69b4138b20a7b9ae8c3188d16c09b24a",
+  runtime:"ebfeebec23e3558cf3279ea9f1dd9865469a5de0fe1aef31c6ea633942304c82",
+  packageVariant:"canonical-mac-linux",
+  manifest:Object.freeze({
+    "backend.cjs":"6b5f8beaf30053734da0fe959884f8584c7444cc4685b82baa70e647bff06e13",
+    "bots.cjs":"9449af89354f439ab1692af4239df2f94fa6b68b4014888a0f774cf6e0017b34",
+    "cli.cjs":"91265bcdb63d34005006bf38447ad3b60109bbf7d078c6fbdc3ef3890314fa71",
+    "daemon.cjs":"17e9d85eb14d6f94b5be8fad2708b43304ee347d9a8eac3e638c087fefba0abb",
+    "daemon-client.cjs":"31d9f28079c0c722f9804bc9ad260d1deefd1977b8155511e12ba8efe4387cc4",
+    "delegations.cjs":"da83e1662187bb77647425794703e6430ba75fdb7a724104d7313fb078ea53fa",
+    "local.cjs":"25271b5174493ad5d648d30479b69d5df4ce04403c70796ceaf1d1bdd38921b9",
+    "service.cjs":"561f1c60aed762bc98c3c261375a10b28fbbf124815a9bb39948a31b8e211fcf",
+    "memory.cjs":"569351ee9074a512e785dddbcc679d5193d6ec959cb3fc9d90d7c4c2ca94c68c",
+    "peers.cjs":"9a59b96eee7a13f54ef091ff0c1c57a4ab8060100cced392b3b172b2cf4293f9",
+    "server-identity.cjs":"744485569ade8e4d7d3782aca583567211afbd9054a827f6bc4f2f394331abd7",
+    "remote-channel.cjs":"fa0487c9324039166ab530fddac571290c0924c22c59f85171fc32c4b1010baa",
+    "worker.py":"634e23eccb6b785bf3f9382a88b434c6b19ba5c3d86a9cd96c3bf0703ad12e2c",
+    "remote-daemon.cjs":"ac000871c7ffdacbd9841fca9fca7768a8d92a7f08ad3cf556adac191e8cf2e8",
+    "remote-bootstrap.py":"6ee6f14a5e1334680c64d9318e8c10d74cec813afd65b85ccfe9fae2aeb4e454",
+    "nodes.cjs":"6d457003fe856a01e7eeec9bba2ec4a619cb514c9a2b26d98aeb91505f1ee406",
+  }),capabilities:UPGRADE_223_CAPABILITIES
+});
+const PRIOR_223_WINDOWS=Object.freeze({
+  version:"2.0.23",sourceRevision:"0548c67d69b4138b20a7b9ae8c3188d16c09b24a",
+  runtime:"2cd24b88b409b0b60dc366d7e6792d7823899a4bcc952020dd702a150ebc4511",
+  packageVariant:"windows-crlf",packageSha256:"87777ae9203cf64b3a9d4f57228c29304fed9dfa02f477470bd00e3fcc523575",
+  manifest:Object.freeze({
+    "backend.cjs":"173ceccf25fd0e87b2bcd943c3c8bbcc0b154afd87c8f22dfe44af8f5aae062d",
+    "bots.cjs":"b4464dbe682dc2ae7036cb1f2afdc411768659114274c0097c7793a6ed01933e",
+    "cli.cjs":"4e228da384d887a1fbfbc84425afe38c7ff243a5b862e977fe843779e7ba2fbe",
+    "daemon.cjs":"31ed4e16c350a4ea55b7f970bedab3a15197ef904fff51fc304e84c97c0799cb",
+    "daemon-client.cjs":"9b032a24c9d9c6be67990567b927f5dfb7524c30ee614f3e9c873575bd818644",
+    "delegations.cjs":"3399832e06d8a3e832ab97c1144219c68e40d221d71a2faf13383bcd003511c3",
+    "local.cjs":"840b451de6d49ae5ce31bf9f17f155bf37792cacf00f11b34001211110b34bae",
+    "service.cjs":"25e395f7a2905430a08f51e7e03c2eb76f7ec3520101d3ac7c5c75c4604f4699",
+    "memory.cjs":"c49f7326e5017f9ebbbaebaedb8b46bcb6ab55fdcdc6e04bef457fbd7d9b0e32",
+    "peers.cjs":"93024bfa96a2b66707bf025a0fdbf8daa86a42f48877e20b255333f7291ad8b7",
+    "server-identity.cjs":"3a36ca0e339522f759122f5391f079b1cea7ddb661c3f8f437796a20e12d60a9",
+    "remote-channel.cjs":"02ca1505e08030c429dbc9dc78ff4670178d831793a99886c959ffa1a2397523",
+    "worker.py":"214e0da4598608b234e8adf35e70000e00ebe35de989a382eeaa9d57697368a8",
+    "remote-daemon.cjs":"92977722a92e02d21104aed04f3e03ca3362a7660b6d4fcdd8c19ddedaa9d7d6",
+    "remote-bootstrap.py":"a9ce23a22ebdd067855e0d0273100dc3ac5b87c01a3e4929d8885d67a5921d8a",
+    "nodes.cjs":"5765485c11649dbdf3df1f8bd9844287a2cc2b55bc4f1168e5f62063b2b2917e",
+  }),capabilities:UPGRADE_223_CAPABILITIES
+});
+const KNOWN_UPGRADE_RELEASES=Object.freeze([PRIOR_218,PRIOR_219,PRIOR_220,PRIOR_221,PRIOR_222,PRIOR_223,PRIOR_223_WINDOWS]);
 const knownUpgradeRuntime=runtime=>KNOWN_UPGRADE_RELEASES.find(r=>r.runtime===runtime)||null;
 
 function bundle() {

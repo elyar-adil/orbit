@@ -35,3 +35,38 @@ test("Matching old client is exact signed workspace/pin scoped, fixed URL, and s
     assert.deepEqual(opened,[[url,tag]]);
   }
 });
+
+test("Exact published Preview24 variants offer only independently fixed matching platform assets",async()=>{
+  const {matchingOldClient,openMatchingOldClient}=await import("../ssh-connect.js");
+  const remote=(await import("../remote-daemon.cjs")).default;
+  const {CAPABILITIES}=(await import("../server-identity.cjs")).default;
+  const p={target:"fixture",port:2222,root:"/repo",serverRequired:true,binding:{nodeId:"node",root:"/repo",repoRoot:"/repo",base:"c".repeat(40),branch:"main"}};
+  const pin={nodeId:"node",fingerprint:"a".repeat(64),created:1},tag="v2.0.23-preview.24",base="https://github.com/elyar-adil/uwa/releases/download/"+tag+"/";
+  for(const [variant,runtime,assets] of [
+    ["canonical-mac-linux","ebfeebec23e3558cf3279ea9f1dd9865469a5de0fe1aef31c6ea633942304c82",[{platform:"mac-arm64",url:base+"Uwa-tauri-mac-arm64.zip"},{platform:"linux-x64",url:base+"Uwa_2.0.23_amd64.deb"}]],
+    ["windows-crlf","2cd24b88b409b0b60dc366d7e6792d7823899a4bcc952020dd702a150ebc4511",[{platform:"win-x64",url:base+"Uwa_2.0.23_x64-setup.exe"}]]
+  ]){
+    const descriptor=remote.knownUpgradeRuntime(runtime);
+    assert.equal(descriptor.packageVariant,variant);assert.equal(descriptor.version,"2.0.23");
+    assert.equal(remote.runtimeFingerprint(descriptor.manifest),runtime);
+    assert.deepEqual(descriptor.capabilities,CAPABILITIES);
+    const o={state:"verified-older",authenticated:true,workspaceVerified:true,version:"2.0.23",runtime,nodeId:pin.nodeId,upgradeSupported:false,quiescenceVerified:false,
+      proof:{pin:{...pin},target:p.target,port:"2222",root:p.root,binding:{...p.binding}},url:"https://evil.invalid/",platform:"untrusted"};
+    const status={state:"degraded",required:true,pin,upgradeObservation:o},opened=[],open=(...a)=>opened.push(a);
+    assert.deepEqual(matchingOldClient(p,status),{version:"2.0.23",tag,variant,assets});
+    assert.equal(openMatchingOldClient(p,status,p,status,open),false,"ambiguous/no platform is refused");
+    for(const platform of ["mac-arm64","linux-x64","win-x64","unknown"]){
+      const asset=assets.find(a=>a.platform===platform);
+      assert.equal(openMatchingOldClient(p,status,p,status,open,platform),!!asset);
+    }
+    assert.deepEqual(opened,assets.map(a=>[a.url,tag,a.platform]));
+    for(const changes of [{authenticated:false},{workspaceVerified:false},{runtime:"a".repeat(64)},{version:"2.0.99"},{nodeId:"foreign"},{proof:null},{upgradeSupported:true}]){
+      const bad={...status,upgradeObservation:{...o,...changes}};assert.equal(matchingOldClient(p,bad),null);
+      assert.equal(openMatchingOldClient(p,bad,p,bad,open,assets[0].platform),false);
+    }
+    assert.equal(openMatchingOldClient(p,status,p,{...status},open,assets[0].platform),false);
+    assert.equal(openMatchingOldClient(p,status,{...p},status,open,assets[0].platform),false);
+    p.binding.base="f".repeat(40);assert.equal(openMatchingOldClient(p,status,p,status,open,assets[0].platform),false);p.binding.base="c".repeat(40);
+    assert.deepEqual(opened,assets.map(a=>[a.url,tag,a.platform]));
+  }
+});

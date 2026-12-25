@@ -53,6 +53,8 @@ jobs:
         run: |
           set -o pipefail
           npm run package:tauri -- --bundles ${{ matrix.bundles }} 2>&1 | tee build-output.txt
+      - name: Verify exact Git runtime bytes in staged sidecar on this OS
+        run: python checks/runtime-checkout-parity.py
       - name: Verify generated narrow Tauri confirmation ACL
         run: python checks/tauri-dialog-acl.py
       - if: failure()

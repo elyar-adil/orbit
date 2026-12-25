@@ -11,6 +11,14 @@ const releases=Object.freeze({
   "2.0.21":Object.freeze(["71d2e5dce44d7736054bece4fad85bd33890f5c1f1dc4a38589b846d8153f0c8","v2.0.21-preview.22"]),
   "2.0.22":Object.freeze(["f7c2a46cee0650611d6114f6ca8f2e1857eb89dc6f748d5d442ad57e0d731150","v2.0.22-preview.23"])
 });
+// Preview24's exact published Windows bytes differ from its Mac/Linux
+// package bytes. Only the locally fixed matching platform assets are offered.
+const p24Tag="v2.0.23-preview.24";
+const p24Variants=Object.freeze({
+  "ebfeebec23e3558cf3279ea9f1dd9865469a5de0fe1aef31c6ea633942304c82":Object.freeze({variant:"canonical-mac-linux",platforms:Object.freeze(["mac-arm64","linux-x64"])}),
+  "2cd24b88b409b0b60dc366d7e6792d7823899a4bcc952020dd702a150ebc4511":Object.freeze({variant:"windows-crlf",platforms:Object.freeze(["win-x64"])})
+});
+const p24Assets=Object.freeze({"mac-arm64":"Uwa-tauri-mac-arm64.zip","linux-x64":"Uwa_2.0.23_amd64.deb","win-x64":"Uwa_2.0.23_x64-setup.exe"});
 export function matchingOldClient(p,status){
   const o=status?.upgradeObservation,proof=o?.proof,b=p?.binding,pin=status?.pin;
   if(status?.state!=="degraded"||status.busy||status.required!==true||status.previousSelected||
@@ -22,17 +30,28 @@ export function matchingOldClient(p,status){
      o.nodeId!==pin.nodeId||pin.nodeId!==b.nodeId||
      !exact(pin,proof.pin,["nodeId","fingerprint","created"])||
      proof.target!==p.target||proof.port!==String(p.port||"")||proof.root!==p.root||p.root!==b.root||
-     !exact(b,proof.binding,["nodeId","root","repoRoot","base","branch"])||
-     !Object.hasOwn(releases,o.version))return null;
+     !exact(b,proof.binding,["nodeId","root","repoRoot","base","branch"]))return null;
+  if(o.version==="2.0.23"){
+    if(!Object.hasOwn(p24Variants,o.runtime))return null;
+    const v=p24Variants[o.runtime],assets=v.platforms.map(platform=>({platform,url:OFFICIAL+"/download/"+p24Tag+"/"+p24Assets[platform]}));
+    return assets.every(a=>officialLink(a.url,p24Tag,a.platform))?{version:o.version,tag:p24Tag,variant:v.variant,assets}:null;
+  }
+  if(!Object.hasOwn(releases,o.version))return null;
   const [runtime,tag]=releases[o.version];
   const url=OFFICIAL+"/tag/"+tag;
   return o.runtime===runtime&&officialLink(url,tag)?{version:o.version,tag,url}:null;
 }
 // Re-read the identical state object/scope at click, never use an older link.
-export function openMatchingOldClient(p,status,currentProject,currentStatus,open){
+export function openMatchingOldClient(p,status,currentProject,currentStatus,open,platform){
   if(p!==currentProject||status!==currentStatus)return false;
   const release=matchingOldClient(p,status);
   if(!release)return false;
+  if(release.variant){
+    const asset=release.assets.find(a=>a.platform===platform);
+    if(!asset||!officialLink(asset.url,release.tag,asset.platform))return false;
+    open(asset.url,release.tag,asset.platform);return true;
+  }
+  if(platform!==undefined)return false;
   open(release.url,release.tag);
   return true;
 }
@@ -56,8 +75,10 @@ export async function inspectServerOnConnect(observed,{request,stage,wait,assert
     assertActive();
     if(inspection){
       const bound={...status,upgradeObservation:inspection};
-      const explanation=matchingOldClient(snapshot,bound)?
+      const matching=matchingOldClient(snapshot,bound);
+      const explanation=matching?
         "已验证旧版 Uwa Server "+inspection.version+"。"+
+        (matching.variant==="windows-crlf"?"此 Preview 24 运行时仅匹配原 Windows x64 安装包，其他平台不支持；":matching.variant==="canonical-mac-linux"?"此 Preview 24 运行时仅匹配原 macOS ARM64 或 Linux x64 安装包，Windows Preview 24 不支持；":"")+
         (inspection.reason==="active-or-unconfirmed-work"?"存在运行中、待处理或未确认的任务；":
           inspection.reason==="inactive-stage-awaiting-process-barrier"?"已有未启用的候选版本；":
           inspection.reason==="inactive-stage-unconfirmed"?"候选版本需核对；":"")+

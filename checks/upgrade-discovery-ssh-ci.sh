@@ -1,8 +1,11 @@
 #!/usr/bin/env bash
 # Exact published runtimes, disposable loopback SSH identities, zero model calls.
-# Existing git objects for all four release SHAs must be available.
+# Existing exact release Git objects and the verified public P24 setup bytes.
 set -Eeuo pipefail
 cd "$(dirname "$0")/.."
+published=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/uwa-p24-release.XXXXXX")
+trap 'rm -rf "$published"' EXIT
+python checks/p24-release-runtime.py --output "$published/windows"
 run_case() (
 temp=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/uwa-prior-proof.XXXXXX")
 pid=
@@ -18,7 +21,19 @@ trap cleanup EXIT
 mkdir "$temp/old"
 old_revision="$1"
 version="$2"
+variant="${3:-}"
 git -C "${UWA_UPGRADE_SOURCE_REPO:-.}" archive "$old_revision" | tar -x -C "$temp/old"
+if [[ -n "$variant" ]]; then
+  mkdir "$temp/other"
+  if [[ "$variant" == windows-crlf ]]; then
+    cp -a "$temp/old/." "$temp/other/"
+    cp -a "$published/windows/." "$temp/old/"
+  elif [[ "$variant" == canonical-mac-linux ]]; then
+    cp -a "$published/windows/." "$temp/other/"
+  else
+    exit 1
+  fi
+fi
 mkdir -m 700 "$temp/home" "$temp/bin"
 ln -s "$(command -v node)" "$temp/bin/node"
 printf 'export PATH=%q:$PATH\n' "$temp/bin" > "$temp/home/.profile"
@@ -95,9 +110,9 @@ git -C "$repo" -c user.name=Fixture -c user.email=fixture@example.invalid commit
 node "$temp/old/cli.cjs" bot create --name UpgradeFixture --engine opencode --inbox-root "$repo" --ssh uwa-ci > "$temp/bot"
 bot=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["result"]["id"])' "$temp/bot")
 node "$temp/old/cli.cjs" session primary "$bot" --root "$repo" --ssh uwa-ci --node "$remote_node" > "$temp/primary"
-node - "$temp" "$repo" "$version" <<'NODE'
+node - "$temp" "$repo" "$version" "$variant" <<'NODE'
 const assert=require("node:assert/strict"),fs=require("node:fs"),path=require("node:path"),crypto=require("node:crypto"),{execFileSync}=require("node:child_process");
-const [dir,root,version]=process.argv.slice(2),read=f=>JSON.parse(fs.readFileSync(path.join(dir,f),"utf8"));
+const [dir,root,version,variant]=process.argv.slice(2),read=f=>JSON.parse(fs.readFileSync(path.join(dir,f),"utf8"));
 const oldDir=path.join(dir,"old"),oldChannel=require(path.join(oldDir,"remote-channel.cjs"));
 const channel=require("./remote-channel.cjs"),remote=require("./remote-daemon.cjs"),identity=require("./server-identity.cjs"),backend=require("./backend.cjs");
 const prior=read("start"),pin=read("pin"),botId=read("bot").result.id,primaryId=read("primary").result.id;
@@ -129,6 +144,19 @@ const wait=async fn=>{const end=Date.now()+12000;while(Date.now()<end){const x=a
     return;
   }
   assert.equal(descriptor.version,version);
+  if(variant){
+    assert.equal(descriptor.packageVariant,variant);
+    const otherDir=path.join(dir,"other"),otherRemote=require(path.join(otherDir,"remote-daemon.cjs")),otherChannel=require(path.join(otherDir,"remote-channel.cjs"));
+    try{
+      assert.notEqual(otherRemote.runtimeFingerprint(),prior.runtime);
+      const same=await old("server.status",{});assert.equal(same.runtime,prior.runtime);assert.equal(same.active,0);
+      await assert.rejects(otherRemote.remoteService("status","uwa-ci",null),/runtime|version|integrity/i);
+      await assert.rejects(otherChannel.request(pin,"server.status",{}),/runtime|version|integrity|manifest/i);
+      const again=await old("server.status",{});assert.equal(again.runtime,prior.runtime);assert.equal(again.active,0);
+      assert.deepEqual(snapshot(),before);
+      console.log("PASS actual public P24 same-variant signed read and cross-variant ordinary/signed refusal",variant);
+    }finally{otherChannel.closeAll();}
+  }
   assert.equal(remote.runtimeFingerprint(descriptor.manifest),prior.runtime);
   assert.deepEqual(before,descriptor.manifest);
   const frames=channel.stats.requests;
@@ -142,9 +170,20 @@ const wait=async fn=>{const end=Date.now()+12000;while(Date.now()<end){const x=a
   const {matchingOldClient,openMatchingOldClient}=await import("./ssh-connect.js");
   const health=await backend.request({...endpoint,op:"remoteServerStatus"}),state={...health,upgradeObservation:report};
   const release=matchingOldClient(endpoint,state);
-  assert.equal(release.tag,"v"+version+"-preview."+({"2.0.18":19,"2.0.19":20,"2.0.20":21,"2.0.21":22,"2.0.22":23}[version]));
-  const opened=[];assert(openMatchingOldClient(endpoint,state,endpoint,state,(...a)=>opened.push(a)));
-  assert.deepEqual(opened,[["https://github.com/elyar-adil/uwa/releases/tag/"+release.tag,release.tag]]);
+  assert.equal(release.tag,"v"+version+"-preview."+({"2.0.18":19,"2.0.19":20,"2.0.20":21,"2.0.21":22,"2.0.22":23,"2.0.23":24}[version]));
+  const opened=[],open=(...a)=>opened.push(a);
+  if(variant){
+    assert.equal(release.variant,variant);
+    const base="https://github.com/elyar-adil/uwa/releases/download/v2.0.23-preview.24/";
+    const expected=variant==="windows-crlf"?[["win-x64",base+"Uwa_2.0.23_x64-setup.exe"]]:[["mac-arm64",base+"Uwa-tauri-mac-arm64.zip"],["linux-x64",base+"Uwa_2.0.23_amd64.deb"]];
+    assert.deepEqual(release.assets,expected.map(([platform,url])=>({platform,url})));
+    assert.equal(openMatchingOldClient(endpoint,state,endpoint,state,open),false);
+    for(const platform of ["mac-arm64","linux-x64","win-x64"])assert.equal(openMatchingOldClient(endpoint,state,endpoint,state,open,platform),expected.some(a=>a[0]===platform));
+    assert.deepEqual(opened,expected.map(([platform,url])=>[url,release.tag,platform]));
+  }else{
+    assert(openMatchingOldClient(endpoint,state,endpoint,state,open));
+    assert.deepEqual(opened,[["https://github.com/elyar-adil/uwa/releases/tag/"+release.tag,release.tag]]);
+  }
   assert.equal(channel.stats.requests-frames,version==="2.0.18"?2:3);
   assert.equal(matchingOldClient({...endpoint,binding:{...binding,base:"a".repeat(40)}},state),null);
   await assert.rejects(backend.request({...endpoint,binding:{...binding,base:"a".repeat(40)},op:"remoteServerUpgradeStatus"}),/workspace identity\/base mismatch/);
@@ -187,7 +226,7 @@ const wait=async fn=>{const end=Date.now()+12000;while(Date.now()<end){const x=a
     const sealedDb=sealedDigest();
     const absent=await inspect();assert.equal(absent.admissionSealed,true);assert.equal(absent.candidate.state,"absent");
     assert.equal(sealedDigest(),sealedDb,"read-only inspection preserves sealed SQLite bytes");
-    if(["2.0.20","2.0.21","2.0.22"].includes(version)){
+    if(["2.0.20","2.0.21","2.0.22","2.0.23"].includes(version)){
       // Explicit fixture-only owner stage through the OLD supported protocol,
       // never through inspection or Connect. The synthetic candidate cannot
       // be treated as trusted source and must not run its execution sentinel.
@@ -241,13 +280,18 @@ const wait=async fn=>{const end=Date.now()+12000;while(Date.now()<end){const x=a
   assert.equal(keyAfter.fingerprint,keyBefore.fingerprint);
   assert(!fs.existsSync(path.join(dir,"home",".uwa","remote-upgrade.json")));
   assert(!fs.existsSync(path.join(dir,"home",".uwa","remote-runtime.previous")));
-  console.log("PASS",version,"actual signed read-only upgrade inspection, wrong key/node + unknown bytes fail before payload, no current fallback, active runtime/key/PID preserved"+(version==="2.0.18"?"":", actual active/unknown blockers and preauthenticated application seal")+(["2.0.20","2.0.21","2.0.22"].includes(version)?", inactive candidate and tamper status":""));
+  console.log("PASS",version,variant,"actual signed read-only upgrade inspection, wrong key/node + unknown bytes fail before payload, no current fallback, active runtime/key/PID preserved"+(version==="2.0.18"?"":", actual active/unknown blockers and preauthenticated application seal")+(["2.0.20","2.0.21","2.0.22","2.0.23"].includes(version)?", inactive candidate and tamper status":""));
 })().catch(e=>{console.error(e);process.exitCode=1;}).finally(()=>{channel.closeAll();oldChannel.closeAll();});
 NODE
+if [[ -n "$variant" && "${UWA_P24_GUI:-1}" == 1 ]]; then
+  UWA_P24_MATCHING_ROOT="$repo" UWA_P24_MATCHING_VARIANT="$variant" xvfb-run -a node_modules/.bin/electron --no-sandbox checks/p24-matching-desktop.cjs
+fi
 )
 run_case b8b9f27ce16cf236fa45714e2c53822da18e785d 2.0.18
 run_case f63730d58b477d97e971bc958d40fba061210755 2.0.19
 run_case f1cd9cf34c26e5388ae241cf0ac2bbdd2ab1aa02 2.0.20
 run_case 3cc670415e28fec4700f5dc6589136df45fe9603 2.0.21
 run_case c75931d66e8c469fba3e359abcf010123cc873ea 2.0.22
+run_case 0548c67d69b4138b20a7b9ae8c3188d16c09b24a 2.0.23 canonical-mac-linux
+run_case 0548c67d69b4138b20a7b9ae8c3188d16c09b24a 2.0.23 windows-crlf
 run_case 6d23372d5b1c27fd05a8512eae04d75e61369367 baseline-6d23372

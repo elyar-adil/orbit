@@ -2053,12 +2053,25 @@ function remoteServerSection(p,box,control){
   }
   const matching=matchingOldClient(p,state);
   if(matching){
-    desc.textContent="已验证旧版 Server "+matching.version+" · 暂不支持安全自动升级。请保留原运行时、数据和匹配客户端。";
+    desc.textContent="已验证旧版 Server "+matching.version+" · 暂不支持安全自动升级。"+
+      (matching.variant==="windows-crlf"?"仅匹配 Preview 24 原 Windows x64 客户端，其他平台不支持。":
+       matching.variant==="canonical-mac-linux"?"仅匹配 Preview 24 原 macOS ARM64 / Linux x64 客户端，Windows Preview 24 不支持。":"")+
+      "请保留原运行时、数据和匹配客户端。";
     desc.title=state.error||"";
-    const matchingRelease=control(btn(actions,"download","匹配客户端 "+matching.version,()=>{
-      openMatchingOldClient(p,state,current,remoteServers.get(id),openOfficial);
-    }),id,"server-matching-client");
-    matchingRelease.title="打开 GitHub 官方匹配版本；不会自动下载、安装或升级";
+    if(matching.variant){
+      const labels={"mac-arm64":"macOS ARM64","linux-x64":"Linux x64","win-x64":"Windows x64"};
+      for(const asset of matching.assets){
+        const matchingRelease=control(btn(actions,"download","匹配客户端 "+labels[asset.platform],()=>{
+          openMatchingOldClient(p,state,current,remoteServers.get(id),openOfficial,asset.platform);
+        }),id,"server-matching-client-"+asset.platform);
+        matchingRelease.title="打开 GitHub 官方匹配平台安装包；不会自动安装或升级";
+      }
+    }else{
+      const matchingRelease=control(btn(actions,"download","匹配客户端 "+matching.version,()=>{
+        openMatchingOldClient(p,state,current,remoteServers.get(id),openOfficial);
+      }),id,"server-matching-client");
+      matchingRelease.title="打开 GitHub 官方匹配版本；不会自动下载、安装或升级";
+    }
   }
   if(matching?.version==="2.0.18"){
     const old=control(btn(actions,"shield-check","使用 2.0.18 兼容模式",()=>void choosePreviousServer(p,true)),id,"server-previous-enable");
