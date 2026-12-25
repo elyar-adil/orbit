@@ -1,0 +1,54 @@
+name: Validate exact Preview24 platform-runtime hotfix (isolated)
+on:
+  push:
+    branches: [validation/uwa-p24-variant-hotfix]
+permissions:
+  contents: read
+jobs:
+  integrity:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+      - name: Verify exact public Preview24 base, source-only hotfix tree and validation trigger
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^^)" = 0548c67d69b4138b20a7b9ae8c3188d16c09b24a
+          test "$(git rev-parse HEAD^:)" = dce5ed5f08971959ef8271e6fbed4e47390cecb3
+          test "$(git diff --name-only HEAD^ HEAD)" = .github/workflows/validate-p24-variant-hotfix.yml
+          test -z "$(git diff --name-only HEAD^^ HEAD -- release-preview.json src-tauri/Cargo.toml src-tauri/tauri.conf.json .github/workflows/auto-preview-release.yml .github/workflows/pages.yml server-identity.cjs remote-channel.cjs)"
+  existing-main-gates:
+    needs: integrity
+    uses: ./.github/workflows/ci.yml
+  actual-windows-checkout-stage:
+    needs: integrity
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Explicit actual Windows Git CRLF checkout policy must preserve fixed16 LF source
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config core.autocrlf true
+          git checkout-index --force --all
+          test "$(git config core.autocrlf)" = true
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: npm ci --no-audit
+      - run: python checks/stage-tauri.py
+      - name: Actual Windows source/staged sidecar exact Git bytes and pinned runtime identity
+        shell: bash
+        run: |
+          set -euo pipefail
+          python checks/runtime-checkout-parity.py
+          node -e 'const a=require("node:assert/strict"),r=require("./remote-daemon.cjs"),s=require("./src-tauri/sidecar/remote-daemon.cjs");a.equal(r.runtimeFingerprint(),"ce459cff3ca4e9f67d596a4320a4a8e39a4ee1a4a505ee3d07ae0306e5b78fdc");a.equal(s.runtimeFingerprint(),r.runtimeFingerprint());console.log("PASS Windows staged runtime fingerprint is exact canonical hotfix");'
