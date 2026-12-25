@@ -126,7 +126,7 @@ app.on("browser-window-created",(_,w)=>{
         await wait("!!document.querySelector('#soloEngine')");
         await send("USER_AFTER_INBOX");
         await count(1);
-        await wait("document.querySelector('.queuePause')?.textContent.includes('收件箱')");
+        await wait("document.querySelector('.queuePause')?.textContent.includes('Bot 正在执行其他任务')");
         assert(!events().some(x=>x.event==="start"&&x.message==="USER_AFTER_INBOX"));
         release("INBOX_BLOCK");await done("USER_AFTER_INBOX");
         await wait("document.querySelector('#sendQueue').hidden");

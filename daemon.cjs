@@ -220,6 +220,7 @@ async function main() {
         result = { value: action(request.method, request.data) };
       } catch (error) {
         result = { error: error.message };
+        if(error.localQueueAdmissionDenied)result.localQueueAdmissionDenied=error.localQueueAdmissionDenied;
       }
       socket.end(JSON.stringify(result) + "\n");
       if (stopping)

@@ -1675,8 +1675,19 @@ function begin(q, credential) {
     }
     if (q.botId && getProfile(db, q.botId).remote)
       throw Error("Remote worker proxy can only be delegated to");
-    if(primary && db.prepare("SELECT id FROM tasks WHERE sessionId=? AND state IN ('running','cancelling','unknown')").get(primary.id))
-      throw Error("Primary conversation has an active or unconfirmed execution (busy)");
+    // The durable key lookup above is serialized with this admission. Only
+    // these precise pre-insert conflicts may certify that this exact local
+    // desktop queue intent was not admitted. Never classify provider errors.
+    const denied=(message,conflict)=>{
+      const error=Error(message);
+      if(!fence&&!q.target&&!q.inboxMessageId&&!q.primaryQueueId&&(!q.origin||q.origin==="desktop")&&
+         typeof q.requestKey==="string"&&/^chat-queue:[a-zA-Z0-9_.:-]{1,149}$/.test(q.requestKey)&&
+         q.botId&&q.sessionId)
+        error.localQueueAdmissionDenied={requestKey:q.requestKey,botId:q.botId,sessionId:q.sessionId,root:q.root,state:conflict.state};
+      throw error;
+    };
+    const primaryConflict=primary&&db.prepare("SELECT state FROM tasks WHERE sessionId=? AND state IN ('running','cancelling','unknown') ORDER BY state='unknown' DESC LIMIT 1").get(primary.id);
+    if(primaryConflict)denied("Primary conversation has an active or unconfirmed execution (busy)",primaryConflict);
     if(q.primaryQueueId){
       const candidate=nextPrimaryQueue(db);
       if(!candidate||candidate.primaryQueueId!==q.primaryQueueId||
@@ -1692,12 +1703,13 @@ function begin(q, credential) {
           || row.recipientId !== q.botId || route.root !== q.root || candidate.agent !== q.agent
           || candidate.model !== (q.model || "") || candidate.prompt !== q.prompt || candidate.sessionId !== q.sessionId)
         throw Error("Inbox delivery changed or recipient is busy");
-    } else if (q.botId && db.prepare("SELECT id FROM tasks WHERE botId=? AND origin='bot-inbox' AND state IN ('running','cancelling','unknown')").get(q.botId)) {
-      throw Error("Bot has an active or unconfirmed inbox execution");
-    } else if (q.botId && db.prepare("SELECT id FROM tasks WHERE botId=? AND origin IN ('desktop-remote-task','desktop-remote-primary') AND state IN ('running','cancelling','unknown')").get(q.botId)) {
+    } else if(q.botId) {
+      const inbox=db.prepare("SELECT state FROM tasks WHERE botId=? AND origin='bot-inbox' AND state IN ('running','cancelling','unknown') ORDER BY state='unknown' DESC LIMIT 1").get(q.botId);
+      if(inbox)denied("Bot has an active or unconfirmed inbox execution",inbox);
+      const remoteOwner=db.prepare("SELECT state FROM tasks WHERE botId=? AND origin IN ('desktop-remote-task','desktop-remote-primary') AND state IN ('running','cancelling','unknown') ORDER BY state='unknown' DESC LIMIT 1").get(q.botId);
       // Manual CLI/legacy entries cannot bypass the shared remote owner
       // lane after it has actually claimed the Bot.
-      throw Error("Bot has an active or unconfirmed remote owner execution (busy)");
+      if(remoteOwner)denied("Bot has an active or unconfirmed remote owner execution (busy)",remoteOwner);
     }
     let session=q.session || null;
     if(primary) {

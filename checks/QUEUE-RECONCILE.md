@@ -48,3 +48,38 @@ side effects, external services, real provider/network crashes and full ORB-025
 reconciliation/attempt audit remain separate work. A terminal process outcome
 is not proof that no side effects occurred; this change does not authorize any
 new retry or send.
+
+## Local owner lane parity
+
+The local desktop queue now checks the same immutable Bot's active or
+unconfirmed `desktop-remote-task` and `desktop-remote-primary` executions as
+the daemon admission transaction, in addition to existing inbox/same-primary
+conflicts. Independent local tasks and other Bots keep the existing concurrency
+rules. A busy race after preflight has a typed denial bound to the original
+local queue request key, Bot, session and canonical workspace. It is produced
+only after the existing durable-key lookup returns no row and before insertion;
+provider output and generic errors never qualify. Running/cancelling conflicts
+may wait for that Bot, preserving the same pending ID; unknown conflicts, Stop,
+reload or failed persistence require explicit owner confirmation. Already
+admitted or unknown submissions are not automatically replayed.
+
+```sh
+xvfb-run -a node_modules/.bin/electron --no-sandbox checks/local-owner-queue-desktop.cjs
+```
+
+The dedicated real Electron/daemon fixture uses an actual independent owner
+queue task, a deliberately delayed truthful idle preflight snapshot and a
+single delayed genuine denial to exercise Stop. It checks absence of the
+original request receipt before admission, exact same-key execution once,
+FIFO, another Bot's progress, draft/withdrawal, reload and clean daemon restart.
+For the unknown case only the disposable daemon is suspended and the lease
+clock advanced; production expiry performs the transition, not a direct state
+write. The provider's identical busy error text after admission does not retry.
+Exact launch and written side-effect counts are asserted for the fixture only.
+
+The local daemon/client/service runtime fingerprint changes; the preceding
+installed source is rejected on mismatch; reconcile/repair explicitly, with no
+claim of a supported upgrade and no automatic upgrade or fallback. Published 2.0.18 retains its exact
+explicit compatibility mode, without new runtime capabilities. No remote
+method or admission policy was added; no independent physical host or real
+model is tested here.

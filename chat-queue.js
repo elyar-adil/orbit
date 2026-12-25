@@ -1,5 +1,6 @@
 // Persist this state with its conversation. Each non-room Bot owns its FIFO;
 // room messages own a turn-level FIFO, so shared context has stable ordering.
+export const waitingForBot = reason => String(reason).startsWith("Bot 正在处理收件箱") || reason==="Bot 正在执行其他任务，完成后自动发送";
 export const queueRequestKey = (g, b, entryId) => "chat-queue:"+g.id+":"+b.id+":"+entryId;
 export const queue = (g, b) => b
   ? (b.messageQueue ||= [])
@@ -25,7 +26,7 @@ export function recoverQueues(g, uid) {
     const items=queue(g,b);
     if(!items.length)continue;
     const owner=b||g;
-    if(!owner.queuePaused||String(owner.queuePaused).startsWith("Bot 正在处理收件箱"))
+    if(!owner.queuePaused||waitingForBot(owner.queuePaused))
       owner.queuePaused="重新打开应用，确认后继续";
     for(const item of items) if(item.state==="sending") item.state="unknown";
     changed=true;

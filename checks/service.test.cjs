@@ -1390,6 +1390,15 @@ test("remote independent task creation and owner queue preserve one primary and 
   assert.throws(()=>trackedRun({...next,primaryQueueId:undefined},()=>{},()=>{throw Error("must not run")}),/verified durable queue/);
   let emitTask;
   const tr=trackedRun(next,()=>{},(q,emit)=>{emitTask=emit;assert.equal(q.session,undefined);assert(!q.prompt.includes("MAIN_PRIVATE"));return {kill(){}};});
+  const localIntent={botId:bot.id,root,agent:"opencode",sessionId:main.id,primary:true,prompt:"LOCAL_PENDING",requestKey:"chat-queue:local-original"};
+  const denied=state=>error=>{
+    assert.match(error.message,/active or unconfirmed remote owner execution/);
+    assert.deepEqual(error.localQueueAdmissionDenied,{requestKey:localIntent.requestKey,botId:bot.id,sessionId:main.id,root,state});
+    return true;
+  };
+  assert.throws(()=>trackedRun(localIntent,()=>{},()=>{throw Error("must not start")}),denied("running"));
+  assert.equal(service("task.request",localIntent).task,null);
+  assert.throws(()=>trackedRun({...localIntent,requestKey:"non-desktop-key"},()=>{},()=>{throw Error("must not start")}),error=>!error.localQueueAdmissionDenied&&/remote owner execution/.test(error.message));
   emitTask({session:"provider-task"});emitTask({text:"TASK_REPLY"});emitTask({done:true,exitCode:0});
   assert.equal(service("task.get",{id:tr.id}).sessionId,a.id);
   assert.deepEqual(service("primary.desktopView",scope).turns.map(x=>x.body),["MAIN_PRIVATE"]);
@@ -1403,10 +1412,17 @@ test("remote independent task creation and owner queue preserve one primary and 
     db.prepare("UPDATE tasks SET updated=0 WHERE id=?").run(two.id);db.close();
     assert.equal(service("primary.desktopView",taskScope).queue[0].state,"unknown");
     assert.throws(()=>trackedRun({botId:bot.id,root,agent:"opencode",sessionId:main.id,primary:true,prompt:"DIRECT_BYPASS"},()=>{},()=>{throw Error("must not run")}),/active or unconfirmed remote owner execution/);
+    assert.throws(()=>trackedRun(localIntent,()=>{},()=>{throw Error("must not start")}),denied("unknown"));
+    assert.equal(service("task.request",localIntent).task,null);
     enqueue(scope,"main-after-unknown","WAIT");
     assert.equal(service("primary.queueNext"),null);
     assert.throws(()=>service("primary.queueResume",taskScope),/unknown/);
   }finally{emitTwo({done:true,error:"fixture resolved",exitCode:4});}
+  let localExecutions=0;
+  const accepted=trackedRun(localIntent,()=>{},(_,emit)=>{localExecutions++;emit({done:true,exitCode:0});return {kill(){}};});
+  assert.equal(service("task.request",localIntent).task.id,accepted.id);
+  assert.equal(trackedRun(localIntent,()=>{},()=>{throw Error("must not replay admitted key")}).id,accepted.id);
+  assert.equal(localExecutions,1);
   commit();
   const rejected=create("stale-create");
   assert.equal(rejected.state,"rejected");

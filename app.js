@@ -7,7 +7,7 @@ import { contacts, addContact } from "./contacts.js";
 import { showChatMenu } from "./chat-menu.js";
 import { roomRecipients } from "./room.js";
 import { imeGuard, createDraftStore } from "./composer-input.js";
-import { queue, queueOwners, queueRows, recoverQueues, finishQueuedRun, queueRequestKey } from "./chat-queue.js";
+import { queue, queueOwners, queueRows, recoverQueues, finishQueuedRun, queueRequestKey, waitingForBot } from "./chat-queue.js";
 import "./composer-queue.css";
 import {
   preferences,
@@ -3605,7 +3605,7 @@ function run(g, b, message, taskType = "chat", room, resume = false) {
     let reply =
         resume && b.log.at(-1)?.kind === "reply" ? b.log.at(-1) : undefined,
       update;
-    const finish = (error, stop = false, unknown = false) => {
+    const finish = (error, stop = false, unknown = false, denial) => {
       if (runs.get(b.id) !== token) return;
       for (const m of calls.values())
         if (m.tool.status === "running")
@@ -3620,21 +3620,26 @@ function run(g, b, message, taskType = "chat", room, resume = false) {
             ? "失败"
             : "已完成";
       b.duration = now() - b.started;
-      // A concurrent daemon inbox claim may reject the user run before task
-      // admission. Only that exact, confirmed no-task rejection is requeued.
+      // Only an exact authenticated local daemon pre-admission denial may
+      // return a claimed intent to pending. An accepted or unknown task,
+      // generic error text, room turn or remote route can never do this.
       const claimed=b.pendingRun && !b.pendingRun.room && queue(g,b).find(item=>item.id===b.pendingRun.id);
-      if(!resume&&!stop&&!unknown&&!b.taskId&&claimed&&
-          (String(error).includes("Bot has an active or unconfirmed inbox execution") ||
-            String(error).includes("Primary conversation has an active or unconfirmed execution"))){
-        if(b.log[userLogIndex]?.kind==="user"&&b.log[userLogIndex]?.body===claimed.text&&b.log.length===userLogIndex+1)
-          b.log.splice(userLogIndex,1);
+      if(!resume&&!stop&&!unknown&&!g.p.target&&!b.taskId&&claimed?.state==="sending"&&
+         denial?.requestKey===queueRequestKey(g,b,claimed.id)&&denial.botId===(b.profileId||g.profile?.id)&&
+         denial.sessionId===(g.primary?g.id:g.id+":"+b.id)&&["running","cancelling","unknown"].includes(denial.state)){
+        const logged=b.log[userLogIndex];
+        const exactLog=logged?.kind==="user"&&logged.queueId===claimed.id&&logged.body===claimed.text&&!logged.taskId;
+        if(exactLog)b.log.splice(userLogIndex,1);
         claimed.state="pending";
         delete b.pendingRun;
-        b.state="等待收件箱";
-        b.queuePaused="Bot 正在处理收件箱，完成后自动发送";
-        refresh(g);
-        resolve(false);
-        watchInbox(g,b);
+        b.state="等待其他任务";
+        b.queuePaused=denial.state==="unknown"?"Bot 运行状态未知，请先核对":token.stopping?"已停止当前回复":!exactLog?"消息记录待核对，请先确认":"Bot 正在执行其他任务，完成后自动发送";
+        // Preserve the same original queue ID before a watcher can resume.
+        // A failed cache write can never enable an automatic new admission.
+        void persistGroup(g).then(()=>{
+          refresh(g);resolve(false);
+          if(waitingForBot(b.queuePaused))watchInbox(g,b);
+        },()=>{b.queuePaused="保存失败，请重新确认";refresh(g);resolve(false);});
         return;
       }
       if (error && !stop) remember(g, b, "error", String(error));
@@ -3672,6 +3677,7 @@ function run(g, b, message, taskType = "chat", room, resume = false) {
           e?.error || (!e ? "连接已断开" : ""),
           e?.state === "cancelled",
           !e || e?.state === "unknown",
+          e?.localQueueAdmissionDenied,
         );
       if (e.session) b.session = e.session;
       if (e.tokens) b.tokens = (b.tokens || 0) + e.tokens;
@@ -4406,7 +4412,7 @@ async function inboxConflict(g,recipients) {
   const ids=new Set(recipients.map(member=>member.profileId||g.profile?.id).filter(Boolean));
   if(!ids.size)return null;
   const tasks=await serviceRequest("task.list");
-  const active=tasks.filter(task=>ids.has(task.botId)&&(task.origin==="bot-inbox"||(g.primary&&task.sessionId===g.id))&&["running","cancelling","unknown"].includes(task.state));
+  const active=tasks.filter(task=>ids.has(task.botId)&&(["bot-inbox","desktop-remote-task","desktop-remote-primary"].includes(task.origin)||(g.primary&&task.sessionId===g.id))&&["running","cancelling","unknown"].includes(task.state));
   return active.some(task=>task.state==="unknown")?"unknown":active.length?"running":null;
 }
 function watchInbox(g,b) {
@@ -4414,9 +4420,9 @@ function watchInbox(g,b) {
   if(inboxWaiters.has(key))return;
   const check=async()=>{
     if(!groups.includes(g)||!queue(g,b).some(item=>item.state==="pending")||
-       !String(owner.queuePaused).startsWith("Bot 正在处理收件箱")){
+       !waitingForBot(owner.queuePaused)){
       inboxWaiters.delete(key);
-      if(groups.includes(g)&&!queue(g,b).length&&String(owner.queuePaused).startsWith("Bot 正在处理收件箱")){
+      if(groups.includes(g)&&!queue(g,b).length&&waitingForBot(owner.queuePaused)){
         delete owner.queuePaused;refresh(g);
       }
       return;
@@ -4427,13 +4433,13 @@ function watchInbox(g,b) {
       const conflict=await inboxConflict(g,recipients);
       if(conflict==="running"){inboxWaiters.set(key,setTimeout(check,1200));return;}
       inboxWaiters.delete(key);
-      if(conflict==="unknown"){owner.queuePaused="收件箱运行状态未知，请先核对";refresh(g);return;}
+      if(conflict==="unknown"){owner.queuePaused="Bot 运行状态未知，请先核对";refresh(g);return;}
       delete owner.queuePaused;
       await persistGroup(g);
       refresh(g);scheduleQueues(g);
     }catch(e){
       inboxWaiters.delete(key);
-      owner.queuePaused="无法确认 Bot 收件箱状态，请重试";
+      owner.queuePaused="无法确认 Bot 运行状态，请重试";
       refresh(g);
     }
   };
@@ -4449,13 +4455,13 @@ async function drainQueue(g,b) {
   try{
     const conflict=await inboxConflict(g,recipients);
     if(conflict){
-      owner.queuePaused=conflict==="unknown"?"收件箱运行状态未知，请先核对":"Bot 正在处理收件箱，完成后自动发送";
+      owner.queuePaused=conflict==="unknown"?"Bot 运行状态未知，请先核对":"Bot 正在执行其他任务，完成后自动发送";
       draining.delete(name);refresh(g);
       if(conflict==="running")watchInbox(g,b);
       return;
     }
   }catch(e){
-    owner.queuePaused="无法确认 Bot 收件箱状态，请重试";
+    owner.queuePaused="无法确认 Bot 运行状态，请重试";
     draining.delete(name);refresh(g);return;
   }
   if(!groups.includes(g)||items[0]!==entry||entry.state!=="pending"||admissions.has(g.id)){

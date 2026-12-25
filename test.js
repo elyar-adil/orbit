@@ -346,6 +346,12 @@ test("queue migration/recovery never retries a claimed message, and room turn re
   finishQueuedRun(g,first,"success");
   assert.equal(queue(g,first).length,1);
   assert(first.queuePaused); // Restart confirmation still applies.
+  for(const reason of ["Bot 正在处理收件箱，完成后自动发送","Bot 正在执行其他任务，完成后自动发送"]){
+    const b={messageQueue:[{id:"waiting",state:"pending",text:"same intent"}],queuePaused:reason};
+    recoverQueues({bots:[b],mode:"solo"},()=>"never");
+    assert.equal(b.queuePaused,"重新打开应用，确认后继续");
+    assert.equal(b.messageQueue[0].id,"waiting");
+  }
   const a={id:"a",pendingRun:{id:"room",room:true}},b={id:"b",pendingRun:{id:"room",room:true}};
   const room={mode:"room",bots:[a,b],roomQueue:[{id:"room",state:"sending",recipients:["a","b"],results:{a:"starting",b:"starting"},created:1},{id:"next",state:"pending",created:2}]};
   finishQueuedRun(room,a,"success");

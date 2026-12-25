@@ -57,6 +57,14 @@ function request(method, data = {}) {
         if (r.error) {
           const error = Error(r.error);
           error.known = true;
+          const denial=r.localQueueAdmissionDenied;
+          if(method==="start"&&denial&&typeof data.requestKey==="string"&&/^chat-queue:[a-zA-Z0-9_.:-]{1,149}$/.test(data.requestKey)&&
+             (!data.origin||data.origin==="desktop")&&denial.requestKey===data.requestKey&&denial.botId===data.botId&&
+             denial.sessionId===data.sessionId&&["running","cancelling","unknown"].includes(denial.state)&&!data.target){
+            // A valid pre-admission error is bound to this exact original
+            // request, not merely an error message containing busy text.
+            try{if(denial.root===fs.realpathSync(data.root))error.localQueueAdmissionDenied=denial;}catch{}
+          }
           reject(error);
         } else resolve(r.value);
       } catch (error) {
@@ -191,6 +199,7 @@ function subscription(id, cursor, emit, starting) {
           done: true,
           error: error.message,
           state: error.uncertain ? "unknown" : "failed",
+          ...(error.known&&!error.uncertain&&error.localQueueAdmissionDenied?{localQueueAdmissionDenied:error.localQueueAdmissionDenied}:{}),
         });
         handle.detach();
       },
