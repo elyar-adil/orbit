@@ -1,7 +1,7 @@
 name: Main checks
 on:
   push:
-    branches: [main]
+    branches: [main, validation/uwa-session-ui]
   workflow_call:
   pull_request:
     branches: [main]
@@ -15,6 +15,17 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          fetch-depth: ${{ github.ref == 'refs/heads/validation/uwa-session-ui' && 2 || 1 }}
+      - name: Prove exact generic Uwa candidate source
+        if: github.ref == 'refs/heads/validation/uwa-session-ui'
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git cat-file -p HEAD | grep -c '^parent ')" = 1
+          test "$(git show -s --format=%T HEAD^)" = 819ccb0e403c8496dca4d2376613f831796203fd
+          test "$(git cat-file -p HEAD^ | sed -n 's/^parent //p')" = f1cd9cf34c26e5388ae241cf0ac2bbdd2ab1aa02
+          test "$(git diff-tree --no-commit-id --name-only -r HEAD^ HEAD)" = .github/workflows/ci.yml
+          echo "Verified candidate commit $(git rev-parse HEAD^) tree $(git show -s --format=%T HEAD^) with only this workflow changed"
       - uses: actions/setup-node@v4
         with:
           node-version: 24
