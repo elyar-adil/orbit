@@ -7,7 +7,7 @@ import "./update-ui.css";
 // application boot, workspaces and Bot conversations.
 const node=(tag,parent,text="",cls="")=>{const e=document.createElement(tag);e.textContent=text;if(cls)e.className=cls;if(parent)parent.append(e);return e;};
 const currentTag=marker.tag;
-function openOfficial(url,tag,platform){
+export function openOfficial(url,tag,platform){
   if(!officialLink(url,tag,platform))return;
   if(window.__TAURI_INTERNALS__)void invoke("open_source",{url}).catch(error=>console.error("Could not open official release",error));
   else window.open(url,"_blank","noopener,noreferrer");

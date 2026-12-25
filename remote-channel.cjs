@@ -345,12 +345,12 @@ async function probeKnownPredecessor(pin){
 // manifest and the independently pinned same-session Server key agree.
 // Neither inspecting nor reading an inactive candidate authorizes a seal,
 // promotion, restart, or any legacy application fallback.
-const upgradeInspectionReads=new Set(["server.status","maintenance.status","maintenance.candidateStatus"]);
+const upgradeInspectionReads=new Set(["server.status","workspace.inspect","maintenance.status","maintenance.candidateStatus"]);
 const maintenanceCountFields=["tasks","queues","messages","delegations","workers","peerOutbound","peerInbound","credentials","waiters","finalEvents"];
 const upgradeCount=x=>Number.isSafeInteger(x)&&x>=0;
 const upgradeId=x=>typeof x==="string"&&/^[a-f0-9-]{36}$/.test(x);
 const upgradeHex=x=>typeof x==="string"&&/^[a-f0-9]{64}$/.test(x);
-async function probeUpgradeRuntime(pin){
+async function probeUpgradeRuntime(pin,workspace=null){
   if(!pin||typeof pin.nodeId!=="string"||!upgradeHex(pin.fingerprint))
     throw known("Verified Server pin required for upgrade inspection");
   const remote=require("./remote-daemon.cjs");
@@ -369,6 +369,14 @@ async function probeUpgradeRuntime(pin){
     if(!exact(live)||live.daemon!=="running"||!upgradeCount(live.active))
       throw known("Upgrade inspection running runtime or node mismatch");
     const report={...base,active:live.active};
+    // The separate signed, read-only inspection proves the selected worktree
+    // base as well as the node before the desktop may offer a matching client.
+    if(workspace){
+      const observed=await ch.request("workspace.inspect",{root:workspace.root});
+      if(observed?.nodeId!==pin.nodeId||observed.root!==workspace.root||observed.base!==workspace.base)
+        throw known("Upgrade inspection workspace identity/base mismatch");
+      report.workspaceVerified=true;
+    }
     if(!descriptor.capabilities.includes("maintenance.status"))return {...report,reason:"legacy-no-maintenance-fence",
       admissionSealed:null,blockers:null,candidate:null};
     const maintenance=await ch.request("maintenance.status",{});

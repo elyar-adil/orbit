@@ -1,9 +1,10 @@
 // Exact published predecessor via real SSH, current Electron renderer/IPC.
 // No upgrade or runtime installation; explicit compatibility only.
-const {app}=require("electron"),fs=require("node:fs"),os=require("node:os"),path=require("node:path"),assert=require("node:assert/strict");
+const {app,shell}=require("electron"),fs=require("node:fs"),os=require("node:os"),path=require("node:path"),assert=require("node:assert/strict");
 const f=JSON.parse(fs.readFileSync(process.env.UWA_PREVIOUS_FIXTURE,"utf8"));
 const home=fs.mkdtempSync(path.join(os.tmpdir(),"uwa-previous-gui-"));app.setPath("userData",home);
 const channel=require("../remote-channel.cjs"),backend=require("../backend.cjs");
+const opened=[];shell.openExternal=async url=>{opened.push(url);};
 let done=false;
 function finish(code,error){if(done)return;done=true;clearTimeout(deadline);if(error)console.error(error);channel.closeAll();fs.rmSync(home,{recursive:true,force:true});app.exit(code);}
 const deadline=setTimeout(()=>finish(1,Error("Previous compatibility GUI timeout")),150000);
@@ -18,6 +19,9 @@ app.on("browser-window-created",(_,w)=>{
       await wait("document.querySelector('#modal input[name=target]')&&document.querySelector('dialog').open");
       await js(`{const f=document.querySelector('#modal');f.elements.target.value="uwa-ci";f.elements.root.value=${literal(f.root)};f.requestSubmit()}`);
       await wait("!document.querySelector('dialog').open");await state("degraded");
+      await click("匹配客户端 2.0.18");
+      const linkEnd=Date.now()+5000;while(!opened.length&&Date.now()<linkEnd)await new Promise(r=>setTimeout(r,25));
+      assert.deepEqual(opened,["https://github.com/elyar-adil/uwa/releases/tag/v2.0.18-preview.19"]);
       await js("void(window.confirm=()=>Promise.resolve(false))");
       await click("使用 2.0.18");await state("degraded");
       const request=(op,data={})=>backend.request({op,target:"uwa-ci",root:f.root,binding:f.binding,serverRequired:true,...data});
@@ -25,6 +29,7 @@ app.on("browser-window-created",(_,w)=>{
       await js("void(window.confirm=()=>Promise.resolve(true))");
       await click("使用 2.0.18");await state("previous-ready");
       assert(await js("document.querySelector('.remote-server-description').innerText.includes('跨节点路由禁用')"));
+      assert(await js("document.querySelector('.remote-server-description').innerText.includes('不包含新版中断后会话恢复修复')"));
       assert(!await js("[...document.querySelectorAll('.remote-server-actions button')].some(b=>b.innerText==='维护准入')"));
       await assert.rejects(request("remoteMaintenanceStatus"),/predecessor maintenance disabled/);
       await js("document.querySelector('.remoteCatalogRead').click()");

@@ -139,12 +139,21 @@ async function setupServer(q){
     if(!policy.required||!policy.pin||q.root!==q.binding?.root||policy.pin.nodeId!==q.binding?.nodeId)
       throw Error("Independently pinned Server and observed workspace required for upgrade inspection");
     const pin=policy.pin;
-    const result=await require("./remote-channel.cjs").probeUpgradeRuntime(pin);
+    const b=q.binding;
+    const workspace=b.root===b.repoRoot&&typeof b.branch==="string"&&
+      /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(b.base||"")?{root:b.root,base:b.base}:null;
+    const result=await require("./remote-channel.cjs").probeUpgradeRuntime(pin,workspace);
     // Never return an older proof after local owner trust changed while the
     // separate inspection was in flight. This does not enable compatibility.
     const latest=serverPolicy(q);
     if(!latest.pin||["nodeId","fingerprint","publicKey","created"].some(k=>latest.pin[k]!==pin[k])||result.nodeId!==pin.nodeId)
       throw Error("SSH trust changed during upgrade inspection");
+    // Local correlation metadata, never supplied by a remote or used to
+    // authorize a migration. The signed workspace proof covers node/root/base;
+    // repoRoot and branch bind this observation to the selected desktop project.
+    if(result.authenticated===true&&result.workspaceVerified===true)
+      return {...result,proof:{pin:publicPin(pin),target:q.target,port:String(q.port||""),root:q.root,
+        binding:{nodeId:b.nodeId,root:b.root,repoRoot:b.repoRoot,base:b.base,branch:b.branch}}};
     return result;
   }
   if(q.op==="remoteServerPreviousEnable"||q.op==="remoteServerPreviousDisable"){

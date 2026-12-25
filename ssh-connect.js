@@ -2,14 +2,46 @@
 // upgrades a mismatched runtime or starts an already-pinned server via legacy
 // SSH. A version mismatch may be inspected read-only using the already pinned
 // key, without enabling application fallback, sealing, or replacing files.
+import {OFFICIAL,officialLink} from "./update-check.js";
 export const endpointKey=p=>JSON.stringify([p.target,String(p.port||"")]);
+const releases=Object.freeze({
+  "2.0.18":Object.freeze(["2c8358a2e96be21c676d6f10071f10ad4f65b4f21f537a9254d86395008860b2","v2.0.18-preview.19"]),
+  "2.0.19":Object.freeze(["398eaf8ffb9d3d65b7d3b63b3d3c375a90d14a73a2a59e58ab98d24507cb1198","v2.0.19-preview.20"]),
+  "2.0.20":Object.freeze(["d796416730e22bb434c120e93f3ffa8bdcff3a2cb75c1f9bbcba469a4a0aefd8","v2.0.20-preview.21"]),
+  "2.0.21":Object.freeze(["71d2e5dce44d7736054bece4fad85bd33890f5c1f1dc4a38589b846d8153f0c8","v2.0.21-preview.22"])
+});
+export function matchingOldClient(p,status){
+  const o=status?.upgradeObservation,proof=o?.proof,b=p?.binding,pin=status?.pin;
+  if(status?.state!=="degraded"||status.busy||status.required!==true||status.previousSelected||
+     o?.state!=="verified-older"||o.authenticated!==true||o.workspaceVerified!==true||
+     o.upgradeSupported!==false||o.quiescenceVerified!==false||
+     !pin||!b||!proof?.pin||!proof.binding||!b.nodeId||!b.root||b.root!==b.repoRoot||
+     !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(b.base||"")||typeof b.branch!=="string"||
+     !/^[a-f0-9]{64}$/.test(pin.fingerprint||"")||pin.created==null||
+     o.nodeId!==pin.nodeId||pin.nodeId!==b.nodeId||
+     !exact(pin,proof.pin,["nodeId","fingerprint","created"])||
+     proof.target!==p.target||proof.port!==String(p.port||"")||proof.root!==p.root||p.root!==b.root||
+     !exact(b,proof.binding,["nodeId","root","repoRoot","base","branch"])||
+     !Object.hasOwn(releases,o.version))return null;
+  const [runtime,tag]=releases[o.version];
+  const url=OFFICIAL+"/tag/"+tag;
+  return o.runtime===runtime&&officialLink(url,tag)?{version:o.version,tag,url}:null;
+}
+// Re-read the identical state object/scope at click, never use an older link.
+export function openMatchingOldClient(p,status,currentProject,currentStatus,open){
+  if(p!==currentProject||status!==currentStatus)return false;
+  const release=matchingOldClient(p,status);
+  if(!release)return false;
+  open(release.url,release.tag);
+  return true;
+}
 const exact=(a,b,fields)=>fields.every(k=>a?.[k]===b?.[k]);
 export function serverSnapshotFor(p){
   return {target:p.target,port:p.port,root:p.root,binding:p.binding?{...p.binding}:null,serverRequired:!!p.serverRequired};
 }
 const installs=new Map();
 export const serverInstallInFlight=p=>installs.has(endpointKey(p));
-export async function prepareServerOnConnect(observed,{request,stage,wait,assertActive}){
+export async function inspectServerOnConnect(observed,{request,stage,wait,assertActive}){
   const snapshot=serverSnapshotFor(observed);
   stage("检测 Uwa Server","核对已安装版本、服务状态与本地信任");
   let status=await wait(request(snapshot,"remoteServerStatus"),45000,false);
@@ -22,16 +54,22 @@ export async function prepareServerOnConnect(observed,{request,stage,wait,assert
     catch{assertActive();}
     assertActive();
     if(inspection){
-      const explanation=inspection.authenticated?
+      const bound={...status,upgradeObservation:inspection};
+      const explanation=matchingOldClient(snapshot,bound)?
         "已验证旧版 Uwa Server "+inspection.version+"。"+
         (inspection.reason==="active-or-unconfirmed-work"?"存在运行中、待处理或未确认的任务；":
           inspection.reason==="inactive-stage-awaiting-process-barrier"?"已有未启用的候选版本；":
           inspection.reason==="inactive-stage-unconfirmed"?"候选版本需核对；":"")+
         "尚不能证明整个节点可安全升级。未暂停、安装或切换 Server。":
         "旧运行时尚未通过独立身份与已知版本验证；未升级。";
-      status={...status,upgradeObservation:inspection,error:String(status.error||"")+"\n"+explanation};
+      status={...bound,error:String(status.error||"")+"\n"+explanation};
     }
   }
+  return status;
+}
+export async function prepareServerOnConnect(observed,{request,stage,wait,assertActive}){
+  const snapshot=serverSnapshotFor(observed);
+  const status=await inspectServerOnConnect(observed,{request,stage,wait,assertActive});
   // Only the known unpaired, missing/matching path may install/start.
   // Errors, unknown versions, and any previously configured trust fail closed.
   if(status.state!=="setup"||status.required||status.error||observed.serverRequired)

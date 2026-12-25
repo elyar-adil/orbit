@@ -112,6 +112,22 @@ const wait=async fn=>{const end=Date.now()+12000;while(Date.now()<end){const x=a
 (async()=>{
   assert.notEqual(remote.runtimeFingerprint(),prior.runtime);
   const descriptor=remote.knownUpgradeRuntime(prior.runtime);
+  if(version==="baseline-6d23372"){
+    assert.equal(descriptor,null);
+    const frames=channel.stats.requests;
+    const health=await backend.request({...endpoint,op:"remoteServerStatus"});
+    assert.equal(health.state,"degraded");
+    await assert.rejects(backend.request({...endpoint,op:"remotePrimaryCatalog"}),/runtime|version|integrity/i);
+    const report=await inspect();
+    assert.equal(report.authenticated,false);assert.equal(report.reason,"unknown-runtime");assert(!report.proof);
+    const {matchingOldClient}=await import("./ssh-connect.js");
+    assert.equal(matchingOldClient(endpoint,{...health,upgradeObservation:report}),null);
+    assert.equal(channel.stats.requests,frames,"unpublished mismatched bytes cannot execute application frames");
+    assert.deepEqual(snapshot(),before);
+    assert(!fs.existsSync(path.join(dir,"home",".uwa","remote-upgrade.json")));
+    console.log("PASS exact prior main 6d23372 is not guessed to be a published matching client");
+    return;
+  }
   assert.equal(descriptor.version,version);
   assert.equal(remote.runtimeFingerprint(descriptor.manifest),prior.runtime);
   assert.deepEqual(before,descriptor.manifest);
@@ -121,7 +137,17 @@ const wait=async fn=>{const end=Date.now()+12000;while(Date.now()<end){const x=a
   const report=await inspect();
   assert.equal(report.authenticated,true);assert.equal(report.version,version);assert.equal(report.runtime,prior.runtime);
   assert.equal(report.active,0);assert(!report.upgradeSupported&&!report.quiescenceVerified);
-  assert.equal(channel.stats.requests-frames,version==="2.0.18"?1:2);
+  assert.equal(report.workspaceVerified,true);
+  assert.deepEqual(report.proof,{pin:{nodeId:pin.nodeId,fingerprint:pin.fingerprint,created:pin.created},target:endpoint.target,port:"",root,binding});
+  const {matchingOldClient,openMatchingOldClient}=await import("./ssh-connect.js");
+  const health=await backend.request({...endpoint,op:"remoteServerStatus"}),state={...health,upgradeObservation:report};
+  const release=matchingOldClient(endpoint,state);
+  assert.equal(release.tag,"v"+version+"-preview."+({"2.0.18":19,"2.0.19":20,"2.0.20":21,"2.0.21":22}[version]));
+  const opened=[];assert(openMatchingOldClient(endpoint,state,endpoint,state,(...a)=>opened.push(a)));
+  assert.deepEqual(opened,[["https://github.com/elyar-adil/uwa/releases/tag/"+release.tag,release.tag]]);
+  assert.equal(channel.stats.requests-frames,version==="2.0.18"?2:3);
+  assert.equal(matchingOldClient({...endpoint,binding:{...binding,base:"a".repeat(40)}},state),null);
+  await assert.rejects(backend.request({...endpoint,binding:{...binding,base:"a".repeat(40)},op:"remoteServerUpgradeStatus"}),/workspace identity\/base mismatch/);
   if(version==="2.0.18"){assert.equal(report.reason,"legacy-no-maintenance-fence");assert.equal(report.blockers,null);}
   else{assert.equal(report.reason,"awaiting-process-barrier");assert(Object.values(report.blockers).every(n=>n===0));}
   const after=channel.stats.requests,other=crypto.generateKeyPairSync("ed25519").publicKey.export({format:"pem",type:"spki"});
@@ -131,7 +157,7 @@ const wait=async fn=>{const end=Date.now()+12000;while(Date.now()<end){const x=a
   const original=fs.readFileSync(file);
   fs.appendFileSync(file,"\n# harmless disposable tampered file\n");
   try{
-    const tampered=await inspect();assert.equal(tampered.authenticated,false);assert.equal(tampered.reason,"unknown-runtime");
+    const tampered=await inspect();assert.equal(tampered.authenticated,false);assert.equal(tampered.reason,"unknown-runtime");assert(!tampered.proof);assert.equal(matchingOldClient(endpoint,{...health,upgradeObservation:tampered}),null);
     assert.equal(channel.stats.requests,after,"unknown digest cannot execute old code");
   }finally{fs.writeFileSync(file,original);}
   const extra=path.join(runtimeDir,"fixture-extra");
@@ -213,3 +239,4 @@ run_case b8b9f27ce16cf236fa45714e2c53822da18e785d 2.0.18
 run_case f63730d58b477d97e971bc958d40fba061210755 2.0.19
 run_case f1cd9cf34c26e5388ae241cf0ac2bbdd2ab1aa02 2.0.20
 run_case 3cc670415e28fec4700f5dc6589136df45fe9603 2.0.21
+run_case 6d23372d5b1c27fd05a8512eae04d75e61369367 baseline-6d23372

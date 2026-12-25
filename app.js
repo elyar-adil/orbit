@@ -1,5 +1,6 @@
 import { confirmOwner } from "./confirm-owner.js";
-import { prepareServerOnConnect, serverInstallInFlight } from "./ssh-connect.js";
+import { prepareServerOnConnect, inspectServerOnConnect, matchingOldClient, openMatchingOldClient, serverInstallInFlight } from "./ssh-connect.js";
+import { openOfficial } from "./update-ui.js";
 import "./ssh-connect.css";
 import { chatTimelines } from "./timeline.js";
 import { recordTool, activity } from "./activity.js";
@@ -1944,7 +1945,11 @@ async function checkRemoteServer(p){
   const previous=remoteServers.get(id),pending={...previous,busy:true};
   updateServer(p,id,pending);
   try{
-    const result=await api(serverSnapshot(p),"remoteServerStatus");
+    const snapshot=serverSnapshot(p);
+    const result=await inspectServerOnConnect(snapshot,{
+      request:api,stage(){},wait:work=>work,
+      assertActive(){if(remoteServers.get(id)!==pending||serverEndpointKey(p)!==id||JSON.stringify(serverSnapshot(p))!==JSON.stringify(snapshot))throw Error("SSH 核对已替换，请重新核对");}
+    });
     if(remoteServers.get(id)===pending)updateServer(p,id,result);
   }
   catch(error){if(remoteServers.get(id)===pending)updateServer(p,id,{state:"degraded",required:!!p.serverRequired,error:String(error.message||error)});}
@@ -2032,7 +2037,7 @@ function remoteServerSection(p,box,control){
   el("small",top,label).className="remote-server-state";
   const desc=el("div",panel);desc.className="remote-server-description";
   if(state?.state==="previous-ready"){
-    desc.textContent="已验证旧版加密连接 · 主会话/队列可用 · 跨节点路由禁用 · 执行状态记录不可用";
+    desc.textContent="已验证旧版加密连接 · 主会话/队列可用 · 跨节点路由禁用 · 执行状态记录不可用。仍按旧版执行，不包含新版中断后会话恢复修复。";
     desc.title="节点 "+state.pin.nodeId+"\n指纹 "+state.pin.fingerprint+"\n运行时 "+state.status.runtime;
   }else if(state?.state==="ready"){
     desc.textContent=serverSealed(p)?"当前节点新准入已封锁 · 历史与回执仍可读取":"加密长连接 · 协议 "+state.protocol+" · "+state.capabilities.length+" 项能力";
@@ -2046,8 +2051,16 @@ function remoteServerSection(p,box,control){
     const maintenance=control(btn(actions,"shield-check","维护准入",()=>maintenancePanel(p)),id,"server-maintenance");
     maintenance.disabled=!!state.busy;maintenance.title="明确管理整台节点的新准入，不升级";
   }
-  const knownOtherRelease=state?.upgradeObservation?.authenticated===true&&["2.0.19","2.0.20","2.0.21"].includes(state.upgradeObservation.version);
-  if(state?.state==="degraded"&&!state.previousSelected&&state.pin&&p.binding?.repoRoot&&!knownOtherRelease){
+  const matching=matchingOldClient(p,state);
+  if(matching){
+    desc.textContent="已验证旧版 Server "+matching.version+" · 暂不支持安全自动升级。请保留原运行时、数据和匹配客户端。";
+    desc.title=state.error||"";
+    const matchingRelease=control(btn(actions,"download","匹配客户端 "+matching.version,()=>{
+      openMatchingOldClient(p,state,current,remoteServers.get(id),openOfficial);
+    }),id,"server-matching-client");
+    matchingRelease.title="打开 GitHub 官方匹配版本；不会自动下载、安装或升级";
+  }
+  if(matching?.version==="2.0.18"){
     const old=control(btn(actions,"shield-check","使用 2.0.18 兼容模式",()=>void choosePreviousServer(p,true)),id,"server-previous-enable");
     old.disabled=!!state.busy;
   }

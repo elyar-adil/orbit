@@ -489,8 +489,10 @@ test("explicit SSH preparation auto-installs only compatible unpaired observed n
 test("explicit Connect inspects known pinned older Server read-only without starting, sealing or changing trust",async()=>{
   const {prepareServerOnConnect}=await import("./ssh-connect.js");
   const p={target:"fixture",root:"/repo",serverRequired:true,binding:{nodeId:"node",root:"/repo",repoRoot:"/repo",base:"c".repeat(40),branch:"main"}};
-  const status={state:"degraded",required:true,pin:{nodeId:"node"},error:"Remote runtime version mismatch"};
-  const inspection={state:"verified-older",authenticated:true,version:"2.0.20",reason:"active-or-unconfirmed-work",upgradeSupported:false,quiescenceVerified:false};
+  const status={state:"degraded",required:true,pin:{nodeId:"node",fingerprint:"a".repeat(64),created:1},error:"Remote runtime version mismatch"};
+  const inspection={state:"verified-older",authenticated:true,version:"2.0.20",reason:"active-or-unconfirmed-work",upgradeSupported:false,quiescenceVerified:false,
+    nodeId:"node",workspaceVerified:true,runtime:"d796416730e22bb434c120e93f3ffa8bdcff3a2cb75c1f9bbcba469a4a0aefd8",
+    proof:{pin:{...status.pin},target:p.target,port:"",root:p.root,binding:{...p.binding}}};
   const calls=[],stages=[];
   const options={request:async(q,op)=>{calls.push(op);assert.deepEqual(q.binding,p.binding);
     if(op==="remoteServerStatus")return status;
