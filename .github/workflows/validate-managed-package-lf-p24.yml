@@ -1,0 +1,59 @@
+name: Validate canonical Windows managed package bytes (isolated)
+on:
+  push:
+    branches: [validation/uwa-managed-package-lf-p24]
+permissions:
+  contents: read
+jobs:
+  integrity:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+      - name: Verify exact published Preview24 base and LF-only correction
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^^)" = 0548c67d69b4138b20a7b9ae8c3188d16c09b24a
+          test "$(git rev-parse HEAD^:)" = 8e9b3567e672556335bab79f5f17f4851b5e4273
+          test "$(git diff --name-only HEAD^ HEAD)" = .github/workflows/validate-managed-package-lf-p24.yml
+          git fetch --depth 1 origin e5b8ddc16c9a7025abb317ac2803620b05ba51ce
+          test "$(git diff --name-only e5b8ddc16c9a7025abb317ac2803620b05ba51ce HEAD^)" = .gitattributes
+          test "$(git rev-parse HEAD^:.gitattributes)" = 856a658139c28cc464c95bd83025242a3f8807e6
+  windows-actual-stage:
+    needs: integrity
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Verify exact canonical runtime and pinned managed resource checkout on Windows
+        shell: pwsh
+        run: |
+          node -e "const a=require('assert/strict'),d=require('./remote-daemon.cjs'),f=require('fs'),c=require('crypto');a.equal(d.runtimeFingerprint(),'2c5d3c5073754fb987baee1e801f98a184238d448cd9966945ee5f4b4d266f40');a.equal(c.createHash('sha256').update(f.readFileSync('managed-resources.cjs')).digest('hex'),'1906413757330cdc17573bcb8ba70ee17b4c34313a26c0912235b0a963f0d979');a.equal(require('./managed-resources.cjs').load(process.cwd()).launcher,'797355c5c0c7a5e5ffc72a69573266717a1cd3a28e06a3e1910b6dbbc5e000d9');console.log('PASS Windows exact runtime and independent resource pins')"
+      - run: npm ci --no-audit
+      - name: Actual Windows Tauri default stage excludes managed resources
+        env:
+          UWA_MANAGED_PROOF_RESOURCES: ""
+        shell: pwsh
+        run: |
+          python checks/stage-tauri.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node checks/managed-staged-resource-smoke.cjs src-tauri/sidecar off
+      - name: Actual Windows Tauri opt-in stage exact pinned resources, missing/tamper fail before SSH
+        env:
+          UWA_MANAGED_PROOF_RESOURCES: "1"
+        shell: pwsh
+        run: |
+          python checks/stage-tauri.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node checks/managed-staged-resource-smoke.cjs src-tauri/sidecar on
