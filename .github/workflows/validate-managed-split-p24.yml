@@ -1,0 +1,41 @@
+name: Validate split stable launcher proof (isolated)
+on:
+  push:
+    branches: [validation/uwa-managed-split-p24]
+permissions:
+  contents: read
+jobs:
+  integrity:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+      - name: Verify exact published Preview24 base, reviewed source tree and validation-only trigger
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^^)" = 0548c67d69b4138b20a7b9ae8c3188d16c09b24a
+          test "$(git rev-parse HEAD^:)" = 99788eef469b3468f511f8d9b499b72563f9ca9b
+          test "$(git diff --name-only HEAD^ HEAD)" = .github/workflows/validate-managed-split-p24.yml
+          test -z "$(git diff --name-only HEAD^^ HEAD -- release-preview.json src-tauri/Cargo.toml src-tauri/tauri.conf.json .github/workflows/auto-preview-release.yml .github/workflows/pages.yml server-identity.cjs remote-channel.cjs)"
+  existing-main-gates:
+    needs: integrity
+    uses: ./.github/workflows/ci.yml
+  split-proof-real-ssh:
+    needs: integrity
+    runs-on: ubuntu-22.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Exercise actual installed split proof, unchanged ordinary legacy and two concurrent NOREPLACE installers on disposable OpenSSH listeners
+        run: bash checks/managed-proof-ssh-ci.sh
