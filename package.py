@@ -1,6 +1,7 @@
 """Build portable releases using official Electron archives."""
 import sys,subprocess,shutil,os,hashlib,plistlib,tempfile,json
 from pathlib import Path
+from checks.stage_managed_resources import stage_optional_managed_resources
 meta=json.load(open('package.json'))
 ver=meta['devDependencies']['electron']
 version=meta['version']
@@ -52,6 +53,7 @@ with tempfile.TemporaryDirectory() as d:
     app.mkdir()
     for name in ['package.json','main.cjs','preload.cjs','ssh.cjs','local.cjs','backend.cjs','projects.cjs','bots.cjs','service.cjs','memory.cjs','peers.cjs','server-identity.cjs','remote-channel.cjs','delegations.cjs','daemon.cjs','daemon-client.cjs','remote-daemon.cjs','remote-bootstrap.py','nodes.cjs','cli.cjs','worker.py']:
         shutil.copy(name,app)
+    stage_optional_managed_resources(Path.cwd(),app)
     shutil.copytree('dist',app/'dist')
     shutil.copytree('skills',app/'skills')
     src=Path('node_modules/node-pty')

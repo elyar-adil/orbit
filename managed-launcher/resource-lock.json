@@ -1,0 +1,41 @@
+{
+  "format": "uwa-managed-client-proof-resources-v1",
+  "status": "validation-only",
+  "sourceRevision": "7ba0311d3ebb13acd3330216b2ee9567ec57ee48",
+  "sourceTree": "b65a7728128d47935a4a40c165803fcdf116ec91",
+  "core": {
+    "protocol": "uwa-stable-launcher-proof-v1",
+    "files": {
+      "launcher.py": {
+        "size": 4742,
+        "sha256": "62a0e92aa051fb63e9d65175ee77bdd73d55bc170673af9bdf2726a49eb3c08f"
+      },
+      "lease.cjs": {
+        "size": 2946,
+        "sha256": "e168575df42bd0998511b1dcaca22fc56f8c067afb738cb9d1ee48c1999da19f"
+      }
+    },
+    "digest": "99e88784229de3580d763f93483a012522f0c95bc70cbc8514082f472feb394b",
+    "rawMax": 16384,
+    "jsonMax": 32768
+  },
+  "attestation": {
+    "protocol": "uwa-managed-launcher-attest-v1",
+    "files": {
+      "provenance.cjs": {
+        "size": 8437,
+        "sha256": "cd7ab875fdbf55fe34aba7294878d6ce27cbbb59bb6d09b3b1d478dfefc8062f"
+      }
+    },
+    "digest": "42be4cf448b0b12018d1999e280c79e567995062243529e2c2472a58ab7de417",
+    "rawMax": 12288,
+    "jsonMax": 24576
+  },
+  "transport": {
+    "file": "bootstrap.py",
+    "size": 7681,
+    "sha256": "d9831dec8f3aea10fa8514c81d9644f84757c2b169a5ef9ecb09f4a6a89940e1",
+    "argvMax": 131072
+  },
+  "combinedProofOnlyDigest": "797355c5c0c7a5e5ffc72a69573266717a1cd3a28e06a3e1910b6dbbc5e000d9"
+}
