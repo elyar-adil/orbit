@@ -1891,3 +1891,76 @@ process.stdin.setEncoding("utf8").on("data",chunk=>prompt+=chunk).on("end",()=>{
   assert.deepEqual(invocations().map(v=>v.marker),["HOLD_FIRST","AFTER_STOP","HOLD_NO_EVENT","AFTER_EARLY_STOP","FAIL","AFTER_FAILURE","FIRST_NO_ID","AFTER_NO_ID","FIRST_INVALID","AFTER_INVALID","ENGINE_CHANGE","ENGINE_BACK","REMOTE_HOLD","REMOTE_AFTER"]);
   assert.equal(service("task.list").length,14);
 });
+
+test("remote primary owner rank CAS is durable, immutable, bounded and rechecks stale admission",t=>{
+  const temp=fs.mkdtempSync(path.join(os.tmpdir(),"uwa-rank-")),prior=process.env.UWA_STATE_DIR;
+  const root=path.join(temp,"repo");fs.mkdirSync(root);
+  process.env.UWA_STATE_DIR=path.join(temp,"state");
+  t.after(()=>{if(prior===undefined)delete process.env.UWA_STATE_DIR;else process.env.UWA_STATE_DIR=prior;fs.rmSync(temp,{recursive:true,force:true});});
+  const git=(...args)=>spawnSync("git",["-C",root,...args],{encoding:"utf8"});
+  assert.equal(git("init","-q","--initial-branch=main").status,0);
+  const commit=()=>assert.equal(git("-c","user.name=Fixture","-c","user.email=fixture@example.invalid","commit","--allow-empty","-qm","fixture").status,0);commit();
+  const bot=service("bot.create",{name:"Rank Owner",agent:"opencode",inboxRoot:root});
+  const primary=service("primary.ensure",{botId:bot.id,root});
+  const binding={nodeId:primary.nodeId,root:fs.realpathSync(root),repoRoot:fs.realpathSync(root),base:git("rev-parse","HEAD").stdout.trim(),branch:"main"};
+  const scope={id:primary.id,botId:bot.id,binding},owner={expectedNode:binding.nodeId,queueOrderOwner:true,incomingQueueOwner:true};
+  const view=()=>service("primary.desktopView",scope,owner),enqueue=(key,body)=>service("primary.queueEnqueue",{...scope,key,body});
+  const {trackedRun}=require("../service.cjs");
+  const a=enqueue("rank-a","A");
+  const sender=service("bot.create",{name:"Rank Sender",agent:"opencode",inboxRoot:root});
+  let senderCredential,finishSender;
+  trackedRun({botId:sender.id,agent:sender.agent,root},()=>{},(q,emit)=>{senderCredential=q.serviceCredential;finishSender=emit;return {kill(){}};});
+  const incoming=service("message.send",{recipientId:bot.id,body:"ACTUAL_INBOUND",key:"rank-inbound"},{credential:senderCredential});
+  finishSender({done:true,exitCode:0});
+  const b=enqueue("rank-b","B");Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,8);const c=enqueue("rank-c","C");
+  const revision=view().queueRevision,stale=service("primary.queueNext");
+  const order={...scope,key:"ssh-order:three-first",expectedRevision:revision,queueId:c.id,anchorId:a.id,position:"before"};
+  assert.equal(service("primary.desktopView",scope).queueRevision,undefined);
+  assert.throws(()=>service("primary.queueMove",order),/owner queue required/);
+  assert.throws(()=>service("primary.queueMove",order,{...owner,expectedNode:"bad"}),/node identity mismatch/);
+  assert.equal(service("primary.queueMutationReceipt",order,owner),null);
+  const receipt=service("primary.queueMove",order,owner);
+  assert.deepEqual(receipt.orderIds,[c.id,a.id,b.id]);assert.equal(receipt.resultRevision,revision+1);
+  assert.deepEqual(service("primary.queueMutationReceipt",order,owner),receipt);
+  assert.deepEqual(service("primary.queueMove",order,owner),receipt);
+  assert.throws(()=>service("primary.queueMove",{...order,key:"ssh-order:stale",queueId:b.id},owner),/changed/);
+  assert.throws(()=>service("primary.queueMutationReceipt",{...order,position:"after"},owner),/key reused/);
+  assert.deepEqual(view().queue.map(q=>[q.id,q.requestKey,q.body,q.created]),[c,a,b].map(q=>[q.id,q.requestKey,q.body,q.created]));
+  let calls=0;
+  assert.throws(()=>trackedRun(stale,()=>{},()=>{calls++;throw Error("stale provider launch")}),/changed/);assert.equal(calls,0);
+  let finish,credential;const chosen=service("primary.queueNext");assert.equal(chosen.primaryQueueId,c.id);assert.equal(chosen.queuedAt,c.created);
+  const inbound=service("inbox.next");assert.equal(inbound.queuedAt,incoming.created);assert(inbound.queuedAt<chosen.queuedAt);
+  // The daemon compares original admission timestamps, not the new rank slot;
+  // a genuinely older inbound message wins rather than getting starved by priority.
+  trackedRun(inbound,()=>{},(q,emit)=>{assert.equal(q.sessionId,primary.id);emit({session:"rank-provider"});emit({done:true,exitCode:0});return {kill(){}};});
+  assert.equal(service("message.get",{id:incoming.id}).state,"completed");
+  trackedRun(chosen,()=>{},(q,emit)=>{calls++;finish=emit;credential=q.serviceCredential;return {kill(){}};});
+  try{
+    const overActive={...order,key:"ssh-order:active",expectedRevision:view().queueRevision,queueId:a.id,anchorId:c.id};
+    assert.throws(()=>service("primary.queueMove",overActive,owner),/contiguous/);
+    assert.throws(()=>service("primary.queueMove",overActive,{...owner,credential}),/owner operation/);
+    const pending={...order,key:"ssh-order:pending",expectedRevision:view().queueRevision,queueId:b.id,anchorId:a.id};
+    assert.deepEqual(service("primary.queueMove",pending,owner).orderIds,[c.id,b.id,a.id]);
+  }finally{finish({session:"rank-provider"});finish({done:true,exitCode:0});}
+  for(const row of [b,a]){
+    const next=service("primary.queueNext");assert.equal(next.primaryQueueId,row.id);assert.equal(next.queuedAt,row.created);
+    trackedRun(next,()=>{},(q,emit)=>{calls++;assert.equal(q.session,"rank-provider");emit({done:true,exitCode:0});return {kill(){}};});
+  }
+  assert.equal(calls,3);assert.equal(service("primary.queueNext"),null);
+  assert.deepEqual(service("primary.queueMutationReceipt",order,owner),receipt);
+  const x=enqueue("rank-x","X"),y=enqueue("rank-y","Y"),z=enqueue("rank-z","Z");
+  let finishUnknown;
+  const run=trackedRun(service("primary.queueNext"),()=>{},(_,emit)=>{finishUnknown=emit;return {kill(){}};});
+  try{
+    const {DatabaseSync}=require("node:sqlite"),db=new DatabaseSync(path.join(process.env.UWA_STATE_DIR,"state.sqlite"));
+    db.prepare("UPDATE tasks SET updated=0 WHERE id=?").run(run.id);db.close();
+    assert.equal(view().queue[0].state,"unknown");assert.equal(service("primary.queueNext"),null);
+    const denied={...order,key:"ssh-order:unknown",expectedRevision:view().queueRevision,queueId:z.id,anchorId:x.id};
+    assert.throws(()=>service("primary.queueMove",denied,owner),/contiguous/);
+    assert.equal(service("primary.queueNext"),null);
+  }finally{finishUnknown({done:true,error:"fixture reconciled",exitCode:4});}
+  commit();assert.throws(()=>service("primary.queueMutationReceipt",order,owner),/base or branch changed/);
+  const newScope={...scope,binding:{...binding,base:git("rev-parse","HEAD").stdout.trim()}};
+  const newView=service("primary.desktopView",newScope,owner);
+  assert.throws(()=>service("primary.queueMove",{...order,...newScope,key:"ssh-order:old-binding",expectedRevision:newView.queueRevision,queueId:z.id,anchorId:y.id},owner),/contiguous/);
+});

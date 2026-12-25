@@ -2218,16 +2218,19 @@ function openRemotePrimary(p,bot,sessionId=bot.primaryId){
   const actions=row(footer,"remote-primary-actions");
   const detail=small(actions,isTask?"远端持久队列 · 独立上下文":"远端持久队列 · 唯一主会话");
   el("b",actions);
+  const retryOrder=btn(actions,"rotate-cw","核对排序",()=>void queueOrder(null,null,null,true));retryOrder.hidden=true;
   const retryWithdraw=btn(actions,"rotate-cw","核对撤回",()=>void queueAction("Withdraw",{id:persisted.withdraw.id},true));retryWithdraw.hidden=true;
   const retry=btn(actions,"rotate-cw","核对同一请求",()=>void submit(true));retry.hidden=true;
   const send=btn(actions,"arrow-up","发送",()=>void submit(false));send.disabled=true;
   const draftKey="uwa.remote.primary:"+JSON.stringify([t.remoteNode,t.remoteRoot,bot.id,sessionId]);
-  let persisted={draft:"",intent:null,withdraw:null,restored:[]},storageOk=true;
+  let persisted={draft:"",intent:null,withdraw:null,order:null,restored:[]},storageOk=true;
   try{
     const raw=localStorage.getItem(draftKey);
     if(raw){
       persisted=JSON.parse(raw);
-      if(typeof persisted.draft!=="string"||!Array.isArray(persisted.restored)||(persisted.intent&&(!persisted.intent.binding||typeof persisted.intent.key!=="string")))throw Error("Invalid stored remote draft");
+      if(typeof persisted.draft!=="string"||!Array.isArray(persisted.restored)||(persisted.intent&&(!persisted.intent.binding||typeof persisted.intent.key!=="string"))||
+        (persisted.order&&(!persisted.order.binding||!persisted.order.proof||!["requestKey","queueId","anchorId"].every(k=>typeof persisted.order[k]==="string")||
+          !Number.isSafeInteger(persisted.order.expectedRevision)||!["before","after"].includes(persisted.order.position))))throw Error("Invalid stored remote draft");
     }
   }catch(error){storageOk=false;notice("无法读取远端草稿，发送已禁用");}
   input.value=persisted.draft||"";
@@ -2245,13 +2248,20 @@ function openRemotePrimary(p,bot,sessionId=bot.primaryId){
     const currentBinding=remoteCatalogKey(t.p)===t.remoteIdentity&&pinnedReadReady()&&(!t.p.serverSetupPending||remoteServers.get(serverEndpointKey(t.p))?.state==="ready");
     const sealed=serverSealed(t.p)||queueView?.admissionSealed===true;
     input.disabled=!verified||!currentBinding;
-    send.disabled=sealed||!verified||!currentBinding||!storageOk||sending||!!persisted.intent||!!persisted.withdraw||!input.value.trim();
+    send.disabled=sealed||!verified||!currentBinding||!storageOk||sending||!!persisted.intent||!!persisted.withdraw||!!persisted.order||!input.value.trim();
+    retryOrder.hidden=!persisted.order;
+    retryOrder.disabled=!verified||!currentBinding||sending||refreshing||!storageOk||!pinnedProof||
+      !sameServerProof(pinnedProof,persisted.order?.proof)||!Number.isSafeInteger(queueView?.queueRevision);
+    for(const button of queuePane.querySelectorAll("[data-remote-order]"))
+      button.disabled=button.dataset.unavailable==="true"||sealed||!verified||!currentBinding||sending||refreshing||!storageOk||
+        !!persisted.intent||!!persisted.withdraw||!!persisted.order||!pinnedProof;
     retry.hidden=!persisted.intent;
     retryWithdraw.hidden=!persisted.withdraw;
     retryWithdraw.disabled=!verified||!currentBinding||sending||!storageOk;
     retry.disabled=!verified||!currentBinding||sending||!storageOk;
     composerLabel.textContent=persisted.intent?"发送确认未完成；仅可核对同一请求，不会生成新的发送。":
       persisted.withdraw?"撤回结果未确认；核对原请求可恢复正文。":
+      persisted.order?"排序未确认；仅核对原操作，不会再次移动消息。":
       !verified||!currentBinding?"SSH "+label+"未验证，发送已禁用":
       sealed?"节点新准入已封锁，可编辑草稿、查询历史和核对原请求。":
       "消息提交到此节点的持久队列；关闭窗口不会取消已接受的请求。";
@@ -2263,7 +2273,7 @@ function openRemotePrimary(p,bot,sessionId=bot.primaryId){
     if(!verified||!pinnedReadReady()||remoteCatalogKey(t.p)!==t.remoteIdentity||t.p.serverSetupPending||!storageOk||sending||guard.active)return;
     let intent=persisted.intent;
     if(!reconcile){
-      if(intent||persisted.withdraw||!input.value.trim()||serverSealed(t.p)||queueView?.admissionSealed===true)return;
+      if(intent||persisted.withdraw||persisted.order||!input.value.trim()||serverSealed(t.p)||queueView?.admissionSealed===true)return;
       const text=input.value.trim();
       if(new TextEncoder().encode(text).length>16384)return notice("远端消息最多 16 KB");
       intent={key:"ssh-primary:"+crypto.randomUUID(),body:text,raw:input.value,binding:{...t.remoteSnapshot.binding}};
@@ -2302,7 +2312,7 @@ function openRemotePrimary(p,bot,sessionId=bot.primaryId){
     }finally{sending=false;if(!disposed){controls();paint();}}
   }
   async function queueAction(verb,entry,reconcile=false){
-    if(!verified||!pinnedReadReady()||sending||remoteCatalogKey(t.p)!==t.remoteIdentity||t.p.serverSetupPending)return;
+    if(!verified||!pinnedReadReady()||sending||persisted.order||remoteCatalogKey(t.p)!==t.remoteIdentity||t.p.serverSetupPending)return;
     if(verb==="Withdraw"){
       if(!reconcile){
         if(persisted.withdraw||persisted.intent||!await confirmOwner("撤回尚未开始的消息？正文将返回此"+label+"草稿。"))return;
@@ -2325,6 +2335,38 @@ function openRemotePrimary(p,bot,sessionId=bot.primaryId){
       if(!disposed){notice(error);void t.refresh();}
     }
     finally{sending=false;if(!disposed){controls();paint();}}
+  }
+  async function queueOrder(entry,anchor,position,reconcile=false){
+    if(!verified||!pinnedReadReady()||!pinnedProof||!storageOk||sending||refreshing||guard.active||
+      remoteCatalogKey(t.p)!==t.remoteIdentity||t.p.serverSetupPending||!Number.isSafeInteger(queueView?.queueRevision))return;
+    const snapshot=t.remoteSnapshot,scope=t.remoteIdentity,proof={...pinnedProof};
+    const valid=()=>!disposed&&remoteCatalogKey(t.p)===scope&&t.remoteIdentity===scope&&
+      sameServerProof(currentServerProof(remoteServers.get(serverEndpointKey(t.p))),proof);
+    let intent=persisted.order;
+    if(reconcile){
+      if(!intent||!sameServerProof(intent.proof,proof)||remoteCatalogKey({...snapshot,binding:intent.binding})!==scope)return;
+    }else{
+      if(intent||persisted.intent||persisted.withdraw||serverSealed(t.p)||queueView.admissionSealed||
+        entry?.state!=="pending"||entry.taskId!==null||anchor?.state!=="pending"||anchor.taskId!==null)return;
+      intent={requestKey:"ssh-order:"+crypto.randomUUID(),expectedRevision:queueView.queueRevision,
+        queueId:entry.id,anchorId:anchor.id,position,binding:{...snapshot.binding},proof};
+      if(!save({...persisted,order:intent}))return;
+    }
+    sending=true;controls();
+    try{
+      const result=await api({...snapshot,binding:intent.binding},"remotePrimaryQueue"+(reconcile?"MutationReceipt":"Move"),{
+        primaryId:sessionId,botId:bot.id,requestKey:intent.requestKey,expectedRevision:intent.expectedRevision,
+        queueId:intent.queueId,anchorId:intent.anchorId,position:intent.position,expectedServer:proof});
+      if(!valid())return;
+      if(!result){detail.textContent="未找到原排序记录；保留未确认操作，仅可再次核对。";return;}
+      if(persisted.order?.requestKey!==intent.requestKey)return;
+      save({...persisted,order:null});queueNotice("远端队列顺序已确认");
+      void t.refresh();
+    }catch(error){
+      if(!valid())return;
+      if(!reconcile&&String(error.message||error).includes("REMOTE_REJECTED:"))save({...persisted,order:null});
+      notice(error);void t.refresh();
+    }finally{sending=false;if(!disposed){controls();paint();}}
   }
   // This is an explicit read-only disclosure, not a new send/stop/retry.
   // Keep it independent of the polled log DOM and discard stale replies.
@@ -2427,10 +2469,24 @@ function openRemotePrimary(p,bot,sessionId=bot.primaryId){
       small(queuePane,"暂停："+view.queuePaused).className="remote-queue-pause";
     }
     const list=el("div",queuePane);list.className="remote-queue-list";
-    for(const entry of items){
+    const eligible=entry=>entry?.state==="pending"&&entry.taskId===null&&entry.binding&&
+      Object.keys(view.binding||{}).every(k=>entry.binding[k]===view.binding[k]);
+    const canOrder=view.kind!=="task"&&Number.isSafeInteger(view.queueRevision)&&pinnedProof;
+    for(const [i,entry] of items.entries()){
       const line=row(list,"remote-queue-row");line.dataset.state=entry.state;line.dataset.queueId=entry.id;
       const text=el("span",line,entry.body);text.title=entry.body;
       small(line,remoteStatus(entry.state));el("b",line);
+      if(canOrder&&eligible(entry)){
+        let first=i;while(first>0&&eligible(items[first-1]))first--;
+        const move=(glyph,label,action,anchor,position)=>{
+          const b=btn(line,glyph,action==="next"?"下一条":label,()=>void queueOrder(entry,anchor,position));
+          b.dataset.remoteOrder=action;b.dataset.unavailable=String(!anchor);b.disabled=!anchor;
+          b.setAttribute("aria-label",label);b.title=label;
+        };
+        move("chevron-up","上移","up",eligible(items[i-1])?items[i-1]:null,"before");
+        move("chevron-down","下移","down",eligible(items[i+1])?items[i+1]:null,"after");
+        if(first<i)move("arrow-up-to-line","优先下一条用户消息","next",items[first],"before");
+      }
       if(["pending","blocked"].includes(entry.state))btn(line,"x","撤回",()=>void queueAction("Withdraw",entry));
       if(entry.state==="running")btn(line,"square","停止",()=>void queueAction("Stop",entry));
     }
@@ -2488,7 +2544,7 @@ function openRemotePrimary(p,bot,sessionId=bot.primaryId){
       // dispatch an unbounded retry loop or reset the finite budget.
       recovery.nextAt=null;
     }else if(recovering){recovery.attempts=0;recovery.nextAt=null;}
-    refreshing=true;refresh.disabled=true;
+    refreshing=true;refresh.disabled=true;controls();
     if(recovering)status.textContent="正在重连 · 核对原 Server 与工作区…";
     else if(!quiet)status.textContent="正在核对远端身份与读取真实历史…";
     try{
@@ -2563,7 +2619,7 @@ function openRemotePrimary(p,bot,sessionId=bot.primaryId){
         }
         if(current===t.p)records(t.p);
       }
-    }finally{refreshing=false;if(!disposed){refresh.disabled=false;paint();if(token!==generation&&active===t)void t.refresh();}}
+    }finally{refreshing=false;if(!disposed){refresh.disabled=false;controls();paint();if(token!==generation&&active===t)void t.refresh();}}
   };
   controls();records(p);paint();void t.refresh();
 }

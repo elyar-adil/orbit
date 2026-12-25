@@ -92,11 +92,47 @@ const nothingSent=scenario=>{
   const accepted=await call("remotePrimaryEnqueue",send);
   assert.equal(accepted.id,found.id);assert.equal(accepted.taskId,found.taskId);
   await wait(()=>fs.existsSync(path.join(f.root,"server-order"))&&fs.readFileSync(path.join(f.root,"server-order"),"utf8")==="start\n");
+  // Three real pending requests belong to the same primary while the held
+  // provider prevents dispatch. Independent encrypted channels race one CAS.
+  caseName("rank-setup");
+  const rankScope={binding:f.binding,id:f.primaryId,botId:f.botId};
+  const rankRows=[];
+  for(const marker of ["A","B","C"])rankRows.push(await call("remotePrimaryEnqueue",{primaryId:f.primaryId,botId:f.botId,body:"RANK_FIXTURE_"+marker,requestKey:"rank-fixture-"+marker}));
+  const [ra,rb,rc]=rankRows;
+  const rankView=()=>call("remotePrimaryView",{...guard,primaryId:f.primaryId,botId:f.botId});
+  const rv=await rankView();assert(Number.isSafeInteger(rv.queueRevision));
+  channel.closeAll();caseName("rank-race");
+  const rq1=channel.createRequester(31),rq2=channel.createRequester(33),intent=(key,queueId,anchorId,expectedRevision,position="before")=>({...rankScope,key,queueId,anchorId,expectedRevision,position});
+  const ia=intent("ssh-order:race-a",rc.id,ra.id,rv.queueRevision),ib=intent("ssh-order:race-b",rb.id,ra.id,rv.queueRevision);
+  const race=await Promise.allSettled([rq1.request(pin,"primary.queueMove",ia),rq2.request(pin,"primary.queueMove",ib)]);
+  assert.equal(race.filter(r=>r.status==="fulfilled").length,1);assert.equal(race.filter(r=>r.status==="rejected").length,1);
+  assert.match(race.find(r=>r.status==="rejected").reason.message,/changed/);
+  assert.equal(count("rank-race","proof"),2);assert.equal(count("rank-race","frame"),2);
+  const winner=await rankView();assert.equal(winner.queueRevision,rv.queueRevision+1);
+  assert.equal(winner.queue[0].id,found.id); // running item never moves
+  const pending=winner.queue.filter(r=>r.state==="pending");
+  const lost=intent("ssh-order:lost",pending.at(-1).id,pending[0].id,winner.queueRevision);
+  const lostArgs={...guard,primaryId:f.primaryId,botId:f.botId,requestKey:lost.key,queueId:lost.queueId,anchorId:lost.anchorId,expectedRevision:lost.expectedRevision,position:lost.position};
+  channel.closeAll();caseName("rank-lost");fs.writeFileSync(path.join(dir,"channel-drop-rank-lost"),"drop");
+  await assert.rejects(call("remotePrimaryQueueMove",lostArgs),/REMOTE_UNCONFIRMED/);
+  assert.equal(count("rank-lost","frame"),1);assert.equal(count("rank-lost","drop"),1);
+  channel.closeAll();caseName("rank-receipt");
+  const rankReceipt=await call("remotePrimaryQueueMutationReceipt",lostArgs);
+  assert.equal(rankReceipt.resultRevision,winner.queueRevision+1);
+  const projected=(await rankView()).queue;assert.deepEqual(projected.map(r=>r.id),rankReceipt.orderIds);
+  const expectedOrder=projected.filter(r=>r.state==="pending").map(r=>r.body);
+  assert.deepEqual(projected.filter(r=>r.state==="pending").map(r=>[r.id,r.requestKey,r.body,r.created]).sort(),rankRows.map(r=>[r.id,r.requestKey,r.body,r.created]).sort());
+  await assert.rejects(call("remotePrimaryQueueMutationReceipt",{...lostArgs,position:"after"}),/key reused/);
+  assert.equal(await call("remotePrimaryQueueMutationReceipt",{...lostArgs,requestKey:"ssh-order:missing"}),null);
+  console.log("PASS two independently proved SSH owner channels: exactly one queue CAS, immutable rows, dropped-ACK read-only reconciliation");
   // Disconnect the authenticated transport entirely, not the resident
   // remote daemon. No query or GUI is necessary for task completion.
   channel.closeAll();
   fs.writeFileSync(path.join(f.root,"release-server"),"go");
   await wait(()=>fs.readFileSync(path.join(f.root,"server-order"),"utf8")==="start\ndone\n");
+  await wait(()=>fs.existsSync(path.join(f.root,"rank-order"))&&fs.readFileSync(path.join(f.root,"rank-order"),"utf8").trim().split("\n").length===3);
+  assert.deepEqual(fs.readFileSync(path.join(f.root,"rank-order"),"utf8").trim().split("\n"),expectedOrder);
+  console.log("PASS ordered rank messages executed exactly three times in acknowledged order");
   caseName("after-disconnect");
   const finished=await wait(async()=>{
     const v=await call("remotePrimaryView",{primaryId:f.primaryId,botId:f.botId});
@@ -104,6 +140,16 @@ const nothingSent=scenario=>{
   });
   assert.equal(finished.id,found.taskId);
   assert.equal(fs.readFileSync(path.join(f.root,"server-order"),"utf8"),"start\ndone\n");
+  await wait(async()=>!(await rankView()).queue.length);
+  channel.closeAll();caseName("rank-daemon-restart");
+  const oldPid=cli("service","status","--ssh","uwa-ci").pid;assert(oldPid);
+  cli("service","stop","--ssh","uwa-ci");
+  const restarted=cli("service","start","--ssh","uwa-ci");assert(restarted.pid&&restarted.pid!==oldPid);
+  caseName("rank-after-restart");
+  assert.deepEqual(await call("remotePrimaryQueueMutationReceipt",lostArgs),rankReceipt);
+  assert.equal(count("rank-after-restart","frame"),1);
+  assert.deepEqual(fs.readFileSync(path.join(f.root,"rank-order"),"utf8").trim().split("\n"),expectedOrder);
+  console.log("PASS exact rank receipt survives actual SSH daemon restart, no repeated provider launch");
   channel.closeAll();
   caseName("read-reconnect");fs.writeFileSync(path.join(dir,"channel-drop-read-reconnect"),"drop");
   const read=await call("remotePrimaryView",{primaryId:f.primaryId,botId:f.botId});

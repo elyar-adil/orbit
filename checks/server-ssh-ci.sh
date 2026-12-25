@@ -215,6 +215,12 @@ cat > "$temp/bin/opencode" <<'NODE'
 const fs=require("node:fs");
 let prompt="";
 process.stdin.setEncoding("utf8").on("data",v=>prompt+=v).on("end",()=>{
+  const guiRank=prompt.match(/GUI_RANK_(HOLD|A|B|C)/);
+  if(guiRank){const marker=guiRank[0];fs.appendFileSync("gui-rank-order",marker+"\n");
+    const reply=()=>console.log(JSON.stringify({type:"text",sessionID:"server-receiver",part:{text:"GUI_RANK_REPLY_"+marker}}));
+    if(guiRank[1]==="HOLD"){const timer=setInterval(()=>{if(fs.existsSync("release-gui-rank")){clearInterval(timer);reply();}},75);}else reply();return;}
+  const rank=prompt.match(/RANK_FIXTURE_[ABC]/);
+  if(rank){fs.appendFileSync("rank-order",rank[0]+"\n");console.log(JSON.stringify({type:"text",sessionID:"server-receiver",part:{text:"RANK_REPLY"}}));return;}
   const gui=prompt.includes("GUI_RECOVER_HOLD");
   if(!gui&&!prompt.includes("SERVER_HOLD"))throw Error("Unexpected fixture prompt");
   const order=gui?"gui-recovery-order":"server-order",release=gui?"release-gui-recovery":"release-server";
