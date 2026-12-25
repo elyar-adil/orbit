@@ -41,6 +41,9 @@ const assertCliFails=(fn,re)=>assert.throws(fn,e=>re.test(e.stdout?.toString()||
     assert.equal(status.state,"ready");return {...status.pin,runtime:status.status.runtime};
   };
   const aProof=await proof(a),bProof=await proof(b);
+  // Independent remote sessions on the actual current Server. Only their
+  // own durable execution rows can be inspected by an exact current owner.
+  const historyFixture=await require("./remote-history-ssh.cjs")({a,b,owner,wait,dir,aProof,bProof});
   const outbox=(side,routeId,extra={})=>call(side,"Outbox",{routeId,before:"latest",expectedServer:side===a?aProof:bProof,...extra});
 
   // An unpinned endpoint is never eligible for compatibility fallback, even
@@ -112,6 +115,9 @@ const assertCliFails=(fn,re)=>assert.throws(fn,e=>re.test(e.stdout?.toString()||
   const completed=await wait(async()=>{const r=await call(a,"Get",{id:first.id});return r.state==="completed"&&r;});
   assert.equal(completed.receipt.primarySessionId,b.primaryId);
   assert.equal(completed.receipt.result,"REPLY_SCOPED_PEER_BODY_FIRST");
+  const inboxAudit=await backend.request({op:"remoteTaskStateHistory",target:b.ssh,root:b.binding.root,binding:b.binding,
+    serverRequired:true,expectedServer:bProof,sessionId:b.primaryId,botId:b.botId,taskId:completed.receipt.taskId,before:null});
+  assert.deepEqual(inboxAudit.events.map(e=>e.state),["running","completed"]);
   const finishedPage=await outbox(a,d.id);
   assert.equal(finishedPage.rows[0].id,first.id);assert.equal(finishedPage.rows[0].state,"completed");
   assert.equal(finishedPage.rows[0].receiverTaskId,completed.receipt.taskId);
@@ -134,6 +140,13 @@ const assertCliFails=(fn,re)=>assert.throws(fn,e=>re.test(e.stdout?.toString()||
     assert.equal((await call(a,"Get",{id:first.id})).state,"completed");
     assert.equal((await outbox(a,d.id)).rows[0].state,"completed");
     assert.equal(owner("b","peer","receipt",first.id,"--route-id",d.id).state,"completed","completed receipt readable while sealed");
+    const stateFile=path.join(dir,"b",".uwa","service","state.sqlite");
+    const hash=()=>require("node:crypto").createHash("sha256").update(fs.readFileSync(stateFile)).digest("hex");
+    const sealedHash=hash();
+    assert.deepEqual(await backend.request({op:"remoteTaskStateHistory",target:b.ssh,root:b.binding.root,binding:b.binding,
+      serverRequired:true,expectedServer:bProof,sessionId:b.primaryId,botId:b.botId,taskId:completed.receipt.taskId,before:null}),inboxAudit);
+    assert.equal(hash(),sealedHash,"sealed remote history leaves the actual SQLite file unchanged");
+
     owner("a","maintenance","release",sealA.epoch.id,...exactA);
     owner("b","maintenance","release",sealB.epoch.id,...exactB);
     console.log("PASS sealed actual peer delivery rejected, completed receipt and same-key offer retained, new offer/revoke fenced");
@@ -163,6 +176,6 @@ const assertCliFails=(fn,re)=>assert.throws(fn,e=>re.test(e.stdout?.toString()||
   assert.equal(revokedPage.rows[0].receiverTaskId,null);
   assert.equal(revokedPage.rows[1].receiverTaskId,completed.receipt.taskId);
   assert.equal(revokedPage.nextBefore,null);
-  fs.writeFileSync(path.join(dir,"desktop-fixture.json"),JSON.stringify({dir,address}));
+  fs.writeFileSync(path.join(dir,"desktop-fixture.json"),JSON.stringify({dir,address,historyFixture}));
   console.log("PASS actual dual OpenSSH typed owner routes, independent source-account pin, no owner send, durable offline/reconnect receipt, no missing-pin fallback, revocation and offer tombstone");
 })().catch(e=>{console.error(e.message,e.stdout?.toString());process.exitCode=1}).finally(()=>channel.closeAll());

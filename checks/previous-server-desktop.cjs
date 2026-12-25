@@ -39,6 +39,7 @@ app.on("browser-window-created",(_,w)=>{
       await wait(`document.querySelector('${pane} .remote-queue-row[data-state=pending]')?.innerText.includes("OLD_GUI_COMPAT")`);
       await js(`[...document.querySelectorAll('${pane} .remote-queue-title button')].find(b=>b.innerText==="继续").click()`);
       await wait(`document.querySelector('${pane} .remote-primary-log').innerText.includes("OLD_COMPAT_GUI_DONE")&&document.querySelectorAll('${pane} .remote-queue-row[data-state=running],${pane} .remote-queue-row[data-state=pending]').length===0`);
+      assert(!await js("document.querySelector('.remote-history-open')"));
       await js("document.querySelector('.peer-routes-entry button').click()");
       await wait("document.querySelector('.peer-route-status')?.innerText.includes('匹配版本')");
       await js("[...document.querySelectorAll('.peer-routes-dialog button')].find(b=>b.innerText==='关闭').click()");

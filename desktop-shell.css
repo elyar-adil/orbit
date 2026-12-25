@@ -602,3 +602,20 @@ body > article > header button svg {width: 15px;height: 15px;stroke-width: 1.75}
 #records .remote-server-actions svg {width:12px;height:12px}
 .server-verify-guidance {font-size:12px;line-height:1.5;color:var(--muted);overflow-wrap:anywhere}
 .server-verify-guidance div {margin:5px 0 8px}.server-verify-guidance code {display:block;user-select:text;color:var(--ink);font-size:11px}
+
+/* On-demand remote audit: quiet text action, no heavy cards or raw IDs. */
+.remote-primary-receipt .remote-history-open {display:block;width:fit-content;padding:3px 0;margin-top:5px;font-size:11px;color:var(--muted);background:transparent;border:0;text-decoration:underline;text-underline-offset:3px}
+.remote-primary-receipt .remote-history-open:hover {color:var(--ink)}
+.remote-history-dialog.inbox {width:min(420px,88vw);padding:20px 22px}
+.remote-history-head {align-items:center;margin-bottom:10px}
+.remote-history-head h2 {margin:0;font-size:16px;font-weight:600}
+.remote-history-dialog > small {display:block;margin:5px 0;color:var(--muted)}
+.remote-history-content {margin-top:14px;display:grid;gap:6px;min-width:0}
+.remote-history-list {overflow:auto;max-height:min(46vh,330px);min-width:0;padding-right:5px;scrollbar-width:thin;overscroll-behavior:contain}
+.remote-history-list:focus-visible {outline:2px solid var(--focus-ring,var(--link));outline-offset:-1px;border-radius:3px}
+.remote-history-row {align-items:baseline;justify-content:space-between;gap:10px;font-size:12px;padding:5px 0;border-bottom:1px solid var(--line)}
+.remote-history-row time {color:var(--muted);font-size:11px;text-align:right}
+.remote-history-row[data-state="unknown"] > span {color:var(--warning,#ffd4a3)}
+.remote-history-controls {justify-content:flex-end;gap:5px;margin-top:5px}
+.remote-history-dialog.inbox .remote-history-controls button {width:auto}
+.remote-history-open:focus-visible,.remote-history-dialog button:focus-visible {outline:2px solid var(--focus-ring,var(--link));outline-offset:2px}

@@ -4,9 +4,13 @@ const {app}=require("electron"),fs=require("node:fs"),path=require("node:path"),
 const f=JSON.parse(fs.readFileSync(process.env.UWA_SCOPED_PEER_FIXTURE,"utf8")),a=f.address.a,b=f.address.b;
 const profile=fs.mkdtempSync(path.join(os.tmpdir(),"uwa-scoped-peer-gui-"));app.setPath("userData",profile);
 const backend=require("../backend.cjs"),channel=require("../remote-channel.cjs"),realRequest=backend.request;
-let dropped=null,drop=true;
+let dropped=null,drop=true,historyReads=0,historyHold=null;
 backend.request=async q=>{
+  if(q.op==="remoteTaskStateHistory")historyReads++;
   const result=await realRequest(q);
+  if(q.op==="remoteTaskStateHistory"&&historyHold){
+    const hold=historyHold;hold.received=true;await new Promise(resolve=>hold.release=resolve);
+  }
   if(drop&&q.op==="remotePeerOffer"&&q.route?.target==="source-owned-b"){
     drop=false;dropped=result.id;throw Error("REMOTE_UNCONFIRMED: fixture lost IPC acknowledgement");
   }
@@ -62,6 +66,80 @@ app.on("browser-window-created",(_,w)=>{
   c.once("did-finish-load",async()=>{
     try{
       await connect(a);await connect(b);await select(a);
+      // User discovers execution history from visible messages, no UUID.
+      const history=f.historyFixture,pane="#panes section:not([hidden])";
+      const originalCount=fs.readFileSync(path.join(a.binding.root,"history-starts"),"utf8");
+      const countRequests=()=>historyReads;
+      const openSession=async(session)=>{
+        await wait("!!document.querySelector('.remoteCatalogRead:not(:disabled)')");
+        await js("document.querySelector('.remoteCatalogRead').click()");
+        const selector=session?".remote-task-thread[data-remote-task-id="+literal(session)+"] button":".remote-primary-cards .primary-thread button";
+        await wait(`!!document.querySelector(${literal(selector)})`);
+        await js(`document.querySelector(${literal(selector)}).click()`);
+        await wait(`!!document.querySelector('${pane} .remote-history-open')`);
+      };
+      const inspect=async(body,states,older=false)=>{
+        const expression=`[...document.querySelectorAll('${pane} .remote-primary-message')].find(x=>x.innerText.includes(${literal(body)}))?.querySelector('.remote-history-open')`;
+        await wait(`!!(${expression})`);
+        const before=countRequests();await js(`(${expression}).click()`);
+        await wait("!!document.querySelector('.remote-history-dialog .remote-history-row')");
+        const rows=()=>js("[...document.querySelectorAll('.remote-history-dialog .remote-history-row')].map(x=>x.dataset.state)");
+        assert.deepEqual(await rows(),states);
+        assert.equal(countRequests(),before+1);
+        assert(await js("document.querySelector('.remote-history-dialog').innerText.includes('不验证外部副作用')"));
+        assert(!await js("document.querySelector('.remote-history-dialog').innerText.includes('HISTORY_REPLY')"));
+        if(older){
+          // The compact dialog must stay within the viewport; screenshots
+          // contain only synthetic fixture data, never the real user profile.
+          assert(await js("(()=>{const d=document.querySelector('.remote-history-dialog'),r=d.getBoundingClientRect();return r.left>=0&&r.right<=innerWidth&&d.scrollWidth<=d.clientWidth+1})()"));
+          const light=await js("document.body.classList.contains('light')");
+          w.setContentSize(920,600);await wait("innerWidth===920&&innerHeight===600");
+          for(const theme of ["light","dark"]){
+            await js(`document.body.classList.toggle("light",${theme==="light"})`);
+            await js("new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>r(true))))");
+            assert(await js("(()=>{const d=document.querySelector('.remote-history-dialog'),r=d.getBoundingClientRect(),h=d.querySelector('h2').getBoundingClientRect(),l=d.querySelector('.remote-history-list'),p=d.querySelector('.remote-history-controls').getBoundingClientRect();return r.left>=0&&r.right<=innerWidth&&r.top>=0&&r.bottom<=innerHeight&&h.top>=r.top&&p.bottom<=r.bottom&&d.scrollHeight<=d.clientHeight+1&&l.scrollHeight>l.clientHeight&&l.scrollWidth<=l.clientWidth+1})()"));
+            if(process.env.UWA_HISTORY_SCREENSHOT)fs.writeFileSync(process.env.UWA_HISTORY_SCREENSHOT.replace(/\.png$/, "-"+theme+".png"),(await c.capturePage()).toPNG());
+          }
+          await js(`document.body.classList.toggle("light",${light})`);
+          w.setContentSize(1360,880);await wait("innerWidth===1360&&innerHeight===880");
+          w.focus();c.focus();
+          await js("document.querySelector('[data-history-action=earlier]').focus()");
+          await wait("document.hasFocus()&&document.activeElement?.dataset.historyAction==='earlier'&&!document.activeElement.disabled");
+          c.sendInputEvent({type:"keyDown",keyCode:"Enter"});c.sendInputEvent({type:"char",keyCode:"\r"});c.sendInputEvent({type:"keyUp",keyCode:"Enter"});
+          await wait("document.querySelectorAll('.remote-history-dialog .remote-history-row').length===4");
+          assert.deepEqual(await rows(),["running","unknown","running","unknown"]);
+          await wait("document.activeElement?.dataset.historyAction==='latest'");
+          assert.equal(countRequests(),before+2);
+          // The focused latest button is again actionable with native Space.
+          c.sendInputEvent({type:"keyDown",keyCode:"Space"});c.sendInputEvent({type:"char",keyCode:" "});c.sendInputEvent({type:"keyUp",keyCode:"Space"});
+          await wait("document.querySelectorAll('.remote-history-dialog .remote-history-row').length===20");
+          await wait("document.activeElement?.dataset.historyAction==='latest'");
+          assert.equal(countRequests(),before+3);
+        }
+        await js("document.querySelector('.remote-history-dialog button[aria-label=关闭执行状态记录]').click()");
+        await wait("!document.querySelector('.remote-history-dialog')");
+      };
+      await openSession(null);
+      assert(!await js("document.querySelector('.remote-history-dialog')"));
+      assert.equal(historyReads,0,"opening and polling a conversation must not auto-read task history");
+      await inspect("HISTORY_COMPLETE",["running","completed"]);
+      historyHold={received:false};
+      const pendingHistory=`[...document.querySelectorAll('${pane} .remote-primary-message')].find(x=>x.innerText.includes("HISTORY_COMPLETE"))?.querySelector('.remote-history-open')`;
+      await wait(`!!(${pendingHistory})`);await js(`(${pendingHistory}).click()`);
+      const endHistory=Date.now()+15000;
+      while(!historyHold.received){assert(Date.now()<endHistory,"actual held history reply missing");await pause(50);}
+      await js("document.querySelector('.remote-history-dialog button[aria-label=关闭执行状态记录]').click()");
+      await wait("!document.querySelector('.remote-history-dialog')");
+      historyHold.release();historyHold=null;
+      await pause(100);
+      assert(!await js("document.querySelector('.remote-history-dialog')"),"late actual read must not reopen closed history");
+      await openSession(history.cancelSession);await inspect("HISTORY_CANCEL",["running","cancelling","cancelled"]);
+      await openSession(history.recoverSession);
+      await inspect("HISTORY_RECOVER",[...Array.from({length:9},()=>["running","unknown"]).flat(),"running","completed"],true);
+      assert.equal(fs.readFileSync(path.join(a.binding.root,"history-starts"),"utf8"),originalCount);
+      assert.equal(historyReads,6,"only explicit history actions, earlier and latest pages, no polling");
+      console.log("PASS actual Electron lazy remote task history completed/cancelled/unknown recovery, cursor and no provider replay");
+
       await panel();await offerForm("desktop-b");
       await js("void(window.confirm=()=>Promise.resolve(true))");
       await click("明确授权并生成公开描述");

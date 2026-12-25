@@ -116,6 +116,7 @@ const call=(op,extra={})=>backend.request({op,target:"uwa-ci",root:repo,binding,
   await assert.rejects(call("remotePeerOutbox",{routeId:"fixture-only",before:"latest"}),/runtime|integrity|version/i);
   await assert.rejects(call("remoteMaintenanceCandidateStatus",{expectedFingerprint:pin.fingerprint,expectedRuntime:runtime,
     epochId:"00000000-0000-0000-0000-000000000000"}),/runtime|integrity|version/i);
+  await assert.rejects(call("remoteTaskStateHistory",{sessionId:"fixture",botId:"fixture",taskId:"fixture",before:null}),/runtime|integrity|version/i);
   assert.equal(channel.stats.requests,0);assert.equal(channel.stats.proofs,0);
   await assert.rejects(channel.probeKnownPredecessor(pin),/runtime|integrity|version/i);
   console.log("PASS actual exact immediate prior source daemon refuses new current recovery before application payload; explicit 2.0.18 mode cannot match it");
@@ -239,6 +240,7 @@ async function wait(check){const end=Date.now()+30000;while(Date.now()<end){cons
   await assert.rejects(request("remotePeerOutbox",{expectedServer,routeId:"fixture-only",before:"latest"}),/Expected current Server/);
   await assert.rejects(request("remoteMaintenanceCandidateStatus",{expectedServer,expectedFingerprint:status.pin.fingerprint,
     expectedRuntime:expectedServer.runtime,epochId:"00000000-0000-0000-0000-000000000000"}),/Expected current Server/);
+  await assert.rejects(request("remoteTaskStateHistory",{expectedServer,sessionId:primaryId,botId,taskId:"fixture",before:null}),/Expected current Server/);
   assert.equal(channel.stats.requests,framesBefore,"guarded current-mode recovery never uses explicit predecessor transport");
   const changed={...binding,base:"0".repeat(40)};
   assert.equal((await request("remoteServerStatus",{binding:changed})).state,"degraded","selection scoped to exact revision");
@@ -246,6 +248,7 @@ async function wait(check){const end=Date.now()+30000;while(Date.now()<end){cons
   await assert.rejects(channel.requestKnownPredecessor(read("pin"),"peer.desktopRoutes",{binding}),/old primary operation/);
   await assert.rejects(channel.requestKnownPredecessor(read("pin"),"peer.desktopOutbox",{binding,routeId:"fixture-only",before:"latest"}),/old primary operation/);
   await assert.rejects(channel.requestKnownPredecessor(read("pin"),"maintenance.candidateStatus",{}),/old primary operation/);
+  await assert.rejects(channel.requestKnownPredecessor(read("pin"),"primary.taskStateHistory",{binding,sessionId:primaryId,botId,taskId:"fixture",before:null}),/old primary operation/);
   const catalog=await request("remotePrimaryCatalog");
   assert(catalog.bots.some(b=>b.id===botId&&b.primaryId===primaryId));
   const view=()=>request("remotePrimaryView",{botId,primaryId});

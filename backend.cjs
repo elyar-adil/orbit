@@ -328,9 +328,36 @@ async function remoteMaintenanceOwner(q){
     throw error;
   }
 }
+async function remoteTaskHistory(q){
+  const fields=["nodeId","root","repoRoot","base","branch"],b=q.binding;
+  if(!q.target||!b||q.root!==b.root||!b.nodeId||!b.root||!b.repoRoot||typeof b.branch!=="string"||
+     !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(b.base||"")||!Object.hasOwn(q,"expectedServer")||
+     !["sessionId","botId","taskId"].every(k=>typeof q[k]==="string"&&q[k].length>0&&q[k].length<=160)||
+     (q.before!==null&&(!Number.isSafeInteger(q.before)||q.before<1)))
+    throw Error("Verified current Server, exact task scope and valid cursor required");
+  const {pin}=expectedCurrentServer(q);
+  const data={binding:Object.fromEntries(fields.map(k=>[k,b[k]])),sessionId:q.sessionId,botId:q.botId,taskId:q.taskId,before:q.before};
+  const result=await require("./remote-channel.cjs").request(pin,"primary.taskStateHistory",data);
+  expectedCurrentServer(q);
+  const states=new Set(["queued","running","cancelling","unknown","completed","failed","cancelled"]);
+  const keys=(obj,allowed)=>!!obj&&Object.keys(obj).length===allowed.length&&allowed.every(k=>Object.hasOwn(obj,k));
+  if(!keys(result,["taskId","currentState","available","completeHistory","events","hasEarlier","nextBefore","binding","sessionId","botId"])||
+    !keys(result.binding,fields)||fields.some(k=>result.binding[k]!==b[k])||result.taskId!==q.taskId||result.botId!==q.botId||
+    result.sessionId!==q.sessionId||!states.has(result.currentState)||typeof result.available!=="boolean"||
+    typeof result.completeHistory!=="boolean"||typeof result.hasEarlier!=="boolean"||
+    !Array.isArray(result.events)||result.events.length>20||
+    result.events.some((e,i,a)=>!keys(e,["seq","fromState","state","observedAt"])||!Number.isSafeInteger(e.seq)||e.seq<1||
+      (i>0&&e.seq<=a[i-1].seq)||(q.before!==null&&e.seq>=q.before)||!states.has(e.state)||
+      (e.fromState!==null&&!states.has(e.fromState))||!Number.isSafeInteger(e.observedAt)||e.observedAt<0)||
+    (!result.available&&(result.completeHistory||result.events.length||result.hasEarlier))||
+    (result.hasEarlier?(!result.events.length||result.nextBefore!==result.events[0].seq):result.nextBefore!==null))
+      throw Error("Remote task history response scope or evidence mismatch");
+  return result;
+}
 function request(q) {
-  if(Object.hasOwn(q,"expectedServer")&&!["remoteServerStatus","remotePrimaryCatalog","remotePrimaryView","remotePeerOutbox","remotePeerGet","remoteMaintenanceCandidateStatus"].includes(q.op))
+  if(Object.hasOwn(q,"expectedServer")&&!["remoteServerStatus","remotePrimaryCatalog","remotePrimaryView","remotePeerOutbox","remotePeerGet","remoteMaintenanceCandidateStatus","remoteTaskStateHistory"].includes(q.op))
     throw Error("Expected Server pin is restricted to recovery reads");
+  if(q.op==="remoteTaskStateHistory")return remoteTaskHistory(q);
   if(Object.hasOwn(maintenanceOps,q.op))return remoteMaintenanceOwner(q);
   if (["remoteServerStatus","remoteServerTrust","remoteServerInstall","remoteServerUpgrade","remoteServerPreviousEnable","remoteServerPreviousDisable"].includes(q.op))return setupServer(q);
   if (q.op === "service") return require("./service.cjs").service(q.method, q.data);

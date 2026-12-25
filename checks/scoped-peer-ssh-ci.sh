@@ -7,6 +7,7 @@ chmod 700 "$temp"
 printf '{"type":"commonjs"}\n' > "$temp/package.json"
 pids=()
 cleanup(){
+  touch "$temp/a/repo/history-release-RECOVER" "$temp/a/repo/history-release-CANCEL" 2>/dev/null || true
   for alias in desktop-a desktop-b; do
     UWA_STATE_DIR="$temp/desktop-state" UWA_SSH_CONFIG="$temp/desktop-config" node cli.cjs service stop --ssh "$alias" >/dev/null 2>&1 || true
   done
@@ -147,6 +148,22 @@ process.stdin.setEncoding("utf8").on("data",s=>prompt+=s).on("end",()=>{
     fs.writeFileSync("maintenance-hold","1");
     console.log(JSON.stringify({type:"text",sessionID:"maintenance-hold",part:{text:"MAINT_HOLD"}}));
     setTimeout(()=>{},30000);return;
+  }
+  const history=prompt.match(/HISTORY_(COMPLETE|CANCEL|RECOVER)/);
+  if(history){
+    const name=history[1];
+    const denied=cp.spawnSync("uwa",["server","call","--ssh","desktop-a","--node","fixture","--method","primary.taskStateHistory","--data-json","{}"],{encoding:"utf8"});
+    if(denied.status===0||!/Bot credential cannot manage remote server channels/.test((denied.stdout||"")+(denied.stderr||"")))
+      throw Error("actual Bot credential unexpectedly allowed owner history");
+    const service=require(process.env.HOME+"/.uwa/remote-runtime/service.cjs").service;
+    require("node:assert/strict").throws(()=>service("primary.taskStateHistory",{},{credential:process.env.UWA_BOT_TOKEN}),/Bot credential cannot perform owner operation/);
+    console.log(JSON.stringify({type:"text",sessionID:"history-"+name,part:{text:"HISTORY_REPLY_"+name}}));
+    // Readiness means the actual credential checks completed, before the
+    // disposable fixture advances the lease timestamp.
+    fs.appendFileSync("history-starts",name+"\n");
+    if(name==="COMPLETE")return;
+    const timer=setInterval(()=>{if(fs.existsSync("history-release-"+name))clearInterval(timer);},100);
+    return;
   }
   const send=prompt.match(/SCOPED_SEND_([A-Z]+)/);
   if(send){

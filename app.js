@@ -1971,7 +1971,7 @@ function remoteServerSection(p,box,control){
   el("small",top,label).className="remote-server-state";
   const desc=el("div",panel);desc.className="remote-server-description";
   if(state?.state==="previous-ready"){
-    desc.textContent="已验证旧版加密连接 · 主会话/队列可用 · 跨节点路由禁用";
+    desc.textContent="已验证旧版加密连接 · 主会话/队列可用 · 跨节点路由禁用 · 执行状态记录不可用";
     desc.title="节点 "+state.pin.nodeId+"\n指纹 "+state.pin.fingerprint+"\n运行时 "+state.status.runtime;
   }else if(state?.state==="ready"){
     desc.textContent=serverSealed(p)?"当前节点新准入已封锁 · 历史与回执仍可读取":"加密长连接 · 协议 "+state.protocol+" · "+state.capabilities.length+" 项能力";
@@ -2162,8 +2162,9 @@ function openRemotePrimary(p,bot,sessionId=bot.primaryId){
   input.value=persisted.draft||"";
   const guard=imeGuard(input);
   let generation=0,disposed=false,verified=false,sending=false,queueView=null,refreshing=false;
-  let pinnedProof=null,recovery=null;
-  const clearRemoteData=()=>{verified=false;log.replaceChildren();queuePane.replaceChildren();queuePane.hidden=true;queueView=null;};
+  let pinnedProof=null,recovery=null,historyDialog=null;
+  const closeHistory=()=>{if(historyDialog?.open)historyDialog.close();};
+  const clearRemoteData=()=>{closeHistory();verified=false;log.replaceChildren();queuePane.replaceChildren();queuePane.hidden=true;queueView=null;};
   function save(next){
     try{localStorage.setItem(draftKey,JSON.stringify(next));persisted=next;storageOk=true;t.dirty=false;return true;}
     catch(error){storageOk=false;t.dirty=true;notice("无法保存远端草稿/请求，未进行新的发送");return false;}
@@ -2254,6 +2255,63 @@ function openRemotePrimary(p,bot,sessionId=bot.primaryId){
     }
     finally{sending=false;if(!disposed){controls();paint();}}
   }
+  // This is an explicit read-only disclosure, not a new send/stop/retry.
+  // Keep it independent of the polled log DOM and discard stale replies.
+  function openStateHistory(taskId){
+    const snapshot=t.remoteSnapshot,scope=t.remoteIdentity,proof=pinnedProof;
+    const valid=()=>!disposed&&active===t&&verified&&snapshot.serverRequired&&
+      remoteCatalogKey(t.p)===scope&&t.remoteIdentity===scope&&
+      sameServerProof(currentServerProof(remoteServers.get(serverEndpointKey(t.p))),proof);
+    if(!valid())return notice("请先核对原 Server 与工作区");
+    closeHistory();
+    const d=historyDialog=el("dialog",document.body);d.className="inbox remote-history-dialog";
+    const head=row(d,"remote-history-head");el("h2",head,"执行状态记录");el("b",head);
+    const close=btn(head,"x","",()=>d.close());close.setAttribute("aria-label","关闭执行状态记录");
+    small(d,bot.name+" · "+contextTitle);
+    small(d,"仅记录 Uwa 观察到的执行状态，不验证外部副作用。");
+    const content=el("div",d);content.className="remote-history-content";
+    let busy=false,loadedBefore=null;
+    d.addEventListener("close",()=>{
+      if(historyDialog===d)historyDialog=null;
+      d.remove();
+      if(valid()&&!historyDialog)[...log.querySelectorAll(".remote-history-open")].find(b=>b.dataset.historyTask===taskId)?.focus({preventScroll:true});
+    });
+    const visible=()=>d.open&&historyDialog===d&&valid();
+    async function load(before=null){
+      if(!visible()||busy)return;
+      const focused=content.contains(document.activeElement)?document.activeElement.dataset.historyAction:null;
+      busy=true;loadedBefore=before;content.replaceChildren();small(content,"读取中…");
+      try{
+        const result=await api(snapshot,"remoteTaskStateHistory",{taskId,sessionId,botId:bot.id,before,expectedServer:proof});
+        if(!visible()){if(d.open)d.close();return;}
+        loadedBefore=before;content.replaceChildren();
+        small(content,"当前："+remoteStatus(result.currentState));
+        if(!result.available)small(content,"此运行环境尚无状态记录。");
+        else if(!result.completeHistory)small(content,"早期记录可能缺失，不推断未记录的状态。");
+        if(!result.events.length)small(content,"此页没有状态变化记录。");
+        const list=el("div",content);list.className="remote-history-list";
+        if(result.events.length){list.tabIndex=0;list.setAttribute("role","region");list.setAttribute("aria-label","执行状态时间线");}
+        for(const e of result.events){
+          const line=row(list,"remote-history-row");line.dataset.state=e.state;line.dataset.sequence=String(e.seq);
+          el("span",line,e.fromState===null?"已接收 · "+remoteStatus(e.state):remoteStatus(e.fromState)+" → "+remoteStatus(e.state));
+          const at=new Date(e.observedAt);if(!Number.isNaN(at.getTime())){const time=el("time",line,at.toLocaleString());time.dateTime=at.toISOString();}
+        }
+        const controls=row(content,"remote-history-controls");
+        if(result.hasEarlier)btn(controls,"chevron-left","更早",()=>void load(result.nextBefore)).dataset.historyAction="earlier";
+        btn(controls,"refresh-cw",before===null?"刷新":"最新",()=>void load()).dataset.historyAction="latest";
+        paint();
+      }catch(error){
+        if(!visible()){if(d.open)d.close();return;}
+        content.replaceChildren();small(content,"状态记录暂不可用。");
+        btn(content,"refresh-cw","重试读取",()=>void load(loadedBefore)).dataset.historyAction="latest";paint();
+      }finally{
+        busy=false;
+        if(focused&&visible()&&(document.activeElement===document.body||document.activeElement===d||content.contains(document.activeElement)))
+          (content.querySelector('[data-history-action="'+focused+'"]')||content.querySelector('[data-history-action="latest"]'))?.focus({preventScroll:true});
+      }
+    }
+    d.showModal();paint();void load();
+  }
   function renderQueue(view){
     queueView=view;queuePane.replaceChildren();
     const items=Array.isArray(view.queue)?view.queue:[];
@@ -2279,7 +2337,7 @@ function openRemotePrimary(p,bot,sessionId=bot.primaryId){
   const poll=setInterval(()=>{
     if(!disposed&&active===t&&!refreshing&&!sending&&(verified||(recovery&&recovery.nextAt!==null&&recovery.nextAt<=now())))void t.refresh(true);
   },2500);
-  t.dispose=()=>{disposed=true;generation++;recovery=null;clearInterval(poll);};
+  t.dispose=()=>{closeHistory();disposed=true;generation++;recovery=null;clearInterval(poll);};
   t.invalidate=()=>{generation++;pinnedProof=null;recovery=null;clearRemoteData();controls();};
   t.refresh=async(quiet=false)=>{
     if(refreshing)return;
@@ -2375,6 +2433,10 @@ function openRemotePrimary(p,bot,sessionId=bot.primaryId){
         if(r.result)el("div",receipt,r.result);
         if(r.error||r.reason)el("div",receipt,r.error||r.reason);
         if(r.clipped?.length)small(receipt,"内容过长，当前只显示开头；原记录保留在远端。");
+        if(runId&&pinnedProof&&sameServerProof(currentServerProof(remoteServers.get(endpoint)),pinnedProof)){
+          const history=el("button",receipt,"执行状态记录");history.type="button";history.className="remote-history-open";history.dataset.historyTask=runId;
+          history.onclick=()=>openStateHistory(runId);
+        }
       }
       log.scrollTop=atBottom||!quiet?log.scrollHeight:beforeTop;
     }catch(error){

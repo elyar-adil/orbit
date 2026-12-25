@@ -1159,6 +1159,25 @@ function taskEvents(db, data, actor) {
     hasMore,
   };
 }
+// Same authoritative registered remote conversation and Git binding as
+// desktopPrimaryView; a task ID alone never grants a history lookup.
+function remoteTaskStateHistory(db,data) {
+  const {binding,primary}=queueScope(db,{binding:data.binding,botId:data.botId,id:data.sessionId});
+  if(typeof data.taskId!=="string"||!data.taskId||data.taskId.length>160)
+    throw Error("Invalid remote task history identity");
+  const row=task(db,data.taskId);
+  const visible=row.origin==="bot-inbox"?
+    !!db.prepare(`SELECT 1 FROM primary_messages p JOIN message_routes r ON r.messageId=p.messageId
+      JOIN messages m ON m.id=p.messageId WHERE p.sessionId=? AND r.taskId=? AND
+      r.nodeId=? AND r.root=? AND m.recipientId=?`).get(primary.id,row.id,binding.nodeId,binding.root,primary.botId):
+    !!db.prepare("SELECT 1 FROM primary_inputs WHERE taskId=?").get(row.id);
+  if(!visible||row.target||row.botId!==primary.botId||row.sessionId!==primary.id||row.root!==binding.root)
+    throw Error("Remote task history scope mismatch");
+  if(data.before!==null&&(!Number.isSafeInteger(data.before)||data.before<1))
+    throw Error("Invalid remote task history cursor");
+  return {...taskStateHistory(db,{id:row.id,sessionId:primary.id,botId:primary.botId,root:binding.root,before:data.before,limit:20}),
+    binding,sessionId:primary.id,botId:primary.botId};
+}
 function taskStateHistory(db,data) {
   // Local owner scope only. Compare stored identity, not today's filesystem:
   // evidence remains readable even if the original workspace was removed.
@@ -1551,6 +1570,8 @@ function service(method, data = {}, context = {}) {
         return task(db, data.id);
       case "task.stateHistory":
         return taskStateHistory(db,data);
+      case "primary.taskStateHistory":
+        return remoteTaskStateHistory(db,data);
       case "task.request": {
         // Local owner only: recover an already-admitted desktop queue request
         // from the same durable relation used for admission. A missing row is

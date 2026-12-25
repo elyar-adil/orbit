@@ -122,6 +122,13 @@ async function dispatch(method,data,node,runtime,channelFingerprint){
     // inside the SQLite transaction. Never expose peer.send or raw admin.
     return service(method,q,{expectedNode:node});
   }
+  if(method==="primary.taskStateHistory"){
+    const q=scoped(data,node,["sessionId","botId","taskId","before"]);
+    if(!["sessionId","botId","taskId"].every(k=>typeof q[k]==="string"&&q[k].length>0&&q[k].length<=160)||
+       (q.before!==null&&(!Number.isSafeInteger(q.before)||q.before<1)))
+      throw Error("Invalid typed remote task history request");
+    return service(method,q,{expectedNode:node});
+  }
   const fields=PRIMARY_FIELDS[method],q=scoped(data,node,fields);
   if(fields.some(k=>typeof q[k]!=="string"||!q[k]))throw Error("Missing typed server request field");
   // The authoritative service repeats node/root/repository/branch/HEAD,
