@@ -1825,6 +1825,13 @@ function remoteSnapshot(p){return {target:p.target,port:p.port,root:p.root,bindi
 const remoteServers=new Map();
 const serverEndpointKey=p=>JSON.stringify([p.target,String(p.port||""),p.binding?.nodeId||null,p.binding?.root||p.root,p.binding?.repoRoot,p.binding?.base,p.binding?.branch]);
 const serverSealed=p=>remoteServers.get(serverEndpointKey(p))?.state==="ready"&&remoteServers.get(serverEndpointKey(p))?.status?.admissionSealed===true;
+// Only an already verified *current* Server may re-open a read-only pane
+// automatically. Explicit old compatibility and legacy transport are not
+// eligible; the backend independently enforces this exact pin on every read.
+const currentServerProof=state=>state?.state==="ready"&&!state.busy&&!state.previousSelected&&state.pin&&state.status?.runtime?
+  {...state.pin,runtime:state.status.runtime}:null;
+const sameServerProof=(a,b)=>!!a&&!!b&&["nodeId","fingerprint","created","runtime"].every(key=>a[key]===b[key]);
+const remoteReadRetryDelays=[2500,5000,10000];
 const serverSnapshot=p=>({target:p.target,port:p.port,root:p.root,binding:p.binding?{...p.binding}:null,serverRequired:!!p.serverRequired});
 function rememberServerRequired(p){
   if(p.serverRequired&&!p.serverSetupPending)return;
@@ -1927,7 +1934,7 @@ function remoteServerSection(p,box,control){
   el("strong",top,"Uwa Server");
   const failure=String(state?.error||"");
   const degraded=/runtime|integrity|version/i.test(failure)?"版本不匹配":/disconnected|unavailable|timed out|not running/i.test(failure)?"离线 / 未确认":"身份或服务异常";
-  const label=state?.busy?"核对中":({setup:"未验证",upgrade:"需维护升级",incompatible:"不兼容版本",repair:"需重新验证",ready:serverSealed(p)?"已验证 · 准入封锁":"已验证 · 在线","previous-ready":"2.0.18 · 兼容模式",degraded}[state?.state]||"核对中");
+  const label=state?.busy?"核对中":state?.recovering&&active?.remoteIdentity===remoteCatalogKey(p)?"正在重连":({setup:"未验证",upgrade:"需维护升级",incompatible:"不兼容版本",repair:"需重新验证",ready:serverSealed(p)?"已验证 · 准入封锁":"已验证 · 在线","previous-ready":"2.0.18 · 兼容模式",degraded}[state?.state]||"核对中");
   el("small",top,label).className="remote-server-state";
   const desc=el("div",panel);desc.className="remote-server-description";
   if(state?.state==="previous-ready"){
@@ -2029,7 +2036,7 @@ function remotePrimarySection(p,box,control){
     return;
   }
   if(state?.error){
-    hint.textContent="SSH 主会话不可用："+state.error;
+    hint.textContent=state.recovering&&active?.remoteIdentity===id?"正在核对原 Server 与此工作区…":"SSH 主会话不可用："+state.error;
     return;
   }
   if(!state?.catalog){
@@ -2122,12 +2129,15 @@ function openRemotePrimary(p,bot,sessionId=bot.primaryId){
   input.value=persisted.draft||"";
   const guard=imeGuard(input);
   let generation=0,disposed=false,verified=false,sending=false,queueView=null,refreshing=false;
+  let pinnedProof=null,recovery=null;
+  const clearRemoteData=()=>{verified=false;log.replaceChildren();queuePane.replaceChildren();queuePane.hidden=true;queueView=null;};
   function save(next){
     try{localStorage.setItem(draftKey,JSON.stringify(next));persisted=next;storageOk=true;t.dirty=false;return true;}
     catch(error){storageOk=false;t.dirty=true;notice("无法保存远端草稿/请求，未进行新的发送");return false;}
   }
+  const pinnedReadReady=()=>!pinnedProof||sameServerProof(currentServerProof(remoteServers.get(serverEndpointKey(t.p))),pinnedProof);
   function controls(){
-    const currentBinding=remoteCatalogKey(t.p)===t.remoteIdentity&&(!t.p.serverSetupPending||remoteServers.get(serverEndpointKey(t.p))?.state==="ready");
+    const currentBinding=remoteCatalogKey(t.p)===t.remoteIdentity&&pinnedReadReady()&&(!t.p.serverSetupPending||remoteServers.get(serverEndpointKey(t.p))?.state==="ready");
     const sealed=serverSealed(t.p)||queueView?.admissionSealed===true;
     input.disabled=!verified||!currentBinding;
     send.disabled=sealed||!verified||!currentBinding||!storageOk||sending||!!persisted.intent||!!persisted.withdraw||!input.value.trim();
@@ -2145,7 +2155,7 @@ function openRemotePrimary(p,bot,sessionId=bot.primaryId){
   input.addEventListener("input",()=>{save({...persisted,draft:input.value});controls();});
   input.onkeydown=e=>{if(guard.blocks(e))return;if(sends(e)){e.preventDefault();void submit(false);}};
   async function submit(reconcile){
-    if(!verified||remoteCatalogKey(t.p)!==t.remoteIdentity||t.p.serverSetupPending||!storageOk||sending||guard.active)return;
+    if(!verified||!pinnedReadReady()||remoteCatalogKey(t.p)!==t.remoteIdentity||t.p.serverSetupPending||!storageOk||sending||guard.active)return;
     let intent=persisted.intent;
     if(!reconcile){
       if(intent||persisted.withdraw||!input.value.trim()||serverSealed(t.p)||queueView?.admissionSealed===true)return;
@@ -2187,11 +2197,11 @@ function openRemotePrimary(p,bot,sessionId=bot.primaryId){
     }finally{sending=false;if(!disposed){controls();paint();}}
   }
   async function queueAction(verb,entry,reconcile=false){
-    if(!verified||sending||remoteCatalogKey(t.p)!==t.remoteIdentity||t.p.serverSetupPending)return;
+    if(!verified||!pinnedReadReady()||sending||remoteCatalogKey(t.p)!==t.remoteIdentity||t.p.serverSetupPending)return;
     if(verb==="Withdraw"){
       if(!reconcile){
         if(persisted.withdraw||persisted.intent||!await confirmOwner("撤回尚未开始的消息？正文将返回此"+label+"草稿。"))return;
-        if(disposed||!verified||sending||remoteCatalogKey(t.p)!==t.remoteIdentity||persisted.withdraw||persisted.intent)return;
+        if(disposed||!verified||!pinnedReadReady()||sending||remoteCatalogKey(t.p)!==t.remoteIdentity||persisted.withdraw||persisted.intent)return;
         if(!save({...persisted,withdraw:{id:entry.id}}))return;
       }else if(persisted.withdraw?.id!==entry.id)return;
     }
@@ -2233,22 +2243,86 @@ function openRemotePrimary(p,bot,sessionId=bot.primaryId){
       if(entry.state==="running")btn(line,"square","停止",()=>void queueAction("Stop",entry));
     }
   }
-  const poll=setInterval(()=>{if(!disposed&&active===t&&verified&&!refreshing&&!sending)void t.refresh(true);},2500);
-  t.dispose=()=>{disposed=true;generation++;clearInterval(poll);};
-  t.invalidate=()=>{verified=false;generation++;log.replaceChildren();queuePane.replaceChildren();queuePane.hidden=true;controls();};
+  const poll=setInterval(()=>{
+    if(!disposed&&active===t&&!refreshing&&!sending&&(verified||(recovery&&recovery.nextAt!==null&&recovery.nextAt<=now())))void t.refresh(true);
+  },2500);
+  t.dispose=()=>{disposed=true;generation++;recovery=null;clearInterval(poll);};
+  t.invalidate=()=>{generation++;pinnedProof=null;recovery=null;clearRemoteData();controls();};
   t.refresh=async(quiet=false)=>{
     if(refreshing)return;
     const token=++generation,snapshot=t.remoteSnapshot;
     if(remoteCatalogKey(t.p)!==t.remoteIdentity){
-      verified=false;log.replaceChildren();queuePane.replaceChildren();queuePane.hidden=true;
+      recovery=null;clearRemoteData();
       status.textContent="工作区基线已更新，请从当前远端目录重新打开"+label+"。";controls();return;
     }
+    const endpoint=serverEndpointKey(t.p),observed=remoteServers.get(endpoint);
+    const observedProof=currentServerProof(observed);
+    const wasVerified=verified, recovering=!!recovery;
+    if(pinnedProof&&(observed?.previousSelected||["previous-ready","repair","setup","upgrade","incompatible"].includes(observed?.state))){
+      // An explicit mode/repair action owns the Server panel now. The old
+      // pane may not overwrite its state or automatically choose its mode.
+      recovery=null;clearRemoteData();controls();status.textContent="Server 模式或验证状态已变化，请关闭并重新打开会话。";return;
+    }
+    if(pinnedProof&&observedProof&&!sameServerProof(observedProof,pinnedProof)){
+      recovery=null;clearRemoteData();controls();status.textContent="原 Server 身份已变化，请重新打开会话。";return;
+    }
+    const expected=pinnedProof||(snapshot.serverRequired?observedProof:null);
+    const guard=expected?{expectedServer:expected}:{};
+    const deferRecovery=()=>{
+      if(!recovering||!recovery)return;
+      const delay=remoteReadRetryDelays[recovery.attempts];
+      recovery.nextAt=delay===undefined?null:now()+delay;
+      status.textContent=recovery.nextAt===null?"SSH 尚未核对 · 请手动刷新":"SSH 暂时离线 · 正在重连";
+    };
+    const stale=()=>{
+      if(disposed||token!==generation)return true;
+      if(remoteCatalogKey(t.p)!==t.remoteIdentity||remoteCatalogKey(snapshot)!==t.remoteIdentity||serverEndpointKey(t.p)!==endpoint){
+        recovery=null;clearRemoteData();controls();status.textContent="工作区已变化，请重新打开"+label+"。";return true;
+      }
+      if(expected&&remoteServers.get(endpoint)!==observed){
+        if(!sameServerProof(currentServerProof(remoteServers.get(endpoint)),expected)){
+          clearRemoteData();controls();recovery={attempts:remoteReadRetryDelays.length,nextAt:null};status.textContent="Server 核对状态已变化，请刷新原会话。";
+        }else deferRecovery();
+        return true;
+      }
+      if(recovering&&active!==t){deferRecovery();return true;}
+      return false;
+    };
+    if(expected&&observed?.busy)return;
+    if(recovering&&quiet){
+      if(recovery.nextAt===null||recovery.nextAt>now()||recovery.attempts>=remoteReadRetryDelays.length)return;
+      recovery.attempts++;
+      // Reserve this attempt before awaiting IPC. A stale completion cannot
+      // dispatch an unbounded retry loop or reset the finite budget.
+      recovery.nextAt=null;
+    }else if(recovering){recovery.attempts=0;recovery.nextAt=null;}
     refreshing=true;refresh.disabled=true;
-    if(!quiet)status.textContent="正在核对远端身份与读取真实历史…";
+    if(recovering)status.textContent="正在重连 · 核对原 Server 与工作区…";
+    else if(!quiet)status.textContent="正在核对远端身份与读取真实历史…";
     try{
-      const result=await api(snapshot,"remotePrimaryView",{primaryId:sessionId,botId:bot.id});
-      if(disposed||token!==generation)return;
-      if(remoteCatalogKey(t.p)!==t.remoteIdentity||remoteCatalogKey(snapshot)!==t.remoteIdentity){verified=false;log.replaceChildren();queuePane.replaceChildren();queuePane.hidden=true;status.textContent="工作区已变化，请重新打开"+label+"。";controls();return;}
+      let recoveredHealth,recoveredCatalog;
+      if(recovering){
+        if(!expected||observed?.previousSelected||!snapshot.serverRequired)throw Error("原 Server 身份或模式已变化，请重新打开会话");
+        recoveredHealth=await api(snapshot,"remoteServerStatus",guard);
+        if(stale())return;
+        if(!sameServerProof(currentServerProof(recoveredHealth),expected)){
+          const reason=recoveredHealth.error||"原 Server 身份或版本已变化，请明确核对";
+          throw Error((recoveredHealth.recoveryTransient?"SSH_RECOVERY_TRANSIENT: ":"")+reason);
+        }
+        recoveredCatalog=await api(snapshot,"remotePrimaryCatalog",guard);
+        if(stale())return;
+        if(!recoveredCatalog.bots.some(x=>x.id===bot.id&&x.primaryId===bot.primaryId&&(!isTask||x.tasks?.some(v=>v.id===sessionId))))
+          throw Error("原远端 Bot 会话不在已核对的工作区目录中，请重新打开");
+      }
+      const result=await api(snapshot,"remotePrimaryView",{primaryId:sessionId,botId:bot.id,...guard});
+      if(stale())return;
+      if(expected){
+        pinnedProof=expected;
+        if(recovering){
+          remotePrimaryCatalogs.set(t.remoteIdentity,{catalog:recoveredCatalog,readAt:now()});
+          recovery=null;updateServer(t.p,endpoint,recoveredHealth);
+        }
+      }
       verified=result.canSend===true;
       renderQueue(result);controls();
       status.textContent="读取于 "+new Date().toLocaleTimeString()+" · 最近 "+result.limit+" 条用户记录"+(isTask?"；Bot 来信进入主会话":"与 "+result.limit+" 条 Bot 来信")+"；历史保留在远端";
@@ -2271,13 +2345,29 @@ function openRemotePrimary(p,bot,sessionId=bot.primaryId){
       }
       log.scrollTop=atBottom||!quiet?log.scrollHeight:beforeTop;
     }catch(error){
-      if(!disposed&&token===generation){
-        verified=false;log.replaceChildren();queuePane.replaceChildren();queuePane.hidden=true;controls();
-        status.textContent="SSH "+label+"不可用："+String(error.message||error);
-        remotePrimaryCatalogs.set(t.remoteIdentity,{error:String(error.message||error)});
+      if(!stale()){
+        clearRemoteData();controls();
+        const message=String(error.message||error).replace(/^Error invoking remote method 'request': Error: /,""),
+          transient=message.startsWith("SSH_RECOVERY_TRANSIENT: ");
+        const reason=message.replace(/^SSH_RECOVERY_(?:TRANSIENT|STOP): /,"");
+        if(expected&&transient&&(wasVerified||recovering)){
+          pinnedProof=expected;
+          recovery||={attempts:0,nextAt:null};
+          const delay=remoteReadRetryDelays[recovery.attempts];
+          recovery.nextAt=delay===undefined?null:now()+delay;
+          const retrying=recovery.nextAt!==null;
+          status.textContent=retrying?"SSH 暂时离线 · 正在重连":"SSH 暂时离线 · 请手动刷新";
+          remotePrimaryCatalogs.set(t.remoteIdentity,{error:reason,recovering:retrying});
+          updateServer(t.p,endpoint,{...observed,state:"degraded",required:true,recovering:retrying,error:reason});
+        }else{
+          recovery=expected&&pinnedProof?{attempts:remoteReadRetryDelays.length,nextAt:null}:null;
+          status.textContent="SSH "+label+"不可用："+reason;
+          remotePrimaryCatalogs.set(t.remoteIdentity,{error:reason});
+          if(expected)updateServer(t.p,endpoint,{...observed,state:"degraded",required:true,recovering:false,error:reason});
+        }
         if(current===t.p)records(t.p);
       }
-    }finally{refreshing=false;if(!disposed){refresh.disabled=false;paint();if(token!==generation)void t.refresh();}}
+    }finally{refreshing=false;if(!disposed){refresh.disabled=false;paint();if(token!==generation&&active===t)void t.refresh();}}
   };
   controls();records(p);paint();void t.refresh();
 }

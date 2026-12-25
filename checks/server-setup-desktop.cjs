@@ -1,5 +1,5 @@
 // Actual Electron renderer, IPC and two disposable OpenSSH owners.
-const {app}=require("electron"),fs=require("node:fs"),os=require("node:os"),path=require("node:path"),assert=require("node:assert/strict");
+const {app}=require("electron"),fs=require("node:fs"),os=require("node:os"),path=require("node:path"),assert=require("node:assert/strict"),{DatabaseSync}=require("node:sqlite"),{execFileSync}=require("node:child_process");
 const f=JSON.parse(fs.readFileSync(process.env.UWA_SERVER_SETUP_FIXTURE,"utf8"));
 const independent=JSON.parse(fs.readFileSync(path.join(f.dir,"receiver-key.json")));
 const home=fs.mkdtempSync(path.join(os.tmpdir(),"uwa-server-setup-gui-"));
@@ -11,6 +11,7 @@ let finished=false;
 function finish(code,error){
   if(finished)return;finished=true;clearTimeout(deadline);
   if(error)console.error(error);
+  try{fs.writeFileSync(path.join(f.root,"release-gui-recovery"),"fixture teardown");}catch{}
   channel.closeAll();fs.rmSync(home,{recursive:true,force:true});app.exit(code);
 }
 const deadline=setTimeout(()=>finish(1,Error("Server enrollment GUI timeout")),150000);
@@ -67,6 +68,54 @@ app.on("browser-window-created",(_,w)=>{
       await js("document.querySelector('.remoteCatalogRead').click()");
       await wait("!!document.querySelector('.remote-primary-cards [data-remote-bot-id]')");
       assert.equal(await js("document.querySelector('.remote-primary-cards [data-remote-bot-id]').dataset.remotePrimaryId"),f.primaryId);
+      // Real pinned pane. Submit once, deliberately discard the encrypted
+      // admission acknowledgement, and make OpenSSH connect to a closed port.
+      // The resident remote daemon is not stopped and can finish independently.
+      const pane="#panes section:not([hidden])",log=pane+" .remote-primary-log",status=pane+" .remote-primary-status";
+      const composer=pane+" textarea",send=pane+" .remote-primary-actions button:last-child";
+      const order=path.join(f.root,"gui-recovery-order");
+      const originalTransport=process.env.UWA_SSH_CONFIG;
+      channel.closeAll();process.env.UWA_CHANNEL_CASE="gui-recovery-unknown";
+      await js("document.querySelector('.remote-primary-cards .thread').click()");
+      await wait(`!document.querySelector(${literal(composer)}).disabled`);
+      await js(`{const x=document.querySelector(${literal(composer)});x.value="GUI_RECOVER_HOLD";x.dispatchEvent(new Event("input",{bubbles:true}));}`);
+      await wait(`!document.querySelector(${literal(send)}).disabled`);
+      fs.writeFileSync(path.join(f.dir,"channel-drop-gui-recovery-unknown"),"drop");
+      await js(`document.querySelector(${literal(send)}).click()`);
+      await wait(`document.querySelector('${pane} .remote-primary-actions small').innerText.includes("发送状态未知")`);
+      const unknown=await js(`Object.keys(localStorage).filter(k=>k.startsWith("uwa.remote.primary:")).map(k=>JSON.parse(localStorage[k]).intent?.key).find(Boolean)`);
+      assert(unknown);
+      const remoteQueue=()=>{const db=new DatabaseSync(path.join(f.dir,"home",".uwa","service","state.sqlite"),{readOnly:true});try{db.exec("PRAGMA busy_timeout=3000");return db.prepare("SELECT id,taskId,state FROM primary_queue WHERE requestKey=?").all(unknown);}finally{db.close();}};
+      const until=Date.now()+15000;
+      while(remoteQueue()[0]?.state!=="running"||!fs.existsSync(order)){
+        if(Date.now()>until)throw Error("Original remote task not running");await new Promise(r=>setTimeout(r,50));
+      }
+      const originalTask=remoteQueue()[0];assert(originalTask.taskId);
+      process.env.UWA_SSH_CONFIG=path.join(f.dir,"offline-client");
+      process.env.UWA_CHANNEL_CASE="gui-recovery-offline";channel.closeAll();
+      await wait(`document.querySelector(${literal(status)}).innerText.includes("正在重连")`);
+      assert(await js(`document.querySelector(${literal(send)}).disabled`));
+      assert(await js(`document.querySelector(${literal(composer)}).disabled`));
+      assert.equal(await js(`document.querySelector(${literal(composer)}).value`),"GUI_RECOVER_HOLD");
+      assert.equal(await js(`document.querySelector(${literal(log)}).innerText`),"");
+      assert(!await js("document.querySelector('.remote-primary-cards')"));
+      fs.writeFileSync(path.join(f.root,"release-gui-recovery"),"go");
+      process.env.UWA_SSH_CONFIG=originalTransport;process.env.UWA_CHANNEL_CASE="gui-recovery-restored";channel.closeAll();
+      // No refresh click: the active read retry must verify the same key and
+      // independently read the scoped catalog and view before enabling controls.
+      await wait(`document.querySelector(${literal(log)}).innerText.includes("GUI_RECOVERY_REPLY")`);
+      await state("ready");
+      assert.equal(await js(`document.querySelector(${literal(composer)}).value`),"GUI_RECOVER_HOLD");
+      assert(await js(`document.querySelector(${literal(send)}).disabled`),"unknown intent must stay blocked");
+      assert(await js(`[...document.querySelectorAll('${pane} .remote-primary-actions button')].some(b=>b.innerText.includes("核对同一请求")&&!b.disabled)`));
+      assert.equal(await js(`Object.keys(localStorage).filter(k=>k.startsWith("uwa.remote.primary:")).map(k=>JSON.parse(localStorage[k]).intent?.key).find(Boolean)`),unknown);
+      const rows=remoteQueue();assert.equal(rows.length,1);assert.equal(rows[0].id,originalTask.id);assert.equal(rows[0].taskId,originalTask.taskId);assert.equal(rows[0].state,"completed");
+      assert.equal(fs.readFileSync(order,"utf8"),"start\ndone\n");
+      assert.equal(events().filter(e=>e.scenario==="gui-recovery-restored"&&e.type==="proof").length,1);
+      assert(events().filter(e=>e.scenario==="gui-recovery-restored"&&e.type==="frame").length>=3);
+      assert(!events().some(e=>e.scenario==="gui-recovery-restored"&&e.type==="legacy"));
+      assert.equal(await js("document.querySelector('.remote-primary-cards [data-remote-bot-id]').dataset.remotePrimaryId"),f.primaryId);
+      console.log("PASS actual pinned remote pane auto-recovers read-only after real SSH disconnect; same task ID/receipt and provider count once, draft/unknown intent retained");
       channel.closeAll();
       const reload=new Promise(resolve=>c.once("did-finish-load",resolve));c.reload();await reload;
       await state("ready");
@@ -78,10 +127,21 @@ app.on("browser-window-created",(_,w)=>{
       await connect("uwa-ci");await state("ready");
       // Rebound alias points to a real trusted, different SSH node; no data
       // starts flowing over a stale proof after channel reconnect.
+      await js("document.querySelector('.remoteCatalogRead').click()");
+      await wait("!!document.querySelector('.remote-primary-cards .thread')");
+      await js("document.querySelector('.remote-primary-cards .thread').click()");
+      await wait(`!document.querySelector(${literal(composer)}).disabled`);
       channel.closeAll();
       const original=process.env.UWA_SSH_CONFIG;
+      process.env.UWA_CHANNEL_CASE="gui-recovery-wrong-node";
       process.env.UWA_SSH_CONFIG=path.join(f.dir,"rebound-client");
-      await click("核对");await state("degraded");
+      await wait(`document.querySelector(${literal(status)}).innerText.includes("mismatch")`);
+      await state("degraded");
+      const wrongGreetings=events().filter(e=>e.scenario==="gui-recovery-wrong-node"&&e.type==="greeting").length;
+      assert(wrongGreetings>=1);assert(!events().some(e=>e.scenario==="gui-recovery-wrong-node"&&(e.type==="frame"||e.type==="legacy")));
+      await new Promise(r=>setTimeout(r,3000));
+      assert.equal(events().filter(e=>e.scenario==="gui-recovery-wrong-node"&&e.type==="greeting").length,wrongGreetings);
+      assert(await js(`document.querySelector(${literal(send)}).disabled`));
       assert(await js("document.querySelector('.remote-server-description').innerText.includes('mismatch')"));
       process.env.UWA_SSH_CONFIG=original;channel.closeAll();
       await click("核对");await state("ready");
@@ -93,6 +153,59 @@ app.on("browser-window-created",(_,w)=>{
       await wait("document.querySelector('.remote-primary-hint').innerText.includes('legacy transport disabled')");
       assert(!await js("document.querySelector('.remote-primary-cards')"));
       await click("验证指纹");await input(independent.fingerprint);await state("ready");
+      // Fresh explicit pin, then test the actual scoped Git binding and the
+      // finite offline budget. Do not refresh automatically on permanent error.
+      channel.closeAll();
+      const fresh=new Promise(resolve=>c.once("did-finish-load",resolve));c.reload();await fresh;await state("ready");
+      process.env.UWA_CHANNEL_CASE="gui-recovery-stale-workspace";
+      channel.closeAll();
+      await js("document.querySelector('.remoteCatalogRead').click()");
+      await wait("!!document.querySelector('.remote-primary-cards .thread')");
+      await js("document.querySelector('.remote-primary-cards .thread').click()");
+      await wait(`!document.querySelector(${literal(composer)}).disabled`);
+      try{
+        execFileSync("git",["-C",f.root,"switch","-qc","recovery-fixture-other-branch"]);
+        await wait(`document.querySelector(${literal(status)}).innerText.includes("Git base or branch changed")`);
+        assert(await js(`document.querySelector(${literal(send)}).disabled`));
+        const frames=events().filter(e=>e.scenario==="gui-recovery-stale-workspace"&&e.type==="frame").length;
+        await new Promise(r=>setTimeout(r,3000));
+        assert.equal(events().filter(e=>e.scenario==="gui-recovery-stale-workspace"&&e.type==="frame").length,frames);
+      }finally{execFileSync("git",["-C",f.root,"switch","-q","main"]);}
+      // The user may explicitly retry the original workspace after repair.
+      await js(`document.querySelector('${pane} .remote-primary-view-heading button').click()`);
+      await wait(`!document.querySelector(${literal(composer)}).disabled`);
+      process.env.UWA_CHANNEL_CASE="gui-recovery-finite";
+      process.env.UWA_SSH_CONFIG=path.join(f.dir,"offline-client");channel.closeAll();
+      await wait(`document.querySelector(${literal(status)}).innerText.includes("正在重连")`);
+      const end=Date.now()+35000;
+      while(!await js(`document.querySelector(${literal(status)}).innerText.includes("请手动刷新")`)){
+        if(Date.now()>end)throw Error("Finite retry budget did not stop");
+        await new Promise(r=>setTimeout(r,100));
+      }
+      const attempts=events().filter(e=>e.scenario==="gui-recovery-finite"&&e.type==="greeting").length;
+      assert(attempts>=3&&attempts<=8,"bounded read-only reconnect attempts: "+attempts);
+      assert(!events().some(e=>e.scenario==="gui-recovery-finite"&&(e.type==="frame"||e.type==="legacy")));
+      await new Promise(r=>setTimeout(r,3000));
+      assert.equal(events().filter(e=>e.scenario==="gui-recovery-finite"&&e.type==="greeting").length,attempts);
+      assert(await js(`document.querySelector(${literal(send)}).disabled`));
+      process.env.UWA_SSH_CONFIG=original;channel.closeAll();
+      // Explicit manual recovery after exhaustion, then remove owner pin while
+      // a new auto-recovery is waiting. The old pane must not overwrite repair
+      // state or send any frame even if network access comes back.
+      await js(`document.querySelector('${pane} .remote-primary-view-heading button').click()`);
+      await wait(`!document.querySelector(${literal(composer)}).disabled`);
+      process.env.UWA_CHANNEL_CASE="gui-recovery-explicit-repair";
+      process.env.UWA_SSH_CONFIG=path.join(f.dir,"offline-client");channel.closeAll();
+      await wait(`document.querySelector(${literal(status)}).innerText.includes("正在重连")`);
+      service("server.unpin",endpoint);process.env.UWA_SSH_CONFIG=original;channel.closeAll();
+      await click("核对");await state("repair");
+      await wait(`document.querySelector(${literal(status)}).innerText.includes("验证状态已变化")`);
+      await state("repair");
+      assert(!events().some(e=>e.scenario==="gui-recovery-explicit-repair"&&(e.type==="frame"||e.type==="legacy")));
+      assert(await js(`document.querySelector(${literal(send)}).disabled`));
+      assert.equal(await js(`document.querySelector(${literal(composer)}).value`),"GUI_RECOVER_HOLD");
+      assert.equal(fs.readFileSync(order,"utf8"),"start\ndone\n");
+      console.log("PASS pinned GUI stale real Git binding halts reads, bounded offline retry stops with manual refresh and explicit repair state unchanged, no mutation/fallback");
       console.log("PASS actual Electron guided owner authorization, independent fingerprint rejection/verification, automatic reload reconnect, same-ID other node isolation, changed-alias degraded status and no-downgrade repair");
       finish(0);
     }catch(error){finish(1,error);}

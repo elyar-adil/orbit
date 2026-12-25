@@ -213,11 +213,13 @@ cat > "$temp/bin/opencode" <<'NODE'
 const fs=require("node:fs");
 let prompt="";
 process.stdin.setEncoding("utf8").on("data",v=>prompt+=v).on("end",()=>{
-  if(!prompt.includes("SERVER_HOLD"))throw Error("Unexpected fixture prompt");
-  fs.appendFileSync("server-order","start\n");
-  const timer=setInterval(()=>{if(fs.existsSync("release-server")){
-    clearInterval(timer);fs.appendFileSync("server-order","done\n");
-    console.log(JSON.stringify({type:"text",sessionID:"server-receiver",part:{text:"SERVER_REPLY"}}));
+  const gui=prompt.includes("GUI_RECOVER_HOLD");
+  if(!gui&&!prompt.includes("SERVER_HOLD"))throw Error("Unexpected fixture prompt");
+  const order=gui?"gui-recovery-order":"server-order",release=gui?"release-gui-recovery":"release-server";
+  fs.appendFileSync(order,"start\n");
+  const timer=setInterval(()=>{if(fs.existsSync(release)){
+    clearInterval(timer);fs.appendFileSync(order,"done\n");
+    console.log(JSON.stringify({type:"text",sessionID:"server-receiver",part:{text:gui?"GUI_RECOVERY_REPLY":"SERVER_REPLY"}}));
   }},75);
 });
 NODE
@@ -283,6 +285,8 @@ chmod 700 "$temp/channel-bin/ssh"
 HOME="$temp/home" node cli.cjs server key > "$temp/receiver-key.json"
 HOME="$temp/home2" node cli.cjs server key > "$temp/foreign-key.json"
 sed -e "s|Port $port$|Port $port2|" "$temp/client" > "$temp/rebound-client"
+offline_port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')
+sed -e "s|Port $port$|Port $offline_port|" "$temp/client" > "$temp/offline-client"
 export UWA_STATE_DIR="$temp/server-client-state"
 export UWA_SERVER_FIXTURE="$temp"
 export PATH="$temp/channel-bin:$PATH"

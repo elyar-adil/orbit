@@ -359,3 +359,55 @@ A future supported exchange still requires externally trusted source/build
 provenance, fully authenticated finalization authorization, exclusion of
 unsupported old processes, OS session/filesystem quiescence, atomic swap
 and health/rollback. None is implemented by this candidate receipt.
+
+
+## 当前 pinned 主会话的有界自动只读恢复
+
+此前一次 `remotePrimaryView` 失败会清除 `verified`，而定时轮询仅在
+`verified` 时运行，故一次间歇性 SSH 故障可能在网络恢复后仍永久停留
+在禁用状态、Server 面板仍报在线。现在仅已成功读取的、当前运行版本且
+拥有同一独立 pin 的活动会话在本地 transport 断线诊断后自动恢复：
+原已提交操作不重放；读取历史与目录时禁用发送、停止、撤回和新请求
+核对。等待 2.5s / 5s / 10s 三次有界退避（受活动 pane 轮询节奏和真实
+SSH 超时影响）；完成或明确身份/版本/Git 错误、预算耗尽后不再自动
+尝试。隐藏和关闭 pane 不启动新的后台恢复调用。草稿和失去确认的
+原请求 key 保持原样，不以缺少回执证明失败或未执行。
+
+恢复顺序是原 Server status（完整独立握手与现有运行时证明）、实际
+目录（同一 Bot、唯一主会话/独立 task ID）、同一会话 view。只在三个
+读取均成功且当前 pane、节点、规范 root/repoRoot/HEAD/branch、模式
+与 pin 未变化后恢复已验证状态。已有当前 pinned view 轮询同样走
+守卫；慢返回在 generation 或 Server 状态变化后不被接纳。维护准入
+封锁依旧禁止新提交，读操作不解除封锁。
+
+本地 owner IPC `expectedServer` 只允许 `remoteServerStatus`、
+`remotePrimaryCatalog`、`remotePrimaryView` 三项现有只读请求。
+backend 在实际传输选择之前核对 owner SQLite 当前 pin 的 nodeId、
+fingerprint、created、当前运行时以及未选中旧兼容模式，并用捕获的
+pin 完成已有认证；接受数据前重复核对，不用先检查后重新取任意新 pin
+的 UI-only 方案。真实 scope 错误不分类为 transient。不存在新的
+远端 RPC、重试消息操作、自动安装、认证降级或运行态更新权限。
+
+由于 `backend.cjs` 属于匹配 runtime manifest，这一 **未发布源码**
+更改会改变运行时 hash；已发布 2.0.18 的固定 manifest/明确旧兼容能力
+不变。精确前一未发布源码 `17a5ff872d0712bb0c2a4a1b4cffc86d627e08fb`
+运行真实旧 daemon 的测试可用
+`UWA_RECOVERY_EXACT_PREVIOUS=1 bash checks/previous-server-ssh-ci.sh`
+（需该 Git commit 对象已在本地）独立运行；新客户端必须拒绝旧版本，
+不启动旧兼容 fallback 或原地升级。此前运行时和旧 daemon 保留不变。
+
+自动验收：
+- `UWA_SERVER_GUI=1 bash checks/server-ssh-ci.sh` 实际 Linux Electron、
+  两个独立 OpenSSH fixture。丢失一条实际提交的加密 admission ACK，
+  用真实 SSH 连接到已关闭的 TCP 端口，断线期间远端 provider fixture
+  自主完成。网络恢复后无需刷新按钮，重新显示同一原 taskId/receipt；
+  原请求 key 和草稿不会自动清除或重放，SQLite 唯一记录及 provider
+  仅一次 start/done；错节点、真实 Git branch 错误停止轮询，有限
+  离线退避结束后显示手动刷新，等待恢复时解除 pin 并进入明确修复亦不覆盖修复状态；均无 application frame 或 legacy fallback。
+  另验证旧 pin 指纹、创建时间、runtime 和真实解除后重新验证的 pin
+  在传输前拒绝，受守卫的变更请求同样拒绝。
+- `UWA_PREVIOUS_GUI=1 bash checks/previous-server-ssh-ci.sh`
+  实际已发布 2.0.18 明确手动兼容选择，当前自动恢复 guard 不使用
+  该兼容路径；未确认执行、旧版本维护限制保持不变。
+- 不代表跨实体物理节点、用户真实模型、macOS/Windows 或任意外部
+  副作用验收，不改变现有打包和发布状态。

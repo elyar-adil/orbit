@@ -44,6 +44,25 @@ const nothingSent=scenario=>{
   const pin=service("server.lookup",endpoint);
   assert.equal(pin.publicKey,expectedKey.publicKey);
   await assert.rejects(call("remoteServerInstall",{authorized:true}),/paired servers/);
+  // Local read recovery guard is shared by Electron/Tauri backend. Refuse
+  // stale owner pin, runtime or a mutation before any SSH connection/frame.
+  const expectedServer={...enrolled.pin,runtime:enrolled.status.runtime},guard={serverRequired:true,expectedServer};
+  channel.closeAll();caseName("stale-recovery");
+  for(const bad of [{...expectedServer,fingerprint:"0".repeat(64)},{...expectedServer,created:expectedServer.created-1},{...expectedServer,runtime:"0".repeat(64)}]){
+    await assert.rejects(call("remoteServerStatus",{...guard,expectedServer:bad}),/Expected current Server/);
+    await assert.rejects(call("remotePrimaryCatalog",{...guard,expectedServer:bad}),/Expected current Server/);
+    await assert.rejects(call("remotePrimaryView",{...guard,expectedServer:bad,primaryId:f.primaryId,botId:f.botId}),/Expected current Server/);
+  }
+  assert.throws(()=>call("remotePrimaryEnqueue",{...guard,primaryId:f.primaryId,botId:f.botId,requestKey:"must-not-send",body:"MUST_NOT_LEAVE"}),/restricted to recovery reads/);
+  assert.equal(events().filter(e=>e.scenario==="stale-recovery").length,0);
+  caseName("scoped-recovery");
+  assert.equal((await call("remoteServerStatus",guard)).state,"ready");
+  assert((await call("remotePrimaryCatalog",guard)).bots.some(b=>b.primaryId===f.primaryId));
+  assert.equal((await call("remotePrimaryView",{...guard,primaryId:f.primaryId,botId:f.botId})).id,f.primaryId);
+  await assert.rejects(backend.request({...config,binding:{...f.binding,base:"0".repeat(40)},op:"remotePrimaryView",...guard,primaryId:f.primaryId,botId:f.botId}),/SSH_RECOVERY_STOP:.*Git base or branch changed/);
+  assert.equal(count("scoped-recovery","proof"),1);
+  assert.equal(count("scoped-recovery","frame"),4);
+  console.log("PASS exact pin/runtime recovery guard rejects stale pin before transport; existing exact scoped reads and Git rejection");
   channel.closeAll();
   caseName("persistent");
   const started=performance.now();
@@ -193,7 +212,12 @@ const nothingSent=scenario=>{
   await assert.rejects(call("remoteServerInstall",{authorized:true}),/paired servers/);
   assert.equal(count("removed-pin","legacy"),0);assert.equal(count("removed-pin","greeting"),0);
   caseName("reverify");
-  assert.equal((await call("remoteServerTrust",{fingerprint:expectedKey.fingerprint})).state,"ready");
+  const replaced=await call("remoteServerTrust",{fingerprint:expectedKey.fingerprint});
+  assert.equal(replaced.state,"ready");assert.notEqual(replaced.pin.created,expectedServer.created);
+  channel.closeAll();caseName("replaced-recovery-pin");
+  await assert.rejects(call("remotePrimaryCatalog",guard),/Expected current Server/);
+  assert.equal(events().filter(e=>e.scenario==="replaced-recovery-pin").length,0);
+  caseName("reverify-current");
   assert.equal((await call("remotePrimaryView",{primaryId:f.primaryId,botId:f.botId})).id,f.primaryId);
   assert.equal(events().filter(e=>e.type==="plaintext").length,0);
   console.log("PASS actual persistent server handshake/AEAD, one channel multiplexed reads, no-payload wrong node/key/version refusal, lost mutation exact-key reconciliation, idempotent read reconnect and detached daemon autonomy");

@@ -16,7 +16,9 @@ cleanup(){
 }
 trap cleanup EXIT
 mkdir "$temp/old"
-git archive b8b9f27ce16cf236fa45714e2c53822da18e785d | tar -x -C "$temp/old"
+old_revision=b8b9f27ce16cf236fa45714e2c53822da18e785d
+if [[ "${UWA_RECOVERY_EXACT_PREVIOUS:-0}" == 1 ]]; then old_revision=17a5ff872d0712bb0c2a4a1b4cffc86d627e08fb; fi
+git archive "$old_revision" | tar -x -C "$temp/old"
 mkdir -m 700 "$temp/home" "$temp/bin"
 ln -s "$(command -v node)" "$temp/bin/node"
 printf 'export PATH=%q:$PATH\n' "$temp/bin" > "$temp/home/.profile"
@@ -90,6 +92,42 @@ find "$temp/home/.uwa/remote-runtime" -type f -exec sha256sum '{}' ';' | sort > 
 # messages or writes. Wrong node/key likewise never returns prior status.
 if node cli.cjs server status --ssh uwa-ci --node "$remote_node" > "$temp/normal"; then
   echo "Current runtime channel silently downgraded"; exit 1
+fi
+if [[ "${UWA_RECOVERY_EXACT_PREVIOUS:-0}" == 1 ]]; then
+  # The immediate unpublished source's actual daemon and full runtime are
+  # installed from its exact archive, without reusing the 2.0.18 compatibility
+  # route. The next runtime must explicitly fail rather than replace it.
+  node - "$temp" "$remote_node" <<'NODE'
+const fs=require("node:fs"),path=require("node:path"),assert=require("node:assert/strict"),{execFileSync}=require("node:child_process");
+const [dir,nodeId]=process.argv.slice(2),read=f=>JSON.parse(fs.readFileSync(path.join(dir,f),"utf8"));
+const channel=require("./remote-channel.cjs"),runtime=require("./remote-daemon.cjs").runtimeFingerprint(),backend=require("./backend.cjs");
+const oldRuntime=read("start").runtime,pin=read("pin"),repo=path.join(dir,"old-current-repo");
+fs.mkdirSync(repo);execFileSync("git",["-C",repo,"init","-q","--initial-branch=main"]);execFileSync("git",["-C",repo,"-c","user.name=Fixture","-c","user.email=fixture@example.invalid","commit","--allow-empty","-qm","base"]);
+const binding={nodeId,root:repo,repoRoot:repo,base:execFileSync("git",["-C",repo,"rev-parse","HEAD"],{encoding:"utf8"}).trim(),branch:"main"};
+const expectedServer={nodeId,fingerprint:pin.fingerprint,created:pin.created,runtime};
+const call=(op,extra={})=>backend.request({op,target:"uwa-ci",root:repo,binding,serverRequired:true,expectedServer,...extra});
+(async()=>{
+  assert.notEqual(runtime,oldRuntime);
+  const status=await call("remoteServerStatus");assert.equal(status.state,"degraded");assert.match(status.error,/runtime|integrity|version/i);assert(!status.recoveryTransient);
+  await assert.rejects(call("remotePrimaryCatalog"),/SSH_RECOVERY_STOP:.*(?:runtime|integrity|version)/i);
+  assert.equal(channel.stats.requests,0);assert.equal(channel.stats.proofs,0);
+  await assert.rejects(channel.probeKnownPredecessor(pin),/runtime|integrity|version/i);
+  console.log("PASS actual exact immediate prior source daemon refuses new current recovery before application payload; explicit 2.0.18 mode cannot match it");
+})().catch(e=>{console.error(e);process.exitCode=1;}).finally(()=>channel.closeAll());
+NODE
+  node "$temp/old/cli.cjs" service status --ssh uwa-ci > "$temp/after"
+  find "$temp/home/.uwa/remote-runtime" -type f -exec sha256sum '{}' ';' | sort > "$temp/hashes-after"
+  cmp "$temp/hashes-before" "$temp/hashes-after"
+  test ! -e "$temp/home/.uwa/remote-upgrade.json"
+  test ! -e "$temp/home/.uwa/remote-runtime.previous"
+  python3 - "$temp" <<'PY2'
+import json,sys
+from pathlib import Path
+p=Path(sys.argv[1]); a,b=[json.loads((p/x).read_text()) for x in ("before","after")]
+assert a["pid"]==b["pid"] and a["runtime"]==b["runtime"] and a["active"]==b["active"]
+PY2
+  echo "PASS exact prior source runtime hashes, daemon PID and active count unchanged; no upgrade"
+  exit 0
 fi
 node cli.cjs server previous-status --ssh uwa-ci --node "$remote_node" > "$temp/proof"
 node - "$temp" "$remote_node" <<'NODE'
@@ -188,6 +226,11 @@ async function wait(check){const end=Date.now()+30000;while(Date.now()<end){cons
   assert.equal(status.state,"previous-ready");
   assert.equal(status.status.runtime,prior.runtime);assert.equal(status.peerRoutes,false);
   assert.deepEqual(status.capabilities,prior.capabilities);
+  const expectedServer={...status.pin,runtime:require("./remote-daemon.cjs").runtimeFingerprint()};
+  const framesBefore=channel.stats.requests;
+  await assert.rejects(request("remoteServerStatus",{expectedServer}),/Expected current Server/);
+  await assert.rejects(request("remotePrimaryCatalog",{expectedServer}),/Expected current Server/);
+  assert.equal(channel.stats.requests,framesBefore,"guarded current-mode recovery never uses explicit predecessor transport");
   const changed={...binding,base:"0".repeat(40)};
   assert.equal((await request("remoteServerStatus",{binding:changed})).state,"degraded","selection scoped to exact revision");
   await assert.rejects(request("remotePrimaryCatalog",{binding:changed}),/runtime|integrity|version/i);

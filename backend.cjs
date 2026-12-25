@@ -83,8 +83,30 @@ const previousModes=new Set();
 const previousModeKey=(q,pin)=>JSON.stringify([q.target,String(q.port||""),pin.nodeId,pin.fingerprint,pin.created,q.binding?.nodeId,q.root,q.binding?.root,q.binding?.repoRoot,q.binding?.base,q.binding?.branch]);
 const previousMode=(q,pin)=>!!pin&&previousModes.has(previousModeKey(q,pin));
 const publicPin=p=>p?{nodeId:p.nodeId,fingerprint:p.fingerprint,created:p.created}:null;
+// Local desktop recovery is an exact-current-runtime read, never a request to
+// discover, replace or downgrade a pin. Capture this policy before selecting
+// transport and verify it again before accepting any returned application data.
+function expectedCurrentServer(q,policy=serverPolicy(q)){
+  if(!Object.hasOwn(q,"expectedServer"))return policy;
+  const e=q.expectedServer,p=policy.pin;
+  if(!e||!p||!policy.required||q.serverRequired!==true||
+     e.nodeId!==q.binding?.nodeId||e.nodeId!==p.nodeId||
+     e.fingerprint!==p.fingerprint||e.created!==p.created||
+     previousMode(q,p)||e.runtime!==require("./remote-daemon.cjs").runtimeFingerprint())
+    throw Error("Expected current Server pin, runtime or compatibility mode changed; explicit verification required");
+  return policy;
+}
+// Only these existing local transport diagnostics permit bounded automatic
+// read recovery. Remote application errors and proof/version failures stop.
+const recoveryTransient=error=>error.transport===true&&[
+  "SSH server channel unavailable","SSH server channel disconnected",
+  "Server handshake timed out before any application request","Server handshake unavailable",
+  "Verified server channel closed before request",
+  "Remote server request unconfirmed; reconcile the same durable ID/key"
+].includes(error.message);
+
 async function serverHealth(q){
-  const policy=serverPolicy(q),pin=policy.pin;
+  const policy=expectedCurrentServer(q),pin=policy.pin;
   if(!pin){
     if(policy.required)return {state:"repair",required:true};
     if(!q.binding?.nodeId)return {state:"setup",required:false};
@@ -106,8 +128,9 @@ async function serverHealth(q){
     const status=await channel.request(pin,"server.status",{});
     if(status.nodeId!==pin.nodeId||status.runtime!==require("./remote-daemon.cjs").runtimeFingerprint()||status.daemon!=="running")
       throw Error("Remote server health identity/version mismatch");
+    if(Object.hasOwn(q,"expectedServer"))expectedCurrentServer(q);
     return {...info,state:"ready",status,protocol:identity.PROTOCOL,capabilities:identity.CAPABILITIES};
-  }catch(error){return {...info,state:"degraded",error:String(error.message||error)};}
+  }catch(error){return {...info,state:"degraded",error:String(error.message||error),...((Object.hasOwn(q,"expectedServer")&&recoveryTransient(error))?{recoveryTransient:true}:{})};}
 }
 async function setupServer(q){
   if(q.op==="remoteServerStatus")return serverHealth(q);
@@ -248,6 +271,8 @@ async function remoteMaintenanceOwner(q){
   }
 }
 function request(q) {
+  if(Object.hasOwn(q,"expectedServer")&&!["remoteServerStatus","remotePrimaryCatalog","remotePrimaryView"].includes(q.op))
+    throw Error("Expected Server pin is restricted to recovery reads");
   if(Object.hasOwn(maintenanceOps,q.op))return remoteMaintenanceOwner(q);
   if (["remoteServerStatus","remoteServerTrust","remoteServerInstall","remoteServerUpgrade","remoteServerPreviousEnable","remoteServerPreviousDisable"].includes(q.op))return setupServer(q);
   if (q.op === "service") return require("./service.cjs").service(q.method, q.data);
@@ -268,7 +293,7 @@ function request(q) {
     if(["withdraw","stop"].includes(verb))args.push("--queue-id="+q.queueId);
     async function transport(){
       let policy;
-      try{policy=serverPolicy(q);}catch(error){error.known=true;throw error;}
+      try{policy=expectedCurrentServer(q);}catch(error){error.known=true;throw error;}
       const pin=policy.pin;
       if(!pin){
         if(policy.required)throw Object.assign(Error("Previously paired Uwa Server requires independent key verification; legacy transport disabled"),{known:true});
@@ -289,6 +314,7 @@ function request(q) {
       const view=response.result;
       if(response.nodeId!==binding.nodeId)throw Error("Remote primary node identity mismatch");
       if(["catalog","view"].includes(verb)){
+        if(Object.hasOwn(q,"expectedServer"))expectedCurrentServer(q);
         if(!view?.binding||["nodeId","root","repoRoot","base","branch"].some(field=>view.binding[field]!==binding[field]) ||
           (verb==="view" && (view.id!==q.primaryId||view.botId!==q.botId)))
           throw Error("Remote primary identity mismatch");
@@ -307,6 +333,7 @@ function request(q) {
       // IPC serialization preserves the error message, not arbitrary fields.
       // Only a definite remote rejection permits the sender to abandon intent.
       if(!["catalog","view"].includes(verb))throw Error((error.known&&!error.uncertain?"REMOTE_REJECTED: ":"REMOTE_UNCONFIRMED: ")+error.message);
+      if(Object.hasOwn(q,"expectedServer"))throw Error((recoveryTransient(error)?"SSH_RECOVERY_TRANSIENT: ":"SSH_RECOVERY_STOP: ")+String(error.message||error));
       throw error;
     });
   }
