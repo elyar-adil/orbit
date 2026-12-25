@@ -1,7 +1,7 @@
 name: Main checks
 on:
   push:
-    branches: [main]
+    branches: [main, validation/uwa-upgrade-discovery]
   workflow_call:
   pull_request:
     branches: [main]
@@ -15,6 +15,12 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - name: Verify exact candidate source on temporary validation branch
+        if: github.ref == 'refs/heads/validation/uwa-upgrade-discovery'
+        run: |
+          set -euo pipefail
+          actual=$(git ls-tree -r HEAD | awk -F '\t' '$2 != ".github/workflows/ci.yml"' | sha256sum | awk '{print $1}')
+          test "$actual" = '2a5bed44cf2821631ef13c3120226fe4e5f106589b764b368bc2459038715456'
       - uses: actions/setup-node@v4
         with:
           node-version: 24
