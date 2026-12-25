@@ -8,7 +8,7 @@ module.exports=async function fixture({a,b,owner,cli,dir}){
   const runtime=remote.runtimeFingerprint(),pin=service("server.lookup",{target:a.ssh,nodeId:a.binding.nodeId}),pinB=service("server.lookup",{target:b.ssh,nodeId:b.binding.nodeId});
   const req=(method,data)=>channel.request(pin,method,data);
   const rootA=path.join(dir,"a",".uwa"),rootB=path.join(dir,"b",".uwa"),candRoot=path.join(rootA,"maintenance-candidates");
-  const original=remote.runtimeManifest(),files=Object.fromEntries(Object.keys(original).map(name=>[name,fs.readFileSync(path.join(__dirname,"..",name),"utf8")]));
+  const files=require("./legacy-bounded-candidate.cjs")();
   // The declared source is explicitly metadata, not a Git provenance proof.
   const sourceRevision="a".repeat(40),candidateFiles={...files,"nodes.cjs":files["nodes.cjs"]+"\n// inactive candidate fixture only\n"};
   const manifest=Object.fromEntries(Object.entries(candidateFiles).map(([name,text])=>[name,hash(text)]));

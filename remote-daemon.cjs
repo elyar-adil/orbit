@@ -257,6 +257,182 @@ function stagedCandidate(method,data,scope,serviceDir){
     throw error;
   }
 }
+// Inactive transfer storage primitive. No current channel/CLI/service dispatch
+// uses this primitive until the separate enrolled signed generation + owner
+// DB admission gate is implemented and reviewed. No code executes or switches;
+// the existing single-frame legacy candidate limit above is unchanged.
+// Keep it in this runtime file to preserve existing fixed file inventory.
+const transferStore=(()=>{
+const fs=require('node:fs'),path=require('node:path'),crypto=require('node:crypto');
+const CHUNK=32768,MAX=1048576,RETAIN=8;
+const CAPABILITIES=Object.freeze(['maintenance.transferBegin','maintenance.transferChunk','maintenance.transferFinish','maintenance.transferStatus']);
+const hash=b=>crypto.createHash('sha256').update(b).digest('hex'),hex=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x),uuid=x=>typeof x==='string'&&/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(x);
+const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b),keys=(a,b)=>!!a&&typeof a==='object'&&!Array.isArray(a)&&same(Object.keys(a).sort(),[...b].sort());
+const fail=x=>{throw Error(x)};
+function dir(p){const st=fs.lstatSync(p);if(!st.isDirectory()||st.uid!==process.getuid()||(st.mode&0o777)!==0o700)fail('Unsafe private transfer directory');}
+function exists(p){try{fs.lstatSync(p);return true}catch(e){if(e.code==='ENOENT')return false;throw e}}
+function sync(p){const fd=fs.openSync(p,fs.constants.O_RDONLY|fs.constants.O_DIRECTORY|fs.constants.O_NOFOLLOW);try{fs.fsyncSync(fd)}finally{fs.closeSync(fd)}}
+function read(p,max,links=1){const fd=fs.openSync(p,fs.constants.O_RDONLY|fs.constants.O_NOFOLLOW|fs.constants.O_NONBLOCK);try{const st=fs.fstatSync(fd);if(!st.isFile()||st.uid!==process.getuid()||(st.mode&0o777)!==0o600||st.nlink!==links||st.size>max)fail('Unsafe transfer file');const b=Buffer.alloc(st.size+1);let n=0,k;while(n<b.length&&(k=fs.readSync(fd,b,n,b.length-n,null))>0)n+=k;const after=fs.fstatSync(fd);if(n!==st.size||after.size!==st.size||after.nlink!==links)fail('Transfer file changed');return b.subarray(0,n)}finally{fs.closeSync(fd)}}
+// Only called inside shared owner DB transaction. Deterministic pending inode
+// can reconcile exact replay only; incomplete/tampered bytes stay retained.
+function immutable(d,name,bytes){
+  const p=path.join(d,name),tmp=p+'.pending';dir(d);
+  if(exists(p)){
+    if(exists(tmp)){
+      const a=fs.lstatSync(p),b=fs.lstatSync(tmp);if(a.dev!==b.dev||a.ino!==b.ino||a.nlink!==2||!read(p,bytes.length,2).equals(bytes)||!read(tmp,bytes.length,2).equals(bytes))fail('Unconfirmed pending/final pair; retain');
+      fs.unlinkSync(tmp);sync(d);
+    }
+    if(!read(p,bytes.length).equals(bytes))fail('Immutable receipt bytes changed');return;
+  }
+  if(exists(tmp)){if(!read(tmp,bytes.length).equals(bytes))fail('Partial or changed pending chunk retained')}
+  else {const fd=fs.openSync(tmp,fs.constants.O_WRONLY|fs.constants.O_CREAT|fs.constants.O_EXCL|fs.constants.O_NOFOLLOW,0o600);try{fs.writeFileSync(fd,bytes);fs.fsyncSync(fd)}finally{fs.closeSync(fd)};sync(d)}
+  fs.linkSync(tmp,p);sync(d);
+  fs.unlinkSync(tmp);sync(d);if(!read(p,bytes.length).equals(bytes))fail('Immutable publish changed');
+}
+function validateScope(scope){
+  if(!keys(scope,['nodeId','runtime','serverFingerprint','generation','epochId'])||!uuid(scope.nodeId)||!uuid(scope.epochId)||!hex(scope.runtime)||!hex(scope.serverFingerprint)||!hex(scope.generation))fail('Invalid enrolled transfer scope');
+}
+function normalized(input,scope,names){
+  validateScope(scope);
+  if(!keys(input,['key','sourceRevision','candidateRuntime','files'])||typeof input.key!=='string'||!/^[\w.-]{1,160}$/.test(input.key)||!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(input.sourceRevision)||!hex(input.candidateRuntime)||input.candidateRuntime===scope.runtime||!keys(input.files,names))fail('Invalid transfer intent');
+  let total=0,count=0;const files={};
+  for(const name of [...names].sort()){
+    if(!/^[a-z][a-z0-9.-]{1,80}$/.test(name)||name.includes('..'))fail('Fixed filename invalid');
+    const f=input.files[name];if(!keys(f,['size','sha256','chunks'])||!Number.isSafeInteger(f.size)||f.size<0||f.size>MAX||!hex(f.sha256)||!Array.isArray(f.chunks)||f.chunks.length!==Math.ceil(f.size/CHUNK)||!f.chunks.every(hex))fail('Invalid expected file/chunk lengths or hashes');
+    total+=f.size;count+=f.chunks.length;if(total>MAX||count>Math.ceil(MAX/CHUNK)+names.length)fail('Transfer quota exceeded');
+    files[name]={size:f.size,sha256:f.sha256,chunks:[...f.chunks]};
+  }
+  const digest=hash(JSON.stringify(Object.entries(files).map(([k,v])=>[k,v.sha256])));if(digest!==input.candidateRuntime)fail('Candidate runtime digest mismatch');
+  return {version:1,scope:{nodeId:scope.nodeId,runtime:scope.runtime,serverFingerprint:scope.serverFingerprint,generation:scope.generation,epochId:scope.epochId},key:input.key,sourceRevision:input.sourceRevision,candidateRuntime:digest,files};
+}
+function actual(root,scope,names,method,data){
+  validateScope(scope);
+  dir(root);const stage=path.join(root,scope.epochId);const before=fs.readdirSync(root);if(before.some(n=>!uuid(n))||before.length>RETAIN)fail('Unknown retained transfer inventory');
+  // Retained intent count alone is not a byte quota if an unexplained
+  // directory has appeared. Check every inert inventory, refuse foreign
+  // names, links, oversized material and unexplained contents, never erase.
+  for(const entry of before){
+    const d=path.join(root,entry);dir(d);
+    const seen=new Set();let retainedBytes=0;
+    const audit=(parent,name,max)=>{
+      const f=path.join(parent,name),st=fs.lstatSync(f);
+      if(!st.isFile()||st.uid!==process.getuid()||(st.mode&0o777)!==0o600||st.size>max||![1,2].includes(st.nlink))
+        fail("Unsafe retained transfer file");
+      if(st.nlink===2){
+        const twin=path.join(parent,name.endsWith(".pending")?name.slice(0,-8):name+".pending");
+        if(!exists(twin))fail("Unknown retained transfer link");
+        const other=fs.lstatSync(twin);
+        if(other.dev!==st.dev||other.ino!==st.ino||other.nlink!==2)fail("Unknown retained transfer link");
+      }
+      const inode=st.dev+":"+st.ino;if(!seen.has(inode)){seen.add(inode);retainedBytes+=st.size;}
+    };
+    const list=fs.readdirSync(d);
+    if(list.length>2*(Math.ceil(MAX/CHUNK)+names.length)+5)fail("Unknown retained transfer inventory");
+    for(const name of list){
+      if(name==="inactive"){
+        const inactive=path.join(d,name);dir(inactive);
+        const list=fs.readdirSync(inactive);
+        if(list.length>2*names.length)fail("Unknown retained inactive inventory");
+        for(const f of list){
+          if(!names.includes(f.endsWith(".pending")?f.slice(0,-8):f))fail("Unknown retained inactive file");
+          audit(inactive,f,MAX);
+        }
+      }else if(/^f(?:0|[1-9][0-9]*)-p(?:0|[1-9][0-9]*)\.chunk(?:\.pending)?$/.test(name))audit(d,name,CHUNK);
+      else if(/^intent\.json(?:\.pending)?$/.test(name))audit(d,name,32768);
+      else if(/^verified\.json(?:\.pending)?$/.test(name))audit(d,name,8192);
+      else fail("Unknown retained transfer file");
+    }
+    if(retainedBytes>2*MAX+32768+8192)fail("Retained transfer byte quota exceeded");
+  }
+  const manifestPath=path.join(stage,'intent.json');
+  const report=(record,state,chunks)=>({state,nonce:record.nonce,intentDigest:record.intentDigest,candidateRuntime:record.meta.candidateRuntime,chunks,executed:false,quiescenceVerified:false,upgradeSupported:false});
+  if(method==='maintenance.transferBegin'){
+    const meta=normalized(data,scope,names),intentDigest=hash(JSON.stringify(meta));
+    if(!exists(stage)) {if(before.length>=RETAIN)fail('Retained intent quota');fs.mkdirSync(stage,{mode:0o700});sync(root);const record={meta,intentDigest,nonce:crypto.randomBytes(32).toString('hex')};immutable(stage,'intent.json',Buffer.from(JSON.stringify(record)));return report(record,'receiving',[])}
+    dir(stage);if(!exists(manifestPath))fail('Interrupted begin retained');
+    const current=load();if(!same(current.meta,meta)||current.intentDigest!==intentDigest)fail('Existing intent cannot be replaced');return status(current);
+  }
+  function load(){dir(stage);const r=JSON.parse(read(manifestPath,32768).toString('utf8'));if(!keys(r,['meta','intentDigest','nonce'])||!hex(r.nonce)||hash(JSON.stringify(r.meta))!==r.intentDigest||!same(r.meta,normalized({key:r.meta.key,sourceRevision:r.meta.sourceRevision,candidateRuntime:r.meta.candidateRuntime,files:r.meta.files},scope,names)))fail('Intent tamper or scope mismatch');return r}
+  const r=load();
+  if(!data||data.nonce!==r.nonce||data.intentDigest!==r.intentDigest)fail('Exact transfer nonce and intent digest required');
+  function chunkName(index,part){return `f${index}-p${part}.chunk`}
+  function descriptors(record){return Object.entries(record.meta.files).flatMap(([name,f],index)=>f.chunks.map((digest,part)=>({name,index,part,digest,size:Math.min(CHUNK,f.size-part*CHUNK),file:chunkName(index,part)})))}
+  function scan(record,allowPending=false){
+    const ds=descriptors(record),known=['intent.json','inactive','verified.json','verified.json.pending',...ds.flatMap(x=>[x.file,x.file+'.pending'])];
+    const inventory=fs.readdirSync(stage);if(inventory.some(n=>!known.includes(n)))fail('Unexpected transfer file retained');
+    const result=[];let pending=false;
+    for(const x of ds){const p=path.join(stage,x.file),temp=p+'.pending';if(exists(temp)){pending=true;if(!allowPending)continue;else continue}if(exists(p)){const bytes=read(p,x.size);if(bytes.length!==x.size||hash(bytes)!==x.digest)fail('Committed chunk tamper');result.push([x.index,x.part,x.digest])}}
+    return {result,pending,total:ds.length};
+  }
+  function status(record){const c=scan(record);if(exists(path.join(stage,'verified.json.pending')))return report(record,'unconfirmed',c.result);if(exists(path.join(stage,'verified.json'))){if(c.pending||c.result.length!==c.total)fail('Verified candidate chunk inventory changed');verifyInactive(record);return report(record,'verified-inactive',c.result)}return report(record,c.pending||exists(path.join(stage,'inactive'))?'unconfirmed':'receiving',c.result)}
+  function receiptBytes(record){return Buffer.from(JSON.stringify({intentDigest:record.intentDigest,nonce:record.nonce,candidateRuntime:record.meta.candidateRuntime}))}
+  function validateInactiveFiles(record){const inactive=path.join(stage,'inactive');dir(inactive);if(!same(fs.readdirSync(inactive).sort(),Object.keys(record.meta.files).sort()))fail('Inactive file inventory mismatch');for(const [name,f] of Object.entries(record.meta.files)){const b=read(path.join(inactive,name),f.size);if(b.length!==f.size||hash(b)!==f.sha256)fail('Inactive digest/length mismatch')}}
+  function verifyInactive(record){validateInactiveFiles(record);if(!read(path.join(stage,'verified.json'),8192).equals(receiptBytes(record)))fail('Inactive receipt mismatch')}
+  if(method==='maintenance.transferStatus'){if(!keys(data,['nonce','intentDigest']))fail('Unexpected status field');return status(r)}
+  if(method==='maintenance.transferChunk'){
+    if(!keys(data,['nonce','intentDigest','index','offset','digest','bytes'])||!Number.isSafeInteger(data.index)||!Number.isSafeInteger(data.offset)||data.offset<0||data.offset%CHUNK!==0||typeof data.bytes!=='string'||data.bytes.length>Math.ceil(CHUNK/3)*4)fail('Invalid bounded chunk request');
+    const x=descriptors(r).find(d=>d.index===data.index&&d.part===data.offset/CHUNK);if(!x||data.digest!==x.digest)fail('Wrong file, offset or digest');
+    const b=Buffer.from(data.bytes,'base64');if(b.toString('base64')!==data.bytes||b.length!==x.size||hash(b)!==x.digest)fail('Chunk canonical bytes/size/digest mismatch');
+    if(exists(path.join(stage,'verified.json.pending')))fail('Finish receipt unconfirmed; retry exact finish');
+    if(exists(path.join(stage,'verified.json'))){status(r);if(!read(path.join(stage,x.file),x.size).equals(b))fail('Changed committed chunk');return report(r,'verified-inactive',[[x.index,x.part,x.digest]])}
+    scan(r,true);immutable(stage,x.file,b);return report(r,'receiving',[[x.index,x.part,x.digest]]);
+  }
+  if(method==='maintenance.transferFinish'){
+    if(!keys(data,['nonce','intentDigest']))fail('Unexpected finish field');const c=scan(r);if(c.pending||c.result.length!==c.total)fail('Transfer incomplete or unconfirmed');
+    if(exists(path.join(stage,'verified.json.pending'))){validateInactiveFiles(r);immutable(stage,'verified.json',receiptBytes(r));verifyInactive(r);return report(r,'verified-inactive',c.result)}
+    if(exists(path.join(stage,'verified.json'))){verifyInactive(r);return report(r,'verified-inactive',c.result)}
+    const inactive=path.join(stage,'inactive');if(!exists(inactive)){fs.mkdirSync(inactive,{mode:0o700});sync(stage)}dir(inactive);
+    const files=Object.entries(r.meta.files);if(fs.readdirSync(inactive).some(n=>!files.some(([name])=>n===name||n===name+'.pending')))fail('Unexpected inactive file retained');
+    for(const [index,[name,f]] of files.entries()){
+      const parts=f.chunks.map((_,part)=>read(path.join(stage,chunkName(index,part)),CHUNK));const b=Buffer.concat(parts);if(b.length!==f.size||hash(b)!==f.sha256||!Buffer.from(b.toString('utf8'),'utf8').equals(b))fail('Whole file byte/digest/UTF8 mismatch');immutable(inactive,name,b);
+    }
+    immutable(stage,'verified.json',receiptBytes(r));
+    verifyInactive(r);return report(r,'verified-inactive',c.result);
+  }
+  fail('Unsupported transfer method; no fallback');
+}
+return {CAPABILITIES,validateScope,normalized,actual};
+})();
+const transferEnrollmentPath=serviceDir=>path.join(path.dirname(path.resolve(serviceDir)),"maintenance-enrollment-v2");
+function enrolledTransfer(scope,serviceDir,leaseFD){
+  const dir=transferEnrollmentPath(serviceDir);privateCandidateDir(path.dirname(dir));privateCandidateDir(dir);
+  const names=fs.readdirSync(dir).sort();
+  if(!exactKeys(Object.fromEntries(names.map(k=>[k,1])),["generation.json","admission.lock"]))throw Error("Invalid transfer enrollment inventory");
+  const expected={protocol:2,nodeId:scope.nodeId,runtime:scope.runtime,serverFingerprint:scope.serverFingerprint,generation:scope.generation};
+  const marker=candidateFile(dir,"generation.json",4096);
+  if(!marker.equals(Buffer.from(JSON.stringify(expected))))throw Error("Transfer enrollment generation mismatch");
+  const lock=fs.lstatSync(path.join(dir,"admission.lock"));
+  if(!lock.isFile()||lock.uid!==process.getuid()||(lock.mode&0o777)!==0o600||lock.nlink!==1||lock.size!==0)throw Error("Unsafe transfer lease");
+  if(leaseFD!==undefined){
+    const held=fs.fstatSync(leaseFD);
+    if(held.dev!==lock.dev||held.ino!==lock.ino||held.nlink!==1)throw Error("Transfer lifetime lease changed");
+  }
+  return expected;
+}
+function enrollTransfer(scope,serviceDir){
+  if(process.platform!=="linux")throw Error("Transfer enrollment is Linux-only");
+  const dir=transferEnrollmentPath(serviceDir);privateCandidateDir(path.dirname(dir));
+  try{fs.mkdirSync(dir,{mode:0o700});}
+  catch(e){if(e.code!=="EEXIST")throw e;return enrolledTransfer(scope,serviceDir);}
+  // Any interrupted enrollment stays retained and cannot be guessed/recreated.
+  writeCandidateFile(dir,"admission.lock",Buffer.alloc(0));
+  writeCandidateFile(dir,"generation.json",Buffer.from(JSON.stringify({protocol:2,nodeId:scope.nodeId,runtime:scope.runtime,
+    serverFingerprint:scope.serverFingerprint,generation:scope.generation})));
+  syncCandidateDir(dir);syncCandidateDir(path.dirname(dir));
+  return enrolledTransfer(scope,serviceDir);
+}
+function stagedTransfer(method,data,scope,serviceDir){
+  if(process.platform!=="linux")throw Error("Inactive transfer storage is Linux-only");
+  if(!transferStore.CAPABILITIES.includes(method))throw Error("Unsupported inactive transfer operation");
+  transferStore.validateScope(scope);
+  // Validate the complete intent before creating even the private storage root.
+  if(method==="maintenance.transferBegin")transferStore.normalized(data,scope,names);
+  const base=path.dirname(path.resolve(serviceDir)),root=path.join(base,"maintenance-transfers-v1");
+  privateCandidateDir(base);
+  privateCandidateDir(root,method==="maintenance.transferBegin");
+  return transferStore.actual(root,scope,names,method,data);
+}
+
 function exchange(target, port, payload) {
   const script = fs.readFileSync(
     path.join(__dirname, "remote-bootstrap.py"),
@@ -506,6 +682,7 @@ module.exports = {
   runtimeManifest:()=>bundle().manifest,
   runtimeFingerprint,
   stagedCandidate,
+  stagedTransfer,enrolledTransfer,enrollTransfer,
   PRIOR_218,
   executeRemote,
 };

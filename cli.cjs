@@ -9,7 +9,7 @@ const botContext = Object.hasOwn(process.env, "UWA_BOT_TOKEN")
 const expectedNode=process.env.UWA_EXPECTED_NODE;
 const request = (method, data) => service(method, data, {...botContext,...(expectedNode?{expectedNode}:{})});
 const usage =
-  "uwa bot create --name NAME --engine ENGINE [--memory TEXT] [--role ROLE] [--inbox-root DIR|off] [--inbox-model MODEL]\nuwa node list [--probe] | info [--ssh HOST --node ID]\nuwa workspace list | inspect --root DIR | read --root DIR --base SHA --path REL | status --root DIR --base SHA [--ssh HOST --node ID]\nuwa bot bind REMOTE_BOT_ID --ssh HOST --name NAME --root REMOTE_GIT_ROOT --base SHA\nuwa bot list | get ID | discover | whoami | start ID --root DIR --prompt TEXT [--background --key UNIQUE_KEY] [--ssh HOST --port PORT] [--allow-delegation --verify-json JSON_ARGV] | stop TASK_ID\nuwa service start | status | stop [--ssh HOST --port PORT]\nuwa maintenance status | seal --node NODE --runtime SHA256 --key KEY | release EPOCH --node NODE --runtime SHA256 (local owner only; no upgrade)\nuwa server key [--ssh HOST --node NODE_ID] | trust --ssh HOST --node NODE_ID --fingerprint VERIFIED_SHA256 | pins | unpin --ssh HOST --node NODE_ID\nuwa server status | previous-status | call --method METHOD --data-json JSON | batch --requests-json READ_REQUESTS --ssh HOST --node NODE_ID\nuwa server candidate-status --epoch EPOCH | candidate-stage --epoch EPOCH --key KEY --candidate-file LOCAL_BUNDLE_JSON [--ssh HOST --node NODE_ID] (inactive validation only)\nuwa bot update ID [--engine ENGINE] [--memory-policy manual|inject|off] [--inbox-root DIR|off] [--inbox-model MODEL]\nuwa memory list|search --scope personal|project|session|task [--bot ID --root DIR --task ID --query TEXT]\nuwa memory put --scope SCOPE --key KEY --body TEXT [--source LABEL --record ID --version N --bot ID --root DIR --task ID]\nuwa memory get|delete MEMORY_ID [--bot ID --version N]\nuwa worker get | cancel JOB_ID --ssh HOST --node NODE_ID\nuwa session list | primary BOT_ID --root DIR [--ssh HOST --node NODE_ID]\n  bot start ID --primary --root DIR --prompt TEXT uses the main conversation; default starts an isolated task\n  remote primary start also requires --primary-id SESSION_ID --background --key UNIQUE --ssh HOST --node NODE_ID\nuwa session task-create PRIMARY_ID --bot BOT_ID --binding-json JSON --key UNIQUE --ssh HOST --node NODE_ID\n  session catalog | view SESSION_ID | enqueue SESSION_ID | withdraw SESSION_ID | stop SESSION_ID | resume SESSION_ID use the pinned Git workspace binding\nuwa peer offer --route-json JSON | authorize --route-json DESCRIPTOR [--ssh HOST --node NODE_ID] | activate --route-json VERIFIED_APPROVAL --fingerprint INDEPENDENTLY_VERIFIED_SHA256 | routes | revoke ROUTE_ID [--ssh HOST --node NODE_ID]\nuwa peer send ROUTE_ID --body TEXT --key UNIQUE | get ID | wait ID (task-bound, same approved route)\nuwa message send BOT_ID --body TEXT --key UNIQUE_KEY | inbox | list | get ID | wait ID | ack ID | fail ID --reason TEXT | dismiss ID\nuwa delegate create BOT_ID --body TEXT --key KEY --check-json JSON | get ID | wait ID | events ID | waiters | cancel ID | retry ID --key KEY | list";
+  "uwa bot create --name NAME --engine ENGINE [--memory TEXT] [--role ROLE] [--inbox-root DIR|off] [--inbox-model MODEL]\nuwa node list [--probe] | info [--ssh HOST --node ID]\nuwa workspace list | inspect --root DIR | read --root DIR --base SHA --path REL | status --root DIR --base SHA [--ssh HOST --node ID]\nuwa bot bind REMOTE_BOT_ID --ssh HOST --name NAME --root REMOTE_GIT_ROOT --base SHA\nuwa bot list | get ID | discover | whoami | start ID --root DIR --prompt TEXT [--background --key UNIQUE_KEY] [--ssh HOST --port PORT] [--allow-delegation --verify-json JSON_ARGV] | stop TASK_ID\nuwa service start | status | stop [--ssh HOST --port PORT]\nuwa maintenance status | seal --node NODE --runtime SHA256 --key KEY | release EPOCH --node NODE --runtime SHA256 (local owner only; no upgrade)\nuwa server key [--ssh HOST --node NODE_ID] | trust --ssh HOST --node NODE_ID --fingerprint VERIFIED_SHA256 | pins | unpin --ssh HOST --node NODE_ID\nuwa server status | previous-status | call --method METHOD --data-json JSON | batch --requests-json READ_REQUESTS --ssh HOST --node NODE_ID\nuwa server candidate-status --epoch EPOCH | candidate-stage --epoch EPOCH --key KEY --candidate-file LOCAL_BUNDLE_JSON [--ssh HOST --node NODE_ID] (inactive validation only)\nuwa server transfer-enroll --node NODE --runtime SHA256 --fingerprint SHA256 --generation SHA256 --epoch EPOCH (explicit sealed local owner only)\nuwa server transfer --ssh HOST --node NODE --generation SHA256 --epoch EPOCH --method METHOD --candidate-file LOCAL_PAYLOAD_JSON (enrolled staging only)\nuwa bot update ID [--engine ENGINE] [--memory-policy manual|inject|off] [--inbox-root DIR|off] [--inbox-model MODEL]\nuwa memory list|search --scope personal|project|session|task [--bot ID --root DIR --task ID --query TEXT]\nuwa memory put --scope SCOPE --key KEY --body TEXT [--source LABEL --record ID --version N --bot ID --root DIR --task ID]\nuwa memory get|delete MEMORY_ID [--bot ID --version N]\nuwa worker get | cancel JOB_ID --ssh HOST --node NODE_ID\nuwa session list | primary BOT_ID --root DIR [--ssh HOST --node NODE_ID]\n  bot start ID --primary --root DIR --prompt TEXT uses the main conversation; default starts an isolated task\n  remote primary start also requires --primary-id SESSION_ID --background --key UNIQUE --ssh HOST --node NODE_ID\nuwa session task-create PRIMARY_ID --bot BOT_ID --binding-json JSON --key UNIQUE --ssh HOST --node NODE_ID\n  session catalog | view SESSION_ID | enqueue SESSION_ID | withdraw SESSION_ID | stop SESSION_ID | resume SESSION_ID use the pinned Git workspace binding\nuwa peer offer --route-json JSON | authorize --route-json DESCRIPTOR [--ssh HOST --node NODE_ID] | activate --route-json VERIFIED_APPROVAL --fingerprint INDEPENDENTLY_VERIFIED_SHA256 | routes | revoke ROUTE_ID [--ssh HOST --node NODE_ID]\nuwa peer send ROUTE_ID --body TEXT --key UNIQUE | get ID | wait ID (task-bound, same approved route)\nuwa message send BOT_ID --body TEXT --key UNIQUE_KEY | inbox | list | get ID | wait ID | ack ID | fail ID --reason TEXT | dismiss ID\nuwa delegate create BOT_ID --body TEXT --key KEY --check-json JSON | get ID | wait ID | events ID | waiters | cancel ID | retry ID --key KEY | list";
 const print = (value) => process.stdout.write(JSON.stringify(value) + "\n");
 async function main() {
   const argv =
@@ -51,6 +51,7 @@ async function main() {
       fingerprint: { type: "string" },
       runtime: { type: "string" },
       epoch: {type:"string"},
+      generation: {type:"string"},
       "candidate-file": {type:"string"},
       method: { type: "string" },
       "data-json": { type: "string" },
@@ -130,6 +131,8 @@ async function main() {
     "server.candidate-stage": ["ssh","port","node","epoch","key","candidate-file"],
     "server.call": ["ssh","port","node","method","data-json"],
     "server.batch": ["ssh","port","node","requests-json"],
+    "server.transfer-enroll": ["node","runtime","fingerprint","generation","epoch"],
+    "server.transfer": ["ssh","port","node","generation","epoch","method","candidate-file"],
     "maintenance.status": [],
     "maintenance.seal": ["node","runtime","key"],
     "maintenance.release": ["node","runtime"],
@@ -230,6 +233,13 @@ async function main() {
   }
   if(method.startsWith("server.")){
     if(Object.hasOwn(botContext,"credential"))throw Error("Bot credential cannot manage remote server channels");
+    if(method==="server.transfer-enroll"){
+      if(values.ssh||process.env.UWA_EXPECTED_NODE||process.env.UWA_EXPECTED_RUNTIME||process.platform!=="linux")throw Error("Explicit local trusted owner enrollment required");
+      const live=await require("./daemon-client.cjs").request("status");
+      if(live.runtime!==values.runtime||live.active!==0)throw Error("Exact idle current resident daemon required");
+      return print(service("maintenance.transferEnroll",{nodeId:values.node,runtime:values.runtime,serverFingerprint:values.fingerprint,generation:values.generation,epochId:values.epoch},
+        {maintenanceOwner:true,localTransferEnrollment:true}));
+    }
     if(method==="server.pins")return print(request(method,{}));
     if(method==="server.key"&&!values.ssh&&!values.node)return print(request(method,{}));
     if(!values.ssh||!values.node)throw Error("Verified --ssh host and --node identity required");
@@ -248,6 +258,23 @@ async function main() {
     const channel=require("./remote-channel.cjs"),serverIdentity=require("./server-identity.cjs");
     try{
       if(method==="server.status")return print(await channel.request(pin,"server.status",{}));
+      if(method==="server.transfer"){
+        if(!serverIdentity.TRANSFER_CAPABILITIES.includes(values.method)||!values["candidate-file"])throw Error("Explicit typed transfer and bounded local payload required");
+        const fd=fs.openSync(values["candidate-file"],fs.constants.O_RDONLY|(fs.constants.O_NOFOLLOW||0)|(fs.constants.O_NONBLOCK||0));
+        let payload;
+        try{
+          const st=fs.fstatSync(fd);
+          if(!st.isFile()||st.size>65536)throw Error("Transfer payload file exceeds bounded size");
+          const bytes=Buffer.alloc(st.size+1);let n=0,k;
+          while(n<bytes.length&&(k=fs.readSync(fd,bytes,n,bytes.length-n,null))>0)n+=k;
+          const raw=bytes.subarray(0,n);
+          if(n!==st.size||!Buffer.from(raw.toString("utf8")).equals(raw))throw Error("Transfer payload file changed or invalid UTF8");
+          payload=JSON.parse(raw.toString("utf8"));
+        }finally{fs.closeSync(fd);}
+        const transport=channel.openTransfer(pin,{nodeId:pin.nodeId,runtime:require("./remote-daemon.cjs").runtimeFingerprint(),
+          serverFingerprint:pin.fingerprint,generation:values.generation,epochId:values.epoch});
+        try{return print(await transport.request(values.method,payload));}finally{transport.close();}
+      }
       if(method==="server.candidate-status"||method==="server.candidate-stage"){
         if(!/^[a-f0-9-]{36}$/.test(values.epoch||""))throw Error("Exact live sealed maintenance epoch required");
         const data={epochId:values.epoch,nodeId:pin.nodeId,runtime:require("./remote-daemon.cjs").runtimeFingerprint(),serverFingerprint:pin.fingerprint};

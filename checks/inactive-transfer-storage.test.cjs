@@ -1,0 +1,77 @@
+const test=require("node:test"),assert=require("node:assert/strict"),fs=require("node:fs"),os=require("node:os"),path=require("node:path"),crypto=require("node:crypto"),{execFileSync}=require("node:child_process");
+const remote=require("../remote-daemon.cjs"),identity=require("../server-identity.cjs");
+const SHA=b=>crypto.createHash("sha256").update(b).digest("hex");
+const CHUNK=32768,LEGACY=350*1024;
+const scopeFor=()=>({nodeId:crypto.randomUUID(),runtime:remote.runtimeFingerprint(),serverFingerprint:"a".repeat(64),generation:"b".repeat(64),epochId:crypto.randomUUID()});
+test("Inactive transfer storage alone verifies real oversized runtime bytes; no legacy cap bypass, execution, or exposed capability",t=>{
+  if(process.platform!=="linux")return t.skip("Linux file durability and private owner modes");
+  const base=fs.mkdtempSync(path.join(os.tmpdir(),"uwa-inactive-store-")),serviceDir=path.join(base,"service");
+  t.after(()=>fs.rmSync(base,{recursive:true,force:true}));fs.mkdirSync(serviceDir,{mode:0o700});
+  const scope=scopeFor(),source=path.resolve(__dirname,".."),names=Object.keys(remote.runtimeManifest()).sort(),sentinel=path.join(base,"executed");
+  assert.equal(names.length,16,"runtime file inventory unchanged");
+  const bytes=Object.fromEntries(names.map(k=>[k,fs.readFileSync(path.join(source,k))]));
+  bytes["nodes.cjs"]=Buffer.concat([bytes["nodes.cjs"],Buffer.from("\nrequire('node:fs').writeFileSync("+JSON.stringify(sentinel)+",'EXECUTED');\n/*"+"x".repeat(65536)+"*/\n")]);
+  const total=Object.values(bytes).reduce((n,b)=>n+b.length,0);assert(total>LEGACY&&total<1024*1024);
+  const manifest=Object.fromEntries(names.map(k=>[k,SHA(bytes[k])])),candidateRuntime=remote.runtimeFingerprint(manifest);
+  const legacy={key:"legacy-oversize",sourceRevision:"a".repeat(40),candidateRuntime,manifest,files:Object.fromEntries(names.map(k=>[k,bytes[k].toString("utf8")]))};
+  const oldScope={nodeId:scope.nodeId,runtime:scope.runtime,serverFingerprint:scope.serverFingerprint,epochId:scope.epochId};
+  assert.throws(()=>remote.stagedCandidate("maintenance.candidateStage",legacy,oldScope,serviceDir),/bounded bundle size/);
+  assert.equal(remote.stagedCandidate("maintenance.candidateStatus",{...oldScope},oldScope,serviceDir).state,"absent");
+  const files=Object.fromEntries(names.map(k=>{
+    const b=bytes[k],chunks=[];for(let o=0;o<b.length;o+=CHUNK)chunks.push(SHA(b.subarray(o,o+CHUNK)));
+    return [k,{size:b.length,sha256:manifest[k],chunks}];
+  }));
+  const intent={key:"transfer-oversize",sourceRevision:"a".repeat(40),candidateRuntime,files};
+  const caps=["maintenance.transferBegin","maintenance.transferChunk","maintenance.transferFinish","maintenance.transferStatus"];
+  assert(caps.every(c=>!identity.CAPABILITIES.includes(c)),"storage operations must remain inaccessible to current channels");
+  const run=(method,data,override=scope)=>remote.stagedTransfer(method,data,override,serviceDir);
+  const root=path.join(base,"maintenance-transfers-v1"),dir=path.join(root,scope.epochId);
+  const malformed={...intent,files:{...files,"../escape":{size:1,sha256:"a".repeat(64),chunks:["f".repeat(64)]}}};
+  assert.throws(()=>run(caps[0],malformed),/Invalid transfer intent/);assert(!fs.existsSync(root));
+  const before=remote.runtimeManifest(),begin=run(caps[0],intent);
+  const envelope={nonce:begin.nonce,intentDigest:begin.intentDigest};
+  assert.deepEqual(run(caps[0],intent),begin);
+  assert.throws(()=>run(caps[0],{...intent,key:"changed"}),/cannot be replaced/);
+  assert.throws(()=>run(caps[3],envelope,{...scope,generation:"f".repeat(64)}),/scope mismatch/);
+  assert.throws(()=>run(caps[3],{...envelope,nonce:"c".repeat(64)}),/nonce/);
+  assert.throws(()=>run(caps[2],envelope),/incomplete or unconfirmed/);
+  const chunks=names.flatMap((name,index)=>files[name].chunks.map((digest,part)=>({index,offset:part*CHUNK,digest,bytes:bytes[name].subarray(part*CHUNK,(part+1)*CHUNK).toString("base64")})));
+  assert(chunks.length>11);
+  const first=chunks[0],pending=path.join(dir,`f${first.index}-p0.chunk.pending`),committed=pending.slice(0,-".pending".length);
+  // Simulate a killed writer leaving exact bytes at each immutable publication
+  // boundary, with a fresh child lifetime for each write/status/replay below.
+  const writeRemnant=(file,body,link)=>execFileSync(process.execPath,["-e",`const fs=require("node:fs");const [p,b,dst]=process.argv.slice(1);const fd=fs.openSync(p,"wx",0o600);fs.writeFileSync(fd,Buffer.from(b,"base64"));fs.fsyncSync(fd);fs.closeSync(fd);if(dst)fs.linkSync(p,dst);`,file,body,...(link?[link]:[])]);
+  writeRemnant(pending,first.bytes,committed);
+  assert.equal(run(caps[3],envelope).state,"unconfirmed");
+  const childRun=(method,data)=>JSON.parse(execFileSync(process.execPath,["-e",`const r=require(process.argv[1]);const q=JSON.parse(require("node:fs").readFileSync(0,"utf8"));console.log(JSON.stringify(r.stagedTransfer(q.method,q.data,q.scope,q.serviceDir)))`,path.join(source,"remote-daemon.cjs")],{input:JSON.stringify({method,data,scope,serviceDir}),encoding:"utf8"}));
+  assert.deepEqual(childRun(caps[1],{...envelope,...first}),run(caps[1],{...envelope,...first}));
+  assert(!fs.existsSync(pending));assert.equal(fs.statSync(committed).nlink,1);
+  const second=chunks[1],secondPending=path.join(dir,`f${second.index}-p${second.offset/CHUNK}.chunk.pending`);
+  writeRemnant(secondPending,second.bytes);
+  assert.equal(run(caps[3],envelope).state,"unconfirmed");
+  childRun(caps[1],{...envelope,...second});assert(!fs.existsSync(secondPending));
+  assert.throws(()=>run(caps[1],{...envelope,...chunks[2],bytes:"AAAA"}),/canonical bytes/);
+  for(const c of [...chunks].reverse())run(caps[1],{...envelope,...c});
+  const done=childRun(caps[2],envelope);assert.equal(done.state,"verified-inactive");assert.equal(done.chunks.length,chunks.length);
+  assert(!done.executed&&!done.upgradeSupported&&!done.quiescenceVerified);
+  assert.deepEqual(childRun(caps[2],envelope),done);assert.deepEqual(childRun(caps[3],envelope),done);
+  assert(!fs.existsSync(sentinel));
+  for(const name of names)assert(fs.readFileSync(path.join(dir,"inactive",name)).equals(bytes[name]));
+  assert.deepEqual(remote.runtimeManifest(),before);assert.deepEqual(fs.readdirSync(serviceDir),[]);
+  const inactive=path.join(dir,"inactive","nodes.cjs");fs.appendFileSync(inactive,"\nchanged");
+  assert.throws(()=>run(caps[3],envelope),/Unsafe transfer file|Inactive digest/);
+  assert.throws(()=>run(caps[2],envelope),/Unsafe transfer file|Inactive digest/);
+  assert(fs.existsSync(inactive));assert(!fs.existsSync(sentinel));
+  fs.writeFileSync(inactive,bytes["nodes.cjs"]);
+  const foreign=path.join(dir,"unexplained");fs.writeFileSync(foreign,"retain",{mode:0o600});
+  const next={...scope,epochId:crypto.randomUUID()};
+  assert.throws(()=>run(caps[0],intent,next),/Unknown retained transfer file/);
+  assert(fs.existsSync(foreign));assert(!fs.existsSync(path.join(root,next.epochId)));
+  fs.unlinkSync(foreign);
+  // Finish receipt cannot be replayed as verified after unrelated committed
+  // chunk tampering, even through a duplicate request for a different chunk.
+  fs.appendFileSync(committed,"tamper");
+  assert.throws(()=>run(caps[1],{...envelope,...second}),/Unsafe.*transfer file|Committed chunk tamper/);
+  assert(!fs.existsSync(sentinel));
+  console.log("Verified inert runtime fixture",total,"bytes in",chunks.length,"chunks; legacy cap",LEGACY);
+});

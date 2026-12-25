@@ -18,6 +18,32 @@ const PROTOCOL=1;
 const READS=["maintenance.candidateStatus","maintenance.status","server.status","node.info","workspace.inspect","primary.desktopCatalog","primary.desktopView","primary.taskStateHistory","peer.desktopRoutes","peer.desktopGet","peer.desktopOutbox","peer.deliveryReceipt"];
 const MUTATIONS=["maintenance.candidateStage","maintenance.seal","maintenance.release","primary.desktopTaskCreate","primary.queueEnqueue","primary.queueWithdraw","primary.queueStop","primary.queueResume","peer.desktopOffer","peer.desktopAuthorize","peer.desktopActivate","peer.desktopRevoke","peer.delivery"];
 const CAPABILITIES=[...READS,...MUTATIONS].sort();
+const TRANSFER_CAPABILITIES=["maintenance.transferBegin","maintenance.transferChunk","maintenance.transferFinish","maintenance.transferStatus"];
+const transferScope=s=>s&&same(Object.keys(s).sort(),["epochId","generation","nodeId","runtime","serverFingerprint"])&&nonce(s.runtime)&&nonce(s.serverFingerprint)&&nonce(s.generation)&&
+  /^[a-f0-9-]{36}$/.test(s.nodeId||"")&&/^[a-f0-9-]{36}$/.test(s.epochId||"");
+function transferProof(db,s,q){
+  if(!transferScope(s)||!nonce(q.clientNonce))throw Error("Invalid transfer challenge");
+  const key=ownKey(db,s.nodeId);
+  if(fingerprint(key.publicKey)!==s.serverFingerprint)throw Error("Transfer key mismatch");
+  x25519Public(q.clientPublicKey);x25519Public(q.serverPublicKey);
+  const hello={protocol:2,scope:"maintenance-transfer-v2",...s,capabilities:TRANSFER_CAPABILITIES,
+    clientNonce:q.clientNonce,serverNonce:randomBytes(32).toString("hex"),clientPublicKey:q.clientPublicKey,serverPublicKey:q.serverPublicKey,daemonReady:true};
+  return {hello,signature:sign(null,Buffer.from(JSON.stringify(hello)),key.privateKey).toString("hex")};
+}
+function verifyTransferHello(message,pin,scope,clientNonce,clientPublicKey){
+  const h=message?.hello,s=message?.signature;
+  if(!transferScope(scope)||!h||!same(Object.keys(message).sort(),["hello","signature"])||
+     !same(Object.keys(h).sort(),["capabilities","clientNonce","clientPublicKey","daemonReady","epochId","generation","nodeId","protocol","runtime","scope","serverFingerprint","serverNonce","serverPublicKey"])||
+     h.protocol!==2||h.scope!=="maintenance-transfer-v2"||
+     !["nodeId","runtime","serverFingerprint","generation","epochId"].every(k=>h[k]===scope[k])||
+     h.nodeId!==pin.nodeId||h.serverFingerprint!==pin.fingerprint||fingerprint(pin.publicKey)!==pin.fingerprint||
+     h.clientNonce!==clientNonce||h.clientPublicKey!==clientPublicKey||!nonce(h.serverNonce)||h.daemonReady!==true||
+     !same(h.capabilities,TRANSFER_CAPABILITIES)||typeof s!=="string"||!/^[a-f0-9]{128}$/.test(s))
+    throw Error("Transfer proof scope/key/version/capability mismatch");
+  x25519Public(h.serverPublicKey);
+  if(!verify(null,Buffer.from(JSON.stringify(h)),publicKey(pin.publicKey),Buffer.from(s,"hex")))throw Error("Transfer signature mismatch");
+  return h;
+}
 const id=s=>typeof s==="string"&&/^[\w-]{1,100}$/.test(s);
 const nonce=s=>typeof s==="string"&&/^[a-f0-9]{64}$/.test(s);
 const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
@@ -152,4 +178,4 @@ function channelCrypto(privateKey,otherPublicKey,hello,role){
     }
   };
 }
-module.exports={schema,service,CAPABILITIES,READS,MUTATIONS,PROTOCOL,fingerprint,verifyHello,channelCrypto,x25519Public,MAX_CLEAR,MAX_FRAMES};
+module.exports={schema,service,CAPABILITIES,READS,MUTATIONS,PROTOCOL,TRANSFER_CAPABILITIES,transferScope,transferProof,verifyTransferHello,fingerprint,verifyHello,channelCrypto,x25519Public,MAX_CLEAR,MAX_FRAMES};

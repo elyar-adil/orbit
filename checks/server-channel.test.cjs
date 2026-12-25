@@ -95,3 +95,24 @@ test("actual directional crypto refuses frame 4097 after 4096 authenticated fram
   assert.throws(()=>client.decode({...lastServer,seq:4097}),/Invalid or replayed/);
   assert.throws(()=>require("../remote-channel.cjs").createRequester(4097),/frame budget/);
 });
+
+test("Enrolled transfer proof is separately signed, exact and never accepted by v1",()=>{
+  const signing=crypto.generateKeyPairSync("ed25519"),foreign=crypto.generateKeyPairSync("ed25519"),client=crypto.generateKeyPairSync("x25519"),server=crypto.generateKeyPairSync("x25519");
+  const pub=signing.publicKey.export({format:"pem",type:"spki"}),cp=client.publicKey.export({format:"pem",type:"spki"}),sp=server.publicKey.export({format:"pem",type:"spki"});
+  const pin={nodeId:crypto.randomUUID(),publicKey:pub,fingerprint:identity.fingerprint(pub)},scope={nodeId:pin.nodeId,runtime:"a".repeat(64),serverFingerprint:pin.fingerprint,generation:"b".repeat(64),epochId:crypto.randomUUID()},nonce=crypto.randomBytes(32).toString("hex");
+  const hello={protocol:2,scope:"maintenance-transfer-v2",...scope,capabilities:identity.TRANSFER_CAPABILITIES,clientNonce:nonce,serverNonce:crypto.randomBytes(32).toString("hex"),clientPublicKey:cp,serverPublicKey:sp,daemonReady:true};
+  const proof=(h,key=signing.privateKey)=>({hello:h,signature:crypto.sign(null,Buffer.from(JSON.stringify(h)),key).toString("hex")});
+  assert.deepEqual(identity.verifyTransferHello(proof(hello),pin,scope,nonce,cp),hello);
+  assert.throws(()=>identity.verifyHello(proof(hello),pin,scope.runtime,nonce,cp),/mismatch/);
+  assert.throws(()=>identity.verifyTransferHello(proof(hello,foreign.privateKey),pin,scope,nonce,cp),/signature/);
+  for(const bad of [{protocol:1},{scope:"ordinary"},{generation:"c".repeat(64)},{epochId:crypto.randomUUID()},{nodeId:crypto.randomUUID()},{serverFingerprint:"f".repeat(64)},{runtime:"d".repeat(64)},{capabilities:identity.CAPABILITIES},{extra:true}]){
+    assert.throws(()=>identity.verifyTransferHello(proof({...hello,...bad}),pin,scope,nonce,cp),/mismatch/);
+  }
+  assert.throws(()=>identity.verifyTransferHello(proof(hello),pin,scope,"0".repeat(64),cp),/mismatch/);
+  const data={...scope,payload:{nonce:"e".repeat(64),intentDigest:"f".repeat(64),index:15,offset:1048576,digest:"9".repeat(64),bytes:Buffer.alloc(32768).toString("base64")}};
+  const clear={id:crypto.randomUUID(),method:"maintenance.transferChunk",data};
+  const len=Buffer.byteLength(JSON.stringify(clear));assert(len<48*1024&&len<identity.MAX_CLEAR);
+  const c=identity.channelCrypto(client.privateKey,sp,hello,"client"),s=identity.channelCrypto(server.privateKey,cp,hello,"server");
+  const frame=c.encode(clear);assert.deepEqual(s.decode(frame),clear);assert.throws(()=>s.decode(frame),/replayed/);
+  console.log("Max transfer fixture clear frame",len,"bytes; encrypted JSON",Buffer.byteLength(JSON.stringify(frame)),"bytes; legacy MAX_CLEAR",identity.MAX_CLEAR);
+});
