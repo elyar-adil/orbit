@@ -1,0 +1,41 @@
+name: Validate pre-pinned managed proof scope (isolated)
+on:
+  push:
+    branches: [validation/uwa-managed-attest-p24]
+permissions:
+  contents: read
+jobs:
+  integrity:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+      - name: Verify exact published Preview24 base, reviewed source tree and validation-only trigger
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^^)" = 0548c67d69b4138b20a7b9ae8c3188d16c09b24a
+          test "$(git rev-parse HEAD^:)" = b65a7728128d47935a4a40c165803fcdf116ec91
+          test "$(git diff --name-only HEAD^ HEAD)" = .github/workflows/validate-managed-attest-p24.yml
+          test -z "$(git diff --name-only HEAD^^ HEAD -- release-preview.json src-tauri/Cargo.toml src-tauri/tauri.conf.json .github/workflows/auto-preview-release.yml .github/workflows/pages.yml server-identity.cjs remote-channel.cjs)"
+  existing-main-gates:
+    needs: integrity
+    uses: ./.github/workflows/ci.yml
+  managed-proof-real-ssh:
+    needs: integrity
+    runs-on: ubuntu-22.04
+    timeout-minutes: 7
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Exercise actual isolated split proof and legacy/race plus independently pre-pinned signed scope and nonce replay/capacity across real OpenSSH
+        run: bash checks/managed-proof-ssh-ci.sh
