@@ -388,10 +388,41 @@ function validIncomingQueue(value){
       typeof r.sourceName==="string"&&r.sourceName.length<=80&&Number.isSafeInteger(r.created)&&r.created>=0&&
       Object.hasOwn(reasons,r.delivery)&&reasons[r.delivery].includes(r.reasonCode));
 }
+function remoteQueueOrder(q){
+  const read=q.op==="remotePrimaryQueueMutationReceipt",binding=q.binding;
+  const before=()=>{
+    const policy=expectedCurrentServer(q);
+    if(!q.expectedServer||!policy.pin||!policy.required||!binding||q.root!==binding.root)
+      throw Error("Verified matching Server pin required for queue ordering");
+    return policy.pin;
+  };
+  let pin;
+  try{pin=before();}catch(error){throw Error("REMOTE_REJECTED: "+error.message);}
+  const data={binding:{nodeId:binding.nodeId,root:binding.root,repoRoot:binding.repoRoot,base:binding.base,branch:binding.branch},
+    id:q.primaryId,botId:q.botId,key:q.requestKey,expectedRevision:q.expectedRevision,
+    queueId:q.queueId,anchorId:q.anchorId,position:q.position};
+  if(![data.id,data.botId,data.key,data.queueId,data.anchorId].every(v=>typeof v==="string"&&v.length>0&&v.length<=160)||
+     !Number.isSafeInteger(data.expectedRevision)||data.expectedRevision<0||!["before","after"].includes(data.position))
+    throw Error("REMOTE_REJECTED: Invalid queue order intent");
+  return require("./remote-channel.cjs").request(pin,read?"primary.queueMutationReceipt":"primary.queueMove",data).then(value=>{
+    before(); // do not accept an acknowledgement from an obsolete pin/mode
+    if(read&&value===null)return null;
+    const expected={sessionId:data.id,botId:data.botId,nodeId:binding.nodeId,root:binding.root,key:data.key,
+      expectedRevision:data.expectedRevision,queueId:data.queueId,anchorId:data.anchorId,position:data.position};
+    if(!value||Object.entries(expected).some(([k,v])=>value[k]!==v)||
+       !value.binding||Object.keys(data.binding).some(k=>value.binding[k]!==data.binding[k])||
+       !Number.isSafeInteger(value.resultRevision)||value.resultRevision!==data.expectedRevision+1||!Array.isArray(value.orderIds)||value.orderIds.length>32||
+       !value.orderIds.every(v=>typeof v==="string"&&v.length>0&&v.length<=160)||
+       new Set(value.orderIds).size!==value.orderIds.length||!value.orderIds.includes(data.queueId)||!value.orderIds.includes(data.anchorId))
+      throw Error("Remote queue order acknowledgement mismatch");
+    return value;
+  }).catch(error=>{throw Error((error.known&&!error.uncertain?"REMOTE_REJECTED: ":"REMOTE_UNCONFIRMED: ")+error.message);});
+}
 function request(q) {
-  if(Object.hasOwn(q,"expectedServer")&&!["remoteServerStatus","remotePrimaryCatalog","remotePrimaryView","remotePeerOutbox","remotePeerGet","remoteMaintenanceCandidateStatus","remoteTaskStateHistory"].includes(q.op))
+  if(Object.hasOwn(q,"expectedServer")&&!["remoteServerStatus","remotePrimaryCatalog","remotePrimaryView","remotePeerOutbox","remotePeerGet","remoteMaintenanceCandidateStatus","remoteTaskStateHistory","remotePrimaryQueueMove","remotePrimaryQueueMutationReceipt"].includes(q.op))
     throw Error("Expected Server pin is restricted to recovery reads");
   if(q.op==="remoteTaskStateHistory")return remoteTaskHistory(q);
+  if(["remotePrimaryQueueMove","remotePrimaryQueueMutationReceipt"].includes(q.op))return remoteQueueOrder(q);
   if(Object.hasOwn(maintenanceOps,q.op))return remoteMaintenanceOwner(q);
   if (["remoteServerStatus","remoteServerUpgradeStatus","remoteServerTrust","remoteServerInstall","remoteServerUpgrade","remoteServerPreviousEnable","remoteServerPreviousDisable"].includes(q.op))return setupServer(q);
   if (q.op === "service") return require("./service.cjs").service(q.method, q.data);
@@ -442,7 +473,9 @@ function request(q) {
             if(!Object.hasOwn(view,"incomingQueue")||!validIncomingQueue(view.incomingQueue)||
                (view.kind==="task"?view.incomingQueue!==null:view.incomingQueue===null))
               throw Error("Remote primary incoming queue evidence mismatch");
-          }else delete view.incomingQueue; // old/legacy/unverified clients cannot infer zero.
+            if(!Number.isSafeInteger(view.queueRevision)||view.queueRevision<0)
+              throw Error("Remote primary queue revision evidence mismatch");
+          }else {delete view.incomingQueue;delete view.queueRevision;} // old/unverified clients cannot infer capabilities.
         }
       }else if(verb==="task-create"){
         if(view?.primaryId!==q.primaryId||view.botId!==q.botId||view.nodeId!==binding.nodeId||

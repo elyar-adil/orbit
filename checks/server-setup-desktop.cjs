@@ -11,7 +11,7 @@ let finished=false;
 function finish(code,error){
   if(finished)return;finished=true;clearTimeout(deadline);
   if(error)console.error(error);
-  try{fs.writeFileSync(path.join(f.root,"release-gui-recovery"),"fixture teardown");}catch{}
+  for(const release of ["release-gui-recovery","release-gui-rank"])try{fs.writeFileSync(path.join(f.root,release),"fixture teardown");}catch{}
   channel.closeAll();fs.rmSync(home,{recursive:true,force:true});app.exit(code);
 }
 const deadline=setTimeout(()=>finish(1,Error("Server enrollment GUI timeout")),150000);
@@ -75,9 +75,27 @@ app.on("browser-window-created",(_,w)=>{
       const composer=pane+" textarea",send=pane+" .remote-primary-actions button:last-child";
       const order=path.join(f.root,"gui-recovery-order");
       const originalTransport=process.env.UWA_SSH_CONFIG;
-      channel.closeAll();process.env.UWA_CHANNEL_CASE="gui-recovery-unknown";
+      channel.closeAll();process.env.UWA_CHANNEL_CASE="gui-rank";
       await js("document.querySelector('.remote-primary-cards .thread').click()");
       await wait(`!document.querySelector(${literal(composer)}).disabled`);
+      const rankSend=async text=>{await js(`{const x=document.querySelector(${literal(composer)});x.value=${literal(text)};x.dispatchEvent(new Event("input",{bubbles:true}));}`);await wait(`!document.querySelector(${literal(send)}).disabled`);await js(`document.querySelector(${literal(send)}).click()`);};
+      const rankRows=`[...document.querySelectorAll('${pane} .remote-queue-row[data-state=pending]')]`;
+      const rankOrder=async expected=>wait(`${rankRows}.map(r=>r.querySelector('span').innerText).join(',')===${literal(expected.join(','))}`);
+      const rankClick=async(marker,action)=>{const button=`${rankRows}.find(r=>r.innerText.includes(${literal(marker)}))?.querySelector('[data-remote-order=${action}]')`;await wait(`${button}&&!${button}.disabled`);await js(`${button}.click()`);};
+      await rankSend("GUI_RANK_HOLD");await wait(`document.querySelector('${pane} .remote-queue-row[data-state=running]')?.innerText.includes('GUI_RANK_HOLD')`);
+      assert(!await js(`document.querySelector('${pane} .remote-queue-row[data-state=running] [data-remote-order]')`));
+      await rankSend("GUI_RANK_A");await rankOrder(["GUI_RANK_A"]);
+      await rankSend("GUI_RANK_B");await rankOrder(["GUI_RANK_A","GUI_RANK_B"]);
+      await rankSend("GUI_RANK_C");await rankOrder(["GUI_RANK_A","GUI_RANK_B","GUI_RANK_C"]);
+      await rankClick("GUI_RANK_B","up");await rankOrder(["GUI_RANK_B","GUI_RANK_A","GUI_RANK_C"]);
+      await rankClick("GUI_RANK_B","down");await rankOrder(["GUI_RANK_A","GUI_RANK_B","GUI_RANK_C"]);
+      await rankClick("GUI_RANK_C","next");await rankOrder(["GUI_RANK_C","GUI_RANK_A","GUI_RANK_B"]);
+      assert(!await js(`Object.keys(localStorage).filter(k=>k.startsWith('uwa.remote.primary:')).some(k=>JSON.parse(localStorage[k]).order)`));
+      fs.writeFileSync(path.join(f.root,"release-gui-rank"),"go");
+      await wait(`document.querySelector('${pane} .remote-primary-queue').hidden`);
+      assert.deepEqual(fs.readFileSync(path.join(f.root,"gui-rank-order"),"utf8").trim().split("\n"),["GUI_RANK_HOLD","GUI_RANK_C","GUI_RANK_A","GUI_RANK_B"]);
+      console.log("PASS actual pinned Electron rank Up/Down/Next controls and three exact provider launches");
+      channel.closeAll();process.env.UWA_CHANNEL_CASE="gui-recovery-unknown";
       await js(`{const x=document.querySelector(${literal(composer)});x.value="GUI_RECOVER_HOLD";x.dispatchEvent(new Event("input",{bubbles:true}));}`);
       await wait(`!document.querySelector(${literal(send)}).disabled`);
       fs.writeFileSync(path.join(f.dir,"channel-drop-gui-recovery-unknown"),"drop");

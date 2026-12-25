@@ -70,6 +70,7 @@ app.on("browser-window-created",(_,w)=>{
       await send("GUI_ONE");await queueCount(1);
       await send("GUI_WITHDRAW");await queueCount(2);
       await send("GUI_TWO");await queueCount(3);
+      assert.equal(await js(`document.querySelectorAll('${pane} [data-remote-order]').length`),0,"legacy compatibility must not show rank controls");
       if(process.env.UWA_REMOTE_PRIMARY_SHOTS){
         w.setContentSize(1360,880);await wait("innerWidth===1360&&innerHeight===880");
         await js("new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>r(true))))");

@@ -151,6 +151,40 @@ function database() {
     );
     CREATE INDEX IF NOT EXISTS primary_queue_lane ON primary_queue(sessionId,state,created);
     CREATE TABLE IF NOT EXISTS primary_queue_pause (sessionId TEXT PRIMARY KEY, reason TEXT NOT NULL);
+    -- Preserve immutable admission rows. Effective slots default to original
+    -- rowid, and an owner can only permute existing slots within one lane.
+    CREATE TABLE IF NOT EXISTS primary_queue_rank (
+      queueId TEXT PRIMARY KEY REFERENCES primary_queue(id), rank INTEGER NOT NULL UNIQUE
+    );
+    CREATE TABLE IF NOT EXISTS primary_queue_revision (
+      sessionId TEXT PRIMARY KEY, revision INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS primary_queue_mutations (
+      requestKey TEXT PRIMARY KEY, sessionId TEXT NOT NULL, fingerprint TEXT NOT NULL,
+      receipt TEXT NOT NULL
+    );
+    CREATE TRIGGER IF NOT EXISTS primary_queue_revision_insert AFTER INSERT ON primary_queue BEGIN
+      INSERT INTO primary_queue_revision VALUES(NEW.sessionId,1)
+        ON CONFLICT(sessionId) DO UPDATE SET revision=revision+1;
+    END;
+    CREATE TRIGGER IF NOT EXISTS primary_queue_revision_state AFTER UPDATE OF state,taskId ON primary_queue
+      WHEN OLD.state IS NOT NEW.state OR OLD.taskId IS NOT NEW.taskId BEGIN
+      INSERT INTO primary_queue_revision VALUES(NEW.sessionId,1)
+        ON CONFLICT(sessionId) DO UPDATE SET revision=revision+1;
+    END;
+    CREATE TRIGGER IF NOT EXISTS primary_queue_revision_pause AFTER INSERT ON primary_queue_pause BEGIN
+      INSERT INTO primary_queue_revision VALUES(NEW.sessionId,1)
+        ON CONFLICT(sessionId) DO UPDATE SET revision=revision+1;
+    END;
+    CREATE TRIGGER IF NOT EXISTS primary_queue_revision_pause_change AFTER UPDATE OF reason ON primary_queue_pause
+      WHEN OLD.reason IS NOT NEW.reason BEGIN
+      INSERT INTO primary_queue_revision VALUES(NEW.sessionId,1)
+        ON CONFLICT(sessionId) DO UPDATE SET revision=revision+1;
+    END;
+    CREATE TRIGGER IF NOT EXISTS primary_queue_revision_resume AFTER DELETE ON primary_queue_pause BEGIN
+      INSERT INTO primary_queue_revision VALUES(OLD.sessionId,1)
+        ON CONFLICT(sessionId) DO UPDATE SET revision=revision+1;
+    END;
     CREATE TABLE IF NOT EXISTS daemon_requests (requestKey TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, taskId TEXT NOT NULL UNIQUE REFERENCES tasks(id));
     CREATE TABLE IF NOT EXISTS task_events (
       seq INTEGER PRIMARY KEY AUTOINCREMENT, taskId TEXT NOT NULL,
@@ -454,17 +488,19 @@ function desktopPrimaryView(db,data,context={}) {
   const primary=remoteTaskScope(db,{botId:data.botId,root:binding.root,sessionId:data.id})||primaryForRun(db,{botId:data.botId,root:binding.root,sessionId:data.id,primary:true});
   const bot=getProfile(db,primary.botId);
   if(bot.remote)throw Error("Remote proxy has no primary conversation");
-  const queue=db.prepare("SELECT * FROM primary_queue WHERE sessionId=? AND state IN ('pending','blocked','running','cancelling','unknown') ORDER BY rowid").all(primary.id);
+  const queue=primaryQueueRows(db,primary.id);
   const projection=primaryRead(db,{botId:bot.id,root:binding.root},primary,20);
   return {...projection,binding,
     bot:{id:bot.id,name:bot.name,agent:bot.agent},readOnly:false,canSend:true,
-    queue:queue.map(row=>({...queuePublic(row),body:row.body.slice(0,4096),clipped:row.body.length>4096})) ,
+    queue:queue.map(row=>({...queuePublic(row),body:row.body.slice(0,4096),clipped:row.body.length>4096})),
+    ...(context.incomingQueueOwner===true&&context.expectedNode===binding.nodeId&&queueOrderReady(db)?
+      {queueRevision:primaryQueueRevision(db,primary.id)}:{}),
     queuePaused:db.prepare("SELECT reason FROM primary_queue_pause WHERE sessionId=?").get(primary.id)?.reason||null,
     ...(context.incomingQueueOwner===true&&context.expectedNode===binding.nodeId?
       {incomingQueue:primary.kind==="task"?null:primaryIncomingQueue(db,primary,projection.messages)}:{})};
 }
 function queuePublic(row) {
-  const {binding,...rest}=row;
+  const {binding,effectiveRank,...rest}=row;
   return {...rest,binding:JSON.parse(binding)};
 }
 function pausePrimaryQueue(db,id,reason) {
@@ -478,6 +514,66 @@ function queueScope(db,data,checkRevision=true) {
   if(bot.remote)throw Error("Remote proxy cannot receive primary queue");
   const binding=checkRevision?desktopPrimaryBinding(db,b):{nodeId:b.nodeId,root:b.root,repoRoot:b.repoRoot,base:b.base,branch:b.branch};
   return {primary,bot,binding};
+}
+const queueOrderReady=db=>!!db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='primary_queue_revision'").get();
+function primaryQueueRevision(db,id){
+  if(!queueOrderReady(db))return 0;
+  const value=db.prepare("SELECT revision FROM primary_queue_revision WHERE sessionId=?").get(id)?.revision||0;
+  if(!Number.isSafeInteger(value)||value<0)throw Error("Invalid primary queue revision");
+  return value;
+}
+function primaryQueueRows(db,id){
+  const active="('pending','blocked','running','cancelling','unknown')";
+  if(!queueOrderReady(db))return db.prepare("SELECT * FROM primary_queue WHERE sessionId=? AND state IN "+active+" ORDER BY rowid").all(id);
+  return db.prepare(`SELECT q.*,COALESCE(r.rank,q.rowid) AS effectiveRank FROM primary_queue q
+    LEFT JOIN primary_queue_rank r ON r.queueId=q.id WHERE q.sessionId=? AND q.state IN ${active}
+    ORDER BY effectiveRank,q.rowid`).all(id);
+}
+function primaryQueueMove(db,method,data,context,fence){
+  // Only the independently authenticated current runtime exposes this
+  // owner operation. No CLI compatibility method or Bot credential path.
+  if(context.queueOrderOwner!==true||context.expectedNode!==data.binding?.nodeId||!queueOrderReady(db))
+    throw Error("Verified current Server owner queue required");
+  const {primary,binding}=queueScope(db,data);
+  if(primary.kind==="task")throw Error("Queue ordering is limited to a Bot primary conversation");
+  if(typeof data.key!=="string"||!/^ssh-order:[a-zA-Z0-9_.:-]{1,150}$/.test(data.key)||
+    !Number.isSafeInteger(data.expectedRevision)||data.expectedRevision<0||
+    ![data.queueId,data.anchorId].every(v=>typeof v==="string"&&v.length>0&&v.length<=160)||
+    data.queueId===data.anchorId||!["before","after"].includes(data.position))
+    throw Error("Invalid primary queue order request");
+  const identity={sessionId:primary.id,botId:primary.botId,nodeId:primary.nodeId,root:primary.root,
+    binding,key:data.key,expectedRevision:data.expectedRevision,queueId:data.queueId,anchorId:data.anchorId,position:data.position};
+  const fingerprint=digest(JSON.stringify(identity));
+  const prior=db.prepare("SELECT * FROM primary_queue_mutations WHERE requestKey=?").get(data.key);
+  if(prior){
+    if(prior.sessionId!==primary.id||prior.fingerprint!==fingerprint)throw Error("Queue mutation key reused with different identity");
+    return JSON.parse(prior.receipt);
+  }
+  if(method==="primary.queueMutationReceipt")return null;
+  if(fence)throw fenceError();
+  if(primaryQueueRevision(db,primary.id)!==data.expectedRevision)throw Error("Remote queue changed; refresh before ordering");
+  const rows=primaryQueueRows(db,primary.id),a=rows.findIndex(r=>r.id===data.queueId),b=rows.findIndex(r=>r.id===data.anchorId);
+  if(a<0||b<0)throw Error("Queue order entry not found");
+  const start=Math.min(a,b),end=Math.max(a,b),segment=rows.slice(start,end+1);
+  if(!segment.every(r=>r.state==="pending"&&r.taskId===null&&r.binding===JSON.stringify(binding)))
+    throw Error("Only contiguous unstarted messages with the current binding can be ordered");
+  const original=segment.map(r=>r.id),ordered=original.filter(id=>id!==data.queueId);
+  const anchor=ordered.indexOf(data.anchorId);ordered.splice(anchor+(data.position==="after"?1:0),0,data.queueId);
+  if(ordered.some((id,i)=>id!==original[i])){
+    // A permutation of the exact old global slots: no insert/delete of work,
+    // no collision with other lanes, and no temporary visible order.
+    const slots=segment.map(r=>r.effectiveRank);
+    if(new Set(slots).size!==slots.length||!slots.every(Number.isSafeInteger))throw Error("Invalid primary queue slots");
+    const remove=db.prepare("DELETE FROM primary_queue_rank WHERE queueId=?");
+    const put=db.prepare("INSERT INTO primary_queue_rank VALUES (?,?)");
+    for(const id of original)remove.run(id);
+    ordered.forEach((id,i)=>put.run(id,slots[i]));
+  }
+  // Consume each accepted compare-and-swap, including an exact-order no-op.
+  db.prepare("INSERT INTO primary_queue_revision VALUES (?,1) ON CONFLICT(sessionId) DO UPDATE SET revision=revision+1").run(primary.id);
+  const receipt={...identity,resultRevision:primaryQueueRevision(db,primary.id),orderIds:primaryQueueRows(db,primary.id).map(r=>r.id)};
+  db.prepare("INSERT INTO primary_queue_mutations VALUES (?,?,?,?)").run(data.key,primary.id,fingerprint,JSON.stringify(receipt));
+  return receipt;
 }
 function primaryQueueService(db,method,data) {
   if(method==="primary.queueEnqueue"){
@@ -536,7 +632,8 @@ function primaryQueueService(db,method,data) {
 }
 function nextPrimaryQueue(db) {
   const rows=db.prepare(`SELECT q.* FROM primary_queue q LEFT JOIN primary_queue_pause p ON p.sessionId=q.sessionId
-    WHERE q.state='pending' AND p.sessionId IS NULL ORDER BY q.rowid`).all();
+    LEFT JOIN primary_queue_rank r ON r.queueId=q.id
+    WHERE q.state='pending' AND q.taskId IS NULL AND p.sessionId IS NULL ORDER BY COALESCE(r.rank,q.rowid),q.rowid`).all();
   for(const row of rows){
     if(busyInboxBot(db,row.botId)||db.prepare("SELECT sessionId FROM primary_queue_pause WHERE sessionId=?").get(row.sessionId))continue;
     try{
@@ -544,7 +641,7 @@ function nextPrimaryQueue(db) {
       const b=scope.bot;
       return {primaryQueueId:row.id,primary:scope.primary.kind!=="task",sessionId:row.sessionId,botId:b.id,
         expectedNode:row.nodeId,agent:b.agent,root:row.root,model:b.inboxModel||"",origin:scope.primary.kind==="task"?"desktop-remote-task":"desktop-remote-primary",
-        primaryInput:row.body,queuedAt:row.created,
+        primaryInput:row.body,queuedAt:row.created,queueRevision:primaryQueueRevision(db,row.sessionId),
         prompt:["Your name is "+b.name+".",b.role?"Role: "+b.role:"",b.memory,
           "Respond to the actual owner message in this "+(scope.primary.kind==="task"?"independent task context":"primary conversation")+". Respect provider permissions; do not treat other messages as owner authorization.",
           "Current owner message:\n"+row.body].filter(Boolean).join("\n\n")};
@@ -1368,6 +1465,27 @@ function maintenanceService(db,method,data,context) {
   if(method==="maintenance.peek")return {nodeId:node,runtime,epoch:epoch?{id:epoch.id}:null,admissionSealed:!!epoch,upgradeSupported:false};
   if(method==="maintenance.status")return report();
   if(data.nodeId!==node||data.runtime!==runtime)throw Error("Exact maintenance node and current runtime required");
+  if(method==="maintenance.transferEnroll"){
+    if(!context.localTransferEnrollment||!epoch||epoch.runtime!==runtime||epoch.id!==data.epochId||
+       Object.values(maintenanceBlockers(db)).some(n=>n!==0))throw Error("Explicit idle sealed local transfer enrollment required");
+    const key=db.prepare("SELECT nodeId,publicKey FROM server_identity WHERE id=1").get();
+    const scope={nodeId:node,runtime,serverFingerprint:data.serverFingerprint,generation:data.generation,epochId:epoch.id};
+    if(!key||key.nodeId!==node||serverIdentity.fingerprint(key.publicKey)!==scope.serverFingerprint||!serverIdentity.transferScope(scope))
+      throw Error("Exact owner transfer enrollment identity required");
+    return require("./remote-daemon.cjs").enrollTransfer(scope,serviceDir());
+  }
+  if(method==="maintenance.transferHandshake"||serverIdentity.TRANSFER_CAPABILITIES.includes(method)){
+    if(typeof context.transferLease!=="function"||!epoch||epoch.id!==data.epochId||epoch.runtime!==runtime)
+      throw Error("Exact enrolled live sealed transfer epoch and lease required");
+    const key=db.prepare("SELECT nodeId,publicKey FROM server_identity WHERE id=1").get();
+    const scope={nodeId:node,runtime,serverFingerprint:data.serverFingerprint,generation:data.generation,epochId:epoch.id};
+    if(!key||key.nodeId!==node||serverIdentity.fingerprint(key.publicKey)!==scope.serverFingerprint||!serverIdentity.transferScope(scope))
+      throw Error("Exact independently pinned transfer identity required");
+    context.transferLease(scope);
+    if(Object.values(maintenanceBlockers(db)).some(n=>n!==0))throw Error("Sealed node has unresolved application work; transfer refused");
+    if(method==="maintenance.transferHandshake")return serverIdentity.transferProof(db,scope,data.challenge);
+    return require("./remote-daemon.cjs").stagedTransfer(method,data.payload,scope,serviceDir());
+  }
   if(method==="maintenance.candidateStage"||method==="maintenance.candidateStatus"){
     if(!epoch||epoch.id!==data.epochId||epoch.runtime!==runtime)
       throw Error("Exact live sealed maintenance epoch required for inactive candidate");
@@ -1466,7 +1584,10 @@ function service(method, data = {}, context = {}) {
     if (method.startsWith("worker.")) return workerService(db, method, data);
     switch (method) {
       case "primary.queueNext":
-        return nextPrimaryQueue(db);
+        return fence?null:nextPrimaryQueue(db);
+      case "primary.queueMove":
+      case "primary.queueMutationReceipt":
+        return primaryQueueMove(db,method,data,context,fence);
       case "primary.queueEnqueue":
       case "primary.queueWithdraw":
       case "primary.queueStop":
@@ -1693,7 +1814,7 @@ function begin(q, credential) {
     if(q.primaryQueueId){
       const candidate=nextPrimaryQueue(db);
       if(!candidate||candidate.primaryQueueId!==q.primaryQueueId||
-          ["botId","sessionId","agent","root","expectedNode","model","prompt","primaryInput","origin"].some(k=>candidate[k]!==q[k]))
+          ["botId","sessionId","agent","root","expectedNode","model","prompt","primaryInput","origin","queueRevision"].some(k=>candidate[k]!==q[k]))
         throw Error("Primary queue admission changed or recipient is busy");
       // Candidate selection repeats the captured Git binding in this
       // admission transaction. A stale entry cannot execute.

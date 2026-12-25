@@ -359,18 +359,66 @@ def migrate(q, base, runtime, previous, journal, manifest, old_hash, new_hash, e
         raise ValueError("Upgrade refused or failed; prior runtime restored: " + str(error)) from error
 
 
+def transfer_lease(base, q, runtime_hash):
+    # This path cannot create enrollment or acquire exclusive admission.
+    expected = {"protocol": 2, "nodeId": q.get("expectedNode"), "runtime": runtime_hash,
+                "serverFingerprint": q.get("expectedFingerprint"), "generation": q.get("expectedGeneration")}
+    if not all(isinstance(expected[k], str) and re.fullmatch(r"[a-f0-9]{64}", expected[k]) for k in ("runtime", "serverFingerprint", "generation")) or not isinstance(expected["nodeId"], str) or not re.fullmatch(r"[a-f0-9-]{36}", expected["nodeId"]) or not re.fullmatch(r"[a-f0-9-]{36}", q.get("epochId", "")):
+        raise ValueError("Invalid enrolled transfer identity")
+    private_dir(base)
+    directory = base / "maintenance-enrollment-v2"
+    d = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    lock = None
+    try:
+        ds = os.fstat(d)
+        if ds.st_uid != os.getuid() or stat.S_IMODE(ds.st_mode) != 0o700 or set(os.listdir(d)) != {"generation.json", "admission.lock"}:
+            raise ValueError("Unsafe transfer enrollment")
+        def regular(name):
+            fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=d)
+            st = os.fstat(fd)
+            if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid() or stat.S_IMODE(st.st_mode) != 0o600 or st.st_nlink != 1:
+                os.close(fd)
+                raise ValueError("Unsafe transfer enrollment file")
+            return fd
+        lock = regular("admission.lock")
+        if os.fstat(lock).st_size != 0:
+            raise ValueError("Unsafe transfer lease")
+        fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        marker = regular("generation.json")
+        try:
+            raw = os.read(marker, 4097)
+            if len(raw) != os.fstat(marker).st_size or raw != json.dumps(expected, separators=(",", ":")).encode():
+                raise ValueError("Transfer enrollment generation mismatch")
+        finally:
+            os.close(marker)
+        live = os.stat("admission.lock", dir_fd=d, follow_symlinks=False)
+        held = os.fstat(lock)
+        if (live.st_dev, live.st_ino) != (held.st_dev, held.st_ino):
+            raise ValueError("Transfer lease path changed")
+        os.set_inheritable(lock, True)
+        fd, lock = lock, None
+        return fd
+    finally:
+        if lock is not None:
+            os.close(lock)
+        os.close(d)
+
+
 def process():
     if sys.platform != "linux":
         raise ValueError("SSH daemon currently requires Linux")
-    channel = len(sys.argv) == 2 and sys.argv[1] == "--channel"
-    raw = sys.stdin.buffer.readline(2 * 1024 * 1024) if channel else sys.stdin.buffer.read(2 * 1024 * 1024)
-    if channel and not raw.endswith(b"\n"):
-        raise ValueError("Invalid remote server greeting")
+    transfer = len(sys.argv) == 2 and sys.argv[1] == "--transfer-channel"
+    channel = transfer or (len(sys.argv) == 2 and sys.argv[1] == "--channel")
+    raw = sys.stdin.buffer.readline(16385 if transfer else 2 * 1024 * 1024) if channel else sys.stdin.buffer.read(2 * 1024 * 1024)
+    if channel and (not raw.endswith(b"\n") or (transfer and len(raw) > 16384)):
+        raise ValueError("Invalid bounded remote server greeting")
     q = json.loads(raw)
+    if transfer and set(q) != {"method", "manifest", "expectedNode", "expectedFingerprint", "expectedGeneration", "epochId", "clientNonce", "clientPublicKey"}:
+        raise ValueError("Exact transfer greeting required before proof")
     method = q["method"]
-    if channel != (method == "channel"):
+    if channel != (method in ("channel", "transfer-channel")) or transfer != (method == "transfer-channel"):
         raise ValueError("Invalid transport operation")
-    if method not in ("probe", "start", "status", "stop", "rpc", "channel", "inspect-version", "inspect-installed", "upgrade"):
+    if method not in ("probe", "start", "status", "stop", "rpc", "channel", "transfer-channel", "inspect-version", "inspect-installed", "upgrade"):
         raise ValueError("Unsupported remote daemon operation")
     manifest = q["manifest"]
     if set(manifest) != FILES or any(not isinstance(v, str) or not re.fullmatch("[a-f0-9]{64}", v) for v in manifest.values()):
@@ -387,6 +435,8 @@ def process():
         return {"installed": False}
     base = Path.home() / ".uwa"
     runtime = base / "remote-runtime"
+    fingerprint = digest(json.dumps(sorted(manifest.items()), separators=(",", ":")).encode())
+    lease = transfer_lease(base, q, fingerprint) if transfer else None
     if method == "inspect-installed":
         return inspect_installed(q, base, runtime)
     if method in ("inspect-version", "upgrade"):
@@ -433,7 +483,6 @@ def process():
     # a Bot credential into the remote owner session.
     for key in ("UWA_STATE_DIR", "UWA_BOT_TOKEN", "ELECTRON_RUN_AS_NODE", "NODE_OPTIONS", "UWA_EXPECTED_RUNTIME", "UWA_EXPECTED_NODE"):
         env.pop(key, None)
-    fingerprint = digest(json.dumps(sorted(manifest.items()), separators=(",", ":")).encode())
     env["UWA_EXPECTED_RUNTIME"] = fingerprint
 
     if channel:
@@ -446,6 +495,11 @@ def process():
         # The client sends only this public greeting before it validates the
         # signed proof. Replace this process with the installed channel
         # server on the same stdin/stdout SSH stream. No public socket.
+        if transfer:
+            env["UWA_TRANSFER_FINGERPRINT"] = q["expectedFingerprint"]
+            env["UWA_TRANSFER_GENERATION"] = q["expectedGeneration"]
+            env["UWA_TRANSFER_EPOCH"] = q["epochId"]
+            os.execve(node, [node, str(runtime / "remote-channel.cjs"), "--serve-transfer", nonce, client_key, str(lease)], env)
         os.execve(node, [node, str(runtime / "remote-channel.cjs"), "--serve", nonce, client_key], env)
 
     def call(verb):

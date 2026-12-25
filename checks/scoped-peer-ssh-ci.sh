@@ -204,6 +204,8 @@ process.stdin.setEncoding("utf8").on("data",s=>prompt+=s).on("end",()=>{
     const timer=setInterval(()=>{if(fs.existsSync("incoming-release-"+name))clearInterval(timer);},100);
     return;
   }
+  const fairOwner=prompt.match(/PEER_FAIR_OWNER_[AC]/);
+  if(fairOwner){fs.appendFileSync("rank-peer-fair-order",fairOwner[0]+"\n");console.log(JSON.stringify({type:"text",sessionID:"scoped-receiver",part:{text:"REPLY_"+fairOwner[0]}}));return;}
   const send=prompt.match(/SCOPED_SEND_([A-Z]+)/);
   if(send){
     const routes=uwa("peer","routes");
@@ -220,6 +222,7 @@ process.stdin.setEncoding("utf8").on("data",s=>prompt+=s).on("end",()=>{
   }else{
     const body=prompt.match(/SCOPED_PEER_BODY_[A-Z]+/)[0];
     fs.appendFileSync("received-order",body+"\n");
+    if(body==="SCOPED_PEER_BODY_FIRST")fs.appendFileSync("rank-peer-fair-order",body+"\n");
     console.log(JSON.stringify({type:"text",sessionID:"scoped-receiver",part:{text:"REPLY_"+body}}));
   }
 });

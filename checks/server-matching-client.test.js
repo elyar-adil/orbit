@@ -9,7 +9,8 @@ test("Matching old client is exact signed workspace/pin scoped, fixed URL, and s
     ["2.0.18","v2.0.18-preview.19","2c8358a2e96be21c676d6f10071f10ad4f65b4f21f537a9254d86395008860b2"],
     ["2.0.19","v2.0.19-preview.20","398eaf8ffb9d3d65b7d3b63b3d3c375a90d14a73a2a59e58ab98d24507cb1198"],
     ["2.0.20","v2.0.20-preview.21","d796416730e22bb434c120e93f3ffa8bdcff3a2cb75c1f9bbcba469a4a0aefd8"],
-    ["2.0.21","v2.0.21-preview.22","71d2e5dce44d7736054bece4fad85bd33890f5c1f1dc4a38589b846d8153f0c8"]
+    ["2.0.21","v2.0.21-preview.22","71d2e5dce44d7736054bece4fad85bd33890f5c1f1dc4a38589b846d8153f0c8"],
+    ["2.0.22","v2.0.22-preview.23","f7c2a46cee0650611d6114f6ca8f2e1857eb89dc6f748d5d442ad57e0d731150"]
   ]){
     assert.equal(remote.default.knownUpgradeRuntime(runtime).version,version);
     const o={state:"verified-older",authenticated:true,workspaceVerified:true,version,runtime,nodeId:pin.nodeId,upgradeSupported:false,quiescenceVerified:false,

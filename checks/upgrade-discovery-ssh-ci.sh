@@ -142,7 +142,7 @@ const wait=async fn=>{const end=Date.now()+12000;while(Date.now()<end){const x=a
   const {matchingOldClient,openMatchingOldClient}=await import("./ssh-connect.js");
   const health=await backend.request({...endpoint,op:"remoteServerStatus"}),state={...health,upgradeObservation:report};
   const release=matchingOldClient(endpoint,state);
-  assert.equal(release.tag,"v"+version+"-preview."+({"2.0.18":19,"2.0.19":20,"2.0.20":21,"2.0.21":22}[version]));
+  assert.equal(release.tag,"v"+version+"-preview."+({"2.0.18":19,"2.0.19":20,"2.0.20":21,"2.0.21":22,"2.0.22":23}[version]));
   const opened=[];assert(openMatchingOldClient(endpoint,state,endpoint,state,(...a)=>opened.push(a)));
   assert.deepEqual(opened,[["https://github.com/elyar-adil/uwa/releases/tag/"+release.tag,release.tag]]);
   assert.equal(channel.stats.requests-frames,version==="2.0.18"?2:3);
@@ -187,11 +187,13 @@ const wait=async fn=>{const end=Date.now()+12000;while(Date.now()<end){const x=a
     const sealedDb=sealedDigest();
     const absent=await inspect();assert.equal(absent.admissionSealed,true);assert.equal(absent.candidate.state,"absent");
     assert.equal(sealedDigest(),sealedDb,"read-only inspection preserves sealed SQLite bytes");
-    if(["2.0.20","2.0.21"].includes(version)){
+    if(["2.0.20","2.0.21","2.0.22"].includes(version)){
       // Explicit fixture-only owner stage through the OLD supported protocol,
       // never through inspection or Connect. The synthetic candidate cannot
       // be treated as trusted source and must not run its execution sentinel.
-      const manifest=remote.runtimeManifest(),files=Object.fromEntries(Object.keys(manifest).map(n=>[n,fs.readFileSync(n,"utf8")]));
+      // Exact historical Preview 22 fixture remains below the OLD receiver's
+      // legacy raw limit even as the current enrolled v2 runtime grows.
+      const files=require("./checks/legacy-bounded-candidate.cjs")();
       const sentinel=path.join(dir,"candidate-executed");
       files["nodes.cjs"]+="\nrequire('node:fs').writeFileSync("+JSON.stringify(sentinel)+",'unexpected');\n";
       const candidateManifest=Object.fromEntries(Object.entries(files).map(([n,text])=>[n,crypto.createHash("sha256").update(text,"utf8").digest("hex")]));
@@ -199,6 +201,14 @@ const wait=async fn=>{const end=Date.now()+12000;while(Date.now()<end){const x=a
       const fields={nodeId:pin.nodeId,runtime:prior.runtime,serverFingerprint:pin.fingerprint,epochId:sealed.epoch.id,key:"upgrade-discovery-inactive",sourceRevision:"a".repeat(40),candidateRuntime,manifest:candidateManifest,files};
       assert(Object.values(files).reduce((n,text)=>n+Buffer.byteLength(text),0)<=350*1024,"legacy raw bundle limit must remain intact");
       assert(Buffer.byteLength(JSON.stringify({id:crypto.randomUUID(),method:"maintenance.candidateStage",data:fields}))<400*1024);
+      const raw=Object.values(files).reduce((n,text)=>n+Buffer.byteLength(text),0);
+      const oversized={...files,"nodes.cjs":files["nodes.cjs"]+"x".repeat(351*1024-raw)};
+      const oversizeManifest=Object.fromEntries(Object.entries(oversized).map(([n,text])=>[n,crypto.createHash("sha256").update(text,"utf8").digest("hex")]));
+      const oversize={...fields,files:oversized,manifest:oversizeManifest,candidateRuntime:remote.runtimeFingerprint(oversizeManifest)};
+      assert(Buffer.byteLength(JSON.stringify({id:crypto.randomUUID(),method:"maintenance.candidateStage",data:oversize}))<400*1024,"raw cap refusal must reach the old signed application");
+      await assert.rejects(old("maintenance.candidateStage",oversize),/bounded bundle size/);
+      assert.equal((await inspect()).candidate.state,"absent");
+      assert.equal(sealedDigest(),sealedDb);
       const stage=await old("maintenance.candidateStage",fields);assert.equal(stage.state,"validated-inactive");assert.equal(stage.executed,false);
       const staged=await inspect();assert.equal(staged.reason,"inactive-stage-awaiting-process-barrier");
       assert.deepEqual(staged.candidate,{state:"validated-inactive",runtime:candidateRuntime,epochId:sealed.epoch.id});
@@ -231,7 +241,7 @@ const wait=async fn=>{const end=Date.now()+12000;while(Date.now()<end){const x=a
   assert.equal(keyAfter.fingerprint,keyBefore.fingerprint);
   assert(!fs.existsSync(path.join(dir,"home",".uwa","remote-upgrade.json")));
   assert(!fs.existsSync(path.join(dir,"home",".uwa","remote-runtime.previous")));
-  console.log("PASS",version,"actual signed read-only upgrade inspection, wrong key/node + unknown bytes fail before payload, no current fallback, active runtime/key/PID preserved"+(version==="2.0.18"?"":", actual active/unknown blockers and preauthenticated application seal")+(["2.0.20","2.0.21"].includes(version)?", inactive candidate and tamper status":""));
+  console.log("PASS",version,"actual signed read-only upgrade inspection, wrong key/node + unknown bytes fail before payload, no current fallback, active runtime/key/PID preserved"+(version==="2.0.18"?"":", actual active/unknown blockers and preauthenticated application seal")+(["2.0.20","2.0.21","2.0.22"].includes(version)?", inactive candidate and tamper status":""));
 })().catch(e=>{console.error(e);process.exitCode=1;}).finally(()=>{channel.closeAll();oldChannel.closeAll();});
 NODE
 )
@@ -239,4 +249,5 @@ run_case b8b9f27ce16cf236fa45714e2c53822da18e785d 2.0.18
 run_case f63730d58b477d97e971bc958d40fba061210755 2.0.19
 run_case f1cd9cf34c26e5388ae241cf0ac2bbdd2ab1aa02 2.0.20
 run_case 3cc670415e28fec4700f5dc6589136df45fe9603 2.0.21
+run_case c75931d66e8c469fba3e359abcf010123cc873ea 2.0.22
 run_case 6d23372d5b1c27fd05a8512eae04d75e61369367 baseline-6d23372

@@ -35,6 +35,7 @@ const assertCliFails=(fn,re)=>assert.throws(fn,e=>re.test(e.stdout?.toString()||
   const {a,b}=address;assert.notEqual(a.binding.nodeId,b.binding.nodeId);
   if(process.env.UWA_MAINTENANCE_FENCE==="1")await require("./maintenance-fence.cjs")({a,owner,cli,wait,dir});
   if(process.env.UWA_CANDIDATE_STAGE==="1")await require("./candidate-stage.cjs")({a,b,owner,cli,dir});
+  if(process.env.UWA_TRANSFER_STAGE==="1")await require("./enrolled-transfer-ssh.cjs")({a,b,owner,cli,dir});
   const call=(side,method,extra={})=>backend.request({op:"remotePeer"+method,target:side.ssh,root:side.binding.root,binding:side.binding,...extra});
   const proof=async side=>{
     const status=await backend.request({op:"remoteServerStatus",target:side.ssh,root:side.binding.root,binding:side.binding,serverRequired:true});
@@ -113,6 +114,8 @@ const assertCliFails=(fn,re)=>assert.throws(fn,e=>re.test(e.stdout?.toString()||
     if(turn&&["failed","cancelled","unknown"].includes(turn.state))throw Error("Actual peer holder ended "+turn.state);
     return fs.existsSync(path.join(b.binding.root,"incoming-hold-starts"))&&turn?.state==="running";
   });
+  const rankScope={target:b.ssh,root:b.binding.root,binding:b.binding,serverRequired:true,primaryId:b.primaryId,botId:b.botId};
+  const rankA=await backend.request({...rankScope,op:"remotePrimaryEnqueue",requestKey:"peer-fair-a",body:"PEER_FAIR_OWNER_A"});
   touch("drop-reply");
   rm("offline");
   const peerPending=await wait(async()=>{
@@ -127,6 +130,13 @@ const assertCliFails=(fn,re)=>assert.throws(fn,e=>re.test(e.stdout?.toString()||
   assert(!JSON.stringify(peerPending.incomingQueue).includes("SCOPED_PEER_BODY"));
   assert(!fs.existsSync(path.join(b.binding.root,"received-order")));
   console.log("PASS actual signed peer incoming pending, recipient busy and unstarted");
+  await pause(20);
+  const rankC=await backend.request({...rankScope,op:"remotePrimaryEnqueue",requestKey:"peer-fair-c",body:"PEER_FAIR_OWNER_C"});
+  const rankView=await backend.request({...rankScope,op:"remotePrimaryView",expectedServer:bProof});
+  assert(rankC.created>peerPending.incomingQueue.rows[0].created);
+  const rankReceipt=await backend.request({...rankScope,op:"remotePrimaryQueueMove",expectedServer:bProof,
+    requestKey:"ssh-order:remote-peer-fairness",expectedRevision:rankView.queueRevision,queueId:rankC.id,anchorId:rankA.id,position:"before"});
+  assert.deepEqual(rankReceipt.orderIds,[peerHold.id,rankC.id,rankA.id]);
   fs.writeFileSync(path.join(b.binding.root,"incoming-release-PEER"),"go");
 
   channel.closeAll();
@@ -138,6 +148,10 @@ const assertCliFails=(fn,re)=>assert.throws(fn,e=>re.test(e.stdout?.toString()||
   const completed=await wait(async()=>{const r=await call(a,"Get",{id:first.id});return r.state==="completed"&&r;});
   assert.equal(completed.receipt.primarySessionId,b.primaryId);
   assert.equal(completed.receipt.result,"REPLY_SCOPED_PEER_BODY_FIRST");
+  const fairFile=path.join(b.binding.root,"rank-peer-fair-order");
+  await wait(()=>fs.existsSync(fairFile)&&fs.readFileSync(fairFile,"utf8").trim().split("\n").length===3);
+  assert.deepEqual(fs.readFileSync(fairFile,"utf8").trim().split("\n"),["SCOPED_PEER_BODY_FIRST","PEER_FAIR_OWNER_C","PEER_FAIR_OWNER_A"]);
+  console.log("PASS actual signed remote peer keeps older inbound priority against changed owner rank on receiver daemon");
   const inboxAudit=await backend.request({op:"remoteTaskStateHistory",target:b.ssh,root:b.binding.root,binding:b.binding,
     serverRequired:true,expectedServer:bProof,sessionId:b.primaryId,botId:b.botId,taskId:completed.receipt.taskId,before:null});
   assert.deepEqual(inboxAudit.events.map(e=>e.state),["running","completed"]);
