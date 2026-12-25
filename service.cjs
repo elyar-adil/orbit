@@ -425,16 +425,43 @@ function managedConversationForRun(db,q) {
   }
   return primaryForRun(db,q);
 }
-function desktopPrimaryView(db,data) {
+// Pending incoming messages are already attached to the authoritative
+// primary at submission. Do not let newer history displace unstarted work.
+function primaryIncomingQueue(db,primary,recent){
+  const where=` FROM primary_messages p JOIN messages m ON m.id=p.messageId
+    JOIN message_routes r ON r.messageId=m.id WHERE p.sessionId=? AND
+    r.nodeId=? AND r.root=? AND m.recipientId=? AND m.state='pending' AND r.taskId IS NULL`;
+  const args=[primary.id,primary.nodeId,primary.root,primary.botId];
+  const total=db.prepare("SELECT COUNT(*) AS n"+where).get(...args).n;
+  const recentById=new Map(recent.map(message=>[message.id,message]));
+  const rows=db.prepare("SELECT m.id,m.senderId,m.recipientId,m.created"+where+" ORDER BY m.rowid LIMIT 20").all(...args);
+  return {total,limit:20,rows:rows.map(row=>{
+    // Reuse eligibility already observed in this same view transaction for
+    // overlapping recent history; avoid another Git check for the same peer.
+    const previous=recentById.get(row.id);
+    const peer=previous?previous.peerSource:peers.provenance(db,row.id);
+    let sourceName=peer?.name||"";
+    if(!peer)try{sourceName=getProfile(db,row.senderId).name;}catch{}
+    const eligible=previous||inboxEligibility(db,row,messageRoute(db,row.id));
+    // Never copy the raw wakeError or peer diagnostic (may contain arbitrary
+    // process text). The same actual eligibility branch supplies a fixed code.
+    return {id:row.id,sourceKind:peer?"peer":"local",sourceName:String(sourceName||"").slice(0,80),
+      created:row.created,delivery:eligible.delivery,reasonCode:eligible.reasonCode};
+  })};
+}
+function desktopPrimaryView(db,data,context={}) {
   const binding=desktopPrimaryBinding(db,data.binding);
   const primary=remoteTaskScope(db,{botId:data.botId,root:binding.root,sessionId:data.id})||primaryForRun(db,{botId:data.botId,root:binding.root,sessionId:data.id,primary:true});
   const bot=getProfile(db,primary.botId);
   if(bot.remote)throw Error("Remote proxy has no primary conversation");
   const queue=db.prepare("SELECT * FROM primary_queue WHERE sessionId=? AND state IN ('pending','blocked','running','cancelling','unknown') ORDER BY rowid").all(primary.id);
-  return {...primaryRead(db,{botId:bot.id,root:binding.root},primary,20),binding,
+  const projection=primaryRead(db,{botId:bot.id,root:binding.root},primary,20);
+  return {...projection,binding,
     bot:{id:bot.id,name:bot.name,agent:bot.agent},readOnly:false,canSend:true,
     queue:queue.map(row=>({...queuePublic(row),body:row.body.slice(0,4096),clipped:row.body.length>4096})) ,
-    queuePaused:db.prepare("SELECT reason FROM primary_queue_pause WHERE sessionId=?").get(primary.id)?.reason||null};
+    queuePaused:db.prepare("SELECT reason FROM primary_queue_pause WHERE sessionId=?").get(primary.id)?.reason||null,
+    ...(context.incomingQueueOwner===true&&context.expectedNode===binding.nodeId?
+      {incomingQueue:primary.kind==="task"?null:primaryIncomingQueue(db,primary,projection.messages)}:{})};
 }
 function queuePublic(row) {
   const {binding,...rest}=row;
@@ -676,30 +703,30 @@ function busyInboxBot(db, id) {
 function peerDeps(){return {desktopPrimaryBinding,primaryForRun,getProfile,messageActorRoot};}
 function inboxEligibility(db, row, route) {
   const peerError=peers.inboundError(db,row.id,peerDeps());
-  if(peerError)return {delivery:"unreachable",reason:peerError};
-  if (!route) return { delivery: "manual", reason: "Legacy message has no verified workspace provenance; resend from a live Bot" };
+  if(peerError)return {delivery:"unreachable",reason:peerError,reasonCode:"peer-binding-unavailable"};
+  if (!route) return { delivery: "manual", reason: "Legacy message has no verified workspace provenance; resend from a live Bot", reasonCode:"legacy-provenance" };
   let bot;
   try { bot = getProfile(db, row.recipientId); } catch {
-    return { delivery: "unreachable", reason: "Recipient does not exist" };
+    return { delivery: "unreachable", reason: "Recipient does not exist", reasonCode:"recipient-missing" };
   }
   if (bot.remote || route.nodeId !== nodeId(db))
-    return { delivery: "unreachable", reason: "Remote inbox delivery is not supported yet" };
-  if (!bot.inboxRoot) return { delivery: "manual", reason: "Recipient automatic inbox is disabled or not configured" };
+    return { delivery: "unreachable", reason: "Remote inbox delivery is not supported yet", reasonCode:"recipient-remote" };
+  if (!bot.inboxRoot) return { delivery: "manual", reason: "Recipient automatic inbox is disabled or not configured", reasonCode:"inbox-disabled" };
   if (bot.inboxRoot !== route.root)
-    return { delivery: "unreachable", reason: "Recipient inbox is bound to a different workspace" };
+    return { delivery: "unreachable", reason: "Recipient inbox is bound to a different workspace", reasonCode:"inbox-workspace-mismatch" };
   try {
     if (canonicalInboxRoot(route.root) !== route.root)
       throw Error("Workspace identity changed");
   } catch {
-    return { delivery: "unreachable", reason: "Authorized inbox workspace is unavailable" };
+    return { delivery: "unreachable", reason: "Authorized inbox workspace is unavailable", reasonCode:"workspace-unavailable" };
   }
   const busy = busyInboxBot(db, row.recipientId);
   if (busy?.state === "unknown")
-    return { delivery: "blocked", reason: "Recipient has an unconfirmed execution; reconcile before starting another", autoEligible: true };
-  if (busy) return { delivery: "queued", reason: "Recipient is busy; waiting in order", autoEligible: true };
+    return { delivery: "blocked", reason: "Recipient has an unconfirmed execution; reconcile before starting another", reasonCode:"execution-unknown", autoEligible: true };
+  if (busy) return { delivery: "queued", reason: "Recipient is busy; waiting in order", reasonCode:"recipient-busy", autoEligible: true };
   return route.wakeError
-    ? { delivery: "unreachable", reason: route.wakeError, autoEligible: true }
-    : { delivery: "queued", reason: "Waiting for local executor", autoEligible: true };
+    ? { delivery: "unreachable", reason: route.wakeError, reasonCode:"executor-unavailable", autoEligible: true }
+    : { delivery: "queued", reason: "Waiting for local executor", reasonCode:"waiting-executor", autoEligible: true };
 }
 function messageView(db, row) {
   const route = messageRoute(db, row.id);
@@ -1450,7 +1477,7 @@ function service(method, data = {}, context = {}) {
       case "primary.desktopCatalog":
         return desktopPrimaryCatalog(db,data);
       case "primary.desktopView":
-        return {...desktopPrimaryView(db,data),admissionSealed:!!fence};
+        return {...desktopPrimaryView(db,data,context),admissionSealed:!!fence};
       case "primary.ensure":
         return ensurePrimary(db,data.botId,data.root);
       case "primary.read":

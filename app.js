@@ -2116,6 +2116,14 @@ function remotePrimarySection(p,box,control){
 function remoteStatus(value){
   return {pending:"等待处理",queued:"排队",running:"运行中",cancelling:"取消中",completed:"已完成",unknown:"状态未知",failed:"失败",cancelled:"已取消",received:"已接收",blocked:"基线已变化",withdrawn:"已撤回",rejected:"未接收"}[value]||String(value||"未知");
 }
+const incomingDeliveryLabels={queued:"排队中",manual:"等待手动处理",blocked:"等待核对",unreachable:"不可达"};
+const incomingReasonLabels={
+  "legacy-provenance":"缺少已验证工作区来源","inbox-disabled":"未启用自动收件",
+  "execution-unknown":"上次执行待核对","recipient-busy":"Bot 正在执行","waiting-executor":"等待执行器",
+  "peer-binding-unavailable":"跨节点授权或工作区待核对","recipient-missing":"收件 Bot 已不可用",
+  "recipient-remote":"收件 Bot 不是此节点执行者","inbox-workspace-mismatch":"收件工作区不匹配",
+  "workspace-unavailable":"工作区不可用","executor-unavailable":"执行器唤醒未确认"
+};
 function openRemotePrimary(p,bot,sessionId=bot.primaryId){
   const isTask=sessionId!==bot.primaryId,label=isTask?"独立任务":"主会话";
   const contextTitle=label+(isTask?" "+sessionId.slice(0,6):"");
@@ -2139,6 +2147,7 @@ function openRemotePrimary(p,bot,sessionId=bot.primaryId){
   const refresh=btn(header,"refresh-cw","刷新",()=>void t.refresh());
   const status=el("div",t.surface);status.className="remote-primary-status";
   const log=el("div",t.surface);log.className="remote-primary-log";log.setAttribute("role","log");
+  const incomingPane=el("div",t.surface);incomingPane.className="remote-incoming-queue";incomingPane.hidden=true;
   const queuePane=el("div",t.surface);queuePane.className="remote-primary-queue";queuePane.hidden=true;
   const footer=el("div",t.surface);footer.className="remote-primary-footer remote-primary-composer";
   const composerLabel=el("small",footer,"正在验证远端身份，发送暂不可用");
@@ -2162,9 +2171,9 @@ function openRemotePrimary(p,bot,sessionId=bot.primaryId){
   input.value=persisted.draft||"";
   const guard=imeGuard(input);
   let generation=0,disposed=false,verified=false,sending=false,queueView=null,refreshing=false;
-  let pinnedProof=null,recovery=null,historyDialog=null;
+  let pinnedProof=null,recovery=null,historyDialog=null,incomingOpen=false;
   const closeHistory=()=>{if(historyDialog?.open)historyDialog.close();};
-  const clearRemoteData=()=>{closeHistory();verified=false;log.replaceChildren();queuePane.replaceChildren();queuePane.hidden=true;queueView=null;};
+  const clearRemoteData=()=>{closeHistory();verified=false;log.replaceChildren();queuePane.replaceChildren();queuePane.hidden=true;incomingPane.replaceChildren();incomingPane.hidden=true;queueView=null;};
   function save(next){
     try{localStorage.setItem(draftKey,JSON.stringify(next));persisted=next;storageOk=true;t.dirty=false;return true;}
     catch(error){storageOk=false;t.dirty=true;notice("无法保存远端草稿/请求，未进行新的发送");return false;}
@@ -2312,7 +2321,37 @@ function openRemotePrimary(p,bot,sessionId=bot.primaryId){
     }
     d.showModal();paint();void load();
   }
+  function renderIncomingQueue(view){
+    const oldDetails=incomingPane.querySelector("details"),oldList=incomingPane.querySelector(".remote-incoming-list"),top=oldList?.scrollTop||0;
+    if(oldDetails)incomingOpen=oldDetails.open;
+    const restoreList=oldList===document.activeElement,restoreFocus=incomingPane.contains(document.activeElement);
+    incomingPane.replaceChildren();
+    incomingPane.hidden=isTask;
+    if(isTask)return;
+    const queue=view.incomingQueue;
+    if(!queue){
+      small(incomingPane,"Bot 来信队列 · 当前版本或连接不可读取");return;
+    }
+    if(!queue.total){small(incomingPane,"Bot 来信 · 0 待处理");return;}
+    const details=el("details",incomingPane);details.open=incomingOpen;
+    const summary=el("summary",details);
+    el("span",summary,"Bot 来信 · "+queue.total+" 待处理");
+    if(queue.total>queue.rows.length)small(summary,"最早 "+queue.rows.length+" 条");
+    details.ontoggle=()=>{if(details.isConnected)incomingOpen=details.open;};
+    const list=el("div",details);list.className="remote-incoming-list";
+    list.tabIndex=0;list.setAttribute("role","region");list.setAttribute("aria-label","待处理 Bot 来信");
+    for(const message of queue.rows){
+      const line=row(list,"remote-incoming-row");line.dataset.messageId=message.id;line.dataset.delivery=message.delivery;
+      const source=el("span",line,message.sourceName||"未知 Bot");source.title=source.textContent;
+      if(message.sourceKind==="peer")small(line,"跨节点");
+      small(line,incomingDeliveryLabels[message.delivery]||"未确认");
+      small(line,incomingReasonLabels[message.reasonCode]||"原因未确认");
+    }
+    list.scrollTop=top;
+    if(restoreFocus)(restoreList&&details.open?list:summary).focus({preventScroll:true});
+  }
   function renderQueue(view){
+    renderIncomingQueue(view);
     queueView=view;queuePane.replaceChildren();
     const items=Array.isArray(view.queue)?view.queue:[];
     queuePane.hidden=!items.length&&!view.queuePaused;
@@ -2428,10 +2467,10 @@ function openRemotePrimary(p,bot,sessionId=bot.primaryId){
         el("div",article,r.body||"");
         const receipt=el("div",article);
         receipt.className="remote-primary-receipt";
-        const state=small(receipt,remoteStatus(r.state));
+        const state=small(receipt,entry.kind==="peer"&&r.state==="pending"?(incomingDeliveryLabels[r.delivery]||remoteStatus(r.state)):remoteStatus(r.state));
         const runId=entry.kind==="peer"?r.taskId:r.id;if(runId)state.title="执行 ID · "+runId;
         if(r.result)el("div",receipt,r.result);
-        if(r.error||r.reason)el("div",receipt,r.error||r.reason);
+        if(r.error||r.reason)el("div",receipt,r.error||(r.reasonCode&&incomingReasonLabels[r.reasonCode])||r.reason);
         if(r.clipped?.length)small(receipt,"内容过长，当前只显示开头；原记录保留在远端。");
         if(runId&&pinnedProof&&sameServerProof(currentServerProof(remoteServers.get(endpoint)),pinnedProof)){
           const history=el("button",receipt,"执行状态记录");history.type="button";history.className="remote-history-open";history.dataset.historyTask=runId;

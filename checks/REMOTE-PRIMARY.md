@@ -48,3 +48,50 @@ The remote catalog exposes only created task session IDs and their creation time
 Open a cataloged task via the same pinned view/queue RPCs using its independent task ID rather than primary ID. Direct task turns, durable queue entries, draft, provider session, history and results are isolated by that ID; task admission requires the existing verified queue and repeats the pinned Git checks. All eligible queues and the peer inbox continue sharing the existing conservative per-Bot busy gate, and peer messages still route only to the recipient's unique primary. Failed/cancelled/unknown and stale-base entries use the same existing lane pause, explicit withdrawal/reconciliation/resume rules. The task card row and tab remain distinct from the primary, with a short stable task ID in each label and the complete ID in its tooltip. The task status explicitly indicates that incoming Bot messages still route to the primary; a confirmed execution receipt provides its actual task ID in the status tooltip. Raw events remain available through pinned `uwa task events TASK_ID --after CURSOR --ssh HOST --node NODE_ID`. No accidental deletion or local proxy masquerading. Legacy independent task histories are not changed or migrated. No physical remote hosts or real model behavior are claimed.
 
 Acceptance on the corrected 2.0.16 release source plus the subsequent diagnostic-only commit: 34/34 Node tests (including Tauri error contract) and Vite build passed. Focused SQLite/real tracked-run test covers distinct provider continuation, primary transcript isolation, owner access, unknown lease blocking all Bot lanes (including direct manual CLI admission), and permanent stale create/send receipts. The two real loopback OpenSSH nodes and actual Electron renderer fixture passed a deliberately lost task-create SSH response, complete renderer reload with same-key reconciliation, one registered primary and one created task, task-only transcript, actual task stop/pause/resume queue, unchanged primary/old local record, and no task on the second node despite identical Bot ID/path. Actual pinned CLI after daemon restart retrieved the same task transcript and task-only run IDs/statuses, rejected the wrong node, and confirmed a stale-create receipt remained rejected after restoring its old Git revision. Existing primary FIFO, IME, withdrawal, real lost response, stale-send admission, negative receipt/restart, sender/receiver receipts, remote delegation and workspace guard fixtures passed. All six local Electron sidebar/team/inbox/composer/daemon/memory fixtures and staged Tauri backend/private-state boot/terminal smoke passed. Release and publication validators (3+3), native titlebar synthetic verifier (8) and workflow actionlint passed; the corrected native gate and release marker are unchanged. Unknown execution lease is deterministic fixture expiry, not an independent physical server crash; no real model, physical remote PTY allocation, native macOS or Windows acceptance for the new candidate is claimed.
+
+### Verified primary incoming backlog (read-only)
+
+Existing recent primary history is limited to the newest 20 Bot messages,
+which can hide the oldest still-unstarted incoming messages. Current
+authenticated `primary.desktopView` adds an independent `incomingQueue`
+projection only for the exact owner-verified node, canonical Git workspace,
+Bot and registered primary. One transaction counts actual pending messages
+with no receiver task, linked to the primary and same route node/root and
+recipient, and returns the oldest 20 by stable SQLite insertion order.
+Independent task contexts return null; they do not inherit primary incoming
+work. No new remote operation, message payload/output, transport envelope,
+key, or raw error text is added. Source name is bounded, source kind
+identifies local or peer, and only fixed reason codes from the existing
+eligibility decision are returned. An earlier unconfirmed execution is
+blocked; disabled inbox is manual; a different binding or unconfirmed wake
+is not claimed to be an active queue. Overlapping recent message eligibility
+is reused in the same transaction rather than repeated Git checks.
+
+The desktop accepts the new summary only on an exact current pin read
+(and rechecks pin and returned scope); old 2.0.18 or unverified/legacy
+views explicitly mark the summary unavailable rather than zero. The
+compact incoming disclosure is separate from user pending sends and has
+no send/resume/withdraw/retry button. Opening and polling does not dispatch
+new work. The existing primary history, explicit user queue controls,
+scope denial and compatibility mode remain unchanged. The runtime hash
+changes from `ef47f4c1609de10610cf5a9aeea1bb68353a3ec5caeef244108db9bb62930555`
+to `398eaf8ffb9d3d65b7d3b63b3d3c375a90d14a73a2a59e58ab98d24507cb1198`;
+the immediate prior source is not silently upgraded or downgraded.
+
+Reproduce the actual dual OpenSSH and Electron fixture:
+```sh
+UWA_MAINTENANCE_FENCE=1 UWA_CANDIDATE_STAGE=1 UWA_MAINTENANCE_GUI=1 \
+  UWA_SCOPED_PEER_GUI=1 UWA_HEADLESS=1 bash checks/scoped-peer-ssh-ci.sh
+```
+Two real deterministic sender processes submit 21 unique local messages
+to a disabled inbox. The oldest is outside the recent history but appears
+in the oldest-20 summary. The independent actual owner queue is held and
+one pending user message separately withdrawn; explicit fixture-only
+inbox setting changes exercise busy and workspace mismatch and simulated
+stale heartbeat invokes the actual production unknown/recovery path without
+inserting fake task state. A real signed peer message is pending while
+its receiver is held, then the explicit fixture release allows that original
+message to execute exactly once. The GUI checks exact first ID, independent
+count and compact disclosure at 920×600 in light/dark, including refresh
+while open. No real user host, model, actual physical disconnection,
+arbitrary side effects, package or upgrade is claimed.

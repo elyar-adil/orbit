@@ -354,6 +354,19 @@ async function remoteTaskHistory(q){
       throw Error("Remote task history response scope or evidence mismatch");
   return result;
 }
+// Only an exact proof-guarded current view exposes this additional summary.
+function validIncomingQueue(value){
+  const keys=(obj,names)=>!!obj&&Object.keys(obj).length===names.length&&names.every(k=>Object.hasOwn(obj,k));
+  const reasons={manual:["legacy-provenance","inbox-disabled"],blocked:["execution-unknown"],
+    queued:["recipient-busy","waiting-executor"],unreachable:["peer-binding-unavailable","recipient-missing","recipient-remote",
+      "inbox-workspace-mismatch","workspace-unavailable","executor-unavailable"]};
+  return value===null||keys(value,["total","limit","rows"])&&value.limit===20&&Number.isSafeInteger(value.total)&&value.total>=0&&
+    Array.isArray(value.rows)&&value.rows.length===Math.min(value.total,20)&&new Set(value.rows.map(r=>r?.id)).size===value.rows.length&&
+    value.rows.every(r=>keys(r,["id","sourceKind","sourceName","created","delivery","reasonCode"])&&
+      typeof r.id==="string"&&r.id.length>0&&r.id.length<=160&&["local","peer"].includes(r.sourceKind)&&
+      typeof r.sourceName==="string"&&r.sourceName.length<=80&&Number.isSafeInteger(r.created)&&r.created>=0&&
+      Object.hasOwn(reasons,r.delivery)&&reasons[r.delivery].includes(r.reasonCode));
+}
 function request(q) {
   if(Object.hasOwn(q,"expectedServer")&&!["remoteServerStatus","remotePrimaryCatalog","remotePrimaryView","remotePeerOutbox","remotePeerGet","remoteMaintenanceCandidateStatus","remoteTaskStateHistory"].includes(q.op))
     throw Error("Expected Server pin is restricted to recovery reads");
@@ -403,6 +416,13 @@ function request(q) {
         if(!view?.binding||["nodeId","root","repoRoot","base","branch"].some(field=>view.binding[field]!==binding[field]) ||
           (verb==="view" && (view.id!==q.primaryId||view.botId!==q.botId)))
           throw Error("Remote primary identity mismatch");
+        if(verb==="view"){
+          if(Object.hasOwn(q,"expectedServer")){
+            if(!Object.hasOwn(view,"incomingQueue")||!validIncomingQueue(view.incomingQueue)||
+               (view.kind==="task"?view.incomingQueue!==null:view.incomingQueue===null))
+              throw Error("Remote primary incoming queue evidence mismatch");
+          }else delete view.incomingQueue; // old/legacy/unverified clients cannot infer zero.
+        }
       }else if(verb==="task-create"){
         if(view?.primaryId!==q.primaryId||view.botId!==q.botId||view.nodeId!==binding.nodeId||
           view.root!==binding.root||view.requestKey!==q.requestKey||typeof view.id!=="string"||

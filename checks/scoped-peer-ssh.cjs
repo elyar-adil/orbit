@@ -104,8 +104,31 @@ const assertCliFails=(fn,re)=>assert.throws(fn,e=>re.test(e.stdout?.toString()||
     touch("offline");
     owner("b","maintenance","release",seal.epoch.id,...exact);
   }
+  const peerHold=await backend.request({op:"remotePrimaryEnqueue",target:b.ssh,root:b.binding.root,binding:b.binding,
+    serverRequired:true,primaryId:b.primaryId,botId:b.botId,requestKey:"incoming-peer-hold",body:"INCOMING_HOLD_PEER"});
+  await wait(async()=>{
+    const v=await backend.request({op:"remotePrimaryView",target:b.ssh,root:b.binding.root,binding:b.binding,
+      serverRequired:true,expectedServer:bProof,primaryId:b.primaryId,botId:b.botId});
+    const turn=v.turns.find(t=>t.body==="INCOMING_HOLD_PEER");
+    if(turn&&["failed","cancelled","unknown"].includes(turn.state))throw Error("Actual peer holder ended "+turn.state);
+    return fs.existsSync(path.join(b.binding.root,"incoming-hold-starts"))&&turn?.state==="running";
+  });
   touch("drop-reply");
   rm("offline");
+  const peerPending=await wait(async()=>{
+    const v=await backend.request({op:"remotePrimaryView",target:b.ssh,root:b.binding.root,binding:b.binding,
+      serverRequired:true,expectedServer:bProof,primaryId:b.primaryId,botId:b.botId});
+    return v.incomingQueue.rows.find(x=>x.id===first.id)&&v;
+  });
+  assert.equal(peerPending.incomingQueue.total,1);
+  assert.equal(peerPending.incomingQueue.rows[0].sourceKind,"peer");
+  assert.equal(peerPending.incomingQueue.rows[0].delivery,"queued");
+  assert.equal(peerPending.incomingQueue.rows[0].reasonCode,"recipient-busy");
+  assert(!JSON.stringify(peerPending.incomingQueue).includes("SCOPED_PEER_BODY"));
+  assert(!fs.existsSync(path.join(b.binding.root,"received-order")));
+  console.log("PASS actual signed peer incoming pending, recipient busy and unstarted");
+  fs.writeFileSync(path.join(b.binding.root,"incoming-release-PEER"),"go");
+
   channel.closeAll();
   // No desktop RPC while waiting for independently resident peer execution.
   await wait(()=>fs.existsSync(path.join(b.binding.root,"received-order")));
@@ -146,6 +169,11 @@ const assertCliFails=(fn,re)=>assert.throws(fn,e=>re.test(e.stdout?.toString()||
     assert.deepEqual(await backend.request({op:"remoteTaskStateHistory",target:b.ssh,root:b.binding.root,binding:b.binding,
       serverRequired:true,expectedServer:bProof,sessionId:b.primaryId,botId:b.botId,taskId:completed.receipt.taskId,before:null}),inboxAudit);
     assert.equal(hash(),sealedHash,"sealed remote history leaves the actual SQLite file unchanged");
+    const sealedIncoming=await backend.request({op:"remotePrimaryView",target:b.ssh,root:b.binding.root,binding:b.binding,
+      serverRequired:true,expectedServer:bProof,primaryId:b.primaryId,botId:b.botId});
+    assert.deepEqual(sealedIncoming.incomingQueue,{total:0,limit:20,rows:[]});
+    assert.equal(hash(),sealedHash,"sealed incoming summary leaves the actual SQLite file unchanged");
+
 
     owner("a","maintenance","release",sealA.epoch.id,...exactA);
     owner("b","maintenance","release",sealB.epoch.id,...exactB);
@@ -176,6 +204,7 @@ const assertCliFails=(fn,re)=>assert.throws(fn,e=>re.test(e.stdout?.toString()||
   assert.equal(revokedPage.rows[0].receiverTaskId,null);
   assert.equal(revokedPage.rows[1].receiverTaskId,completed.receipt.taskId);
   assert.equal(revokedPage.nextBefore,null);
-  fs.writeFileSync(path.join(dir,"desktop-fixture.json"),JSON.stringify({dir,address,historyFixture}));
+  const incomingFixture=await require("./incoming-queue-ssh.cjs")({a,b,owner,wait,dir,aProof,bProof});
+  fs.writeFileSync(path.join(dir,"desktop-fixture.json"),JSON.stringify({dir,address,historyFixture,incomingFixture}));
   console.log("PASS actual dual OpenSSH typed owner routes, independent source-account pin, no owner send, durable offline/reconnect receipt, no missing-pin fallback, revocation and offer tombstone");
 })().catch(e=>{console.error(e.message,e.stdout?.toString());process.exitCode=1}).finally(()=>channel.closeAll());

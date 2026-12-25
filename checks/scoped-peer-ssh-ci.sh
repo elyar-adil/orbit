@@ -7,7 +7,7 @@ chmod 700 "$temp"
 printf '{"type":"commonjs"}\n' > "$temp/package.json"
 pids=()
 cleanup(){
-  touch "$temp/a/repo/history-release-RECOVER" "$temp/a/repo/history-release-CANCEL" 2>/dev/null || true
+  touch "$temp/a/repo/history-release-RECOVER" "$temp/a/repo/history-release-CANCEL" "$temp/a/repo/incoming-release-LOCAL" "$temp/b/repo/incoming-release-PEER" 2>/dev/null || true
   for alias in desktop-a desktop-b; do
     UWA_STATE_DIR="$temp/desktop-state" UWA_SSH_CONFIG="$temp/desktop-config" node cli.cjs service stop --ssh "$alias" >/dev/null 2>&1 || true
   done
@@ -89,11 +89,26 @@ const fs=require("node:fs"),path=require("node:path"),{spawn}=require("node:chil
 const dir=process.env.UWA_PEER_FIXTURE,strict=fs.existsSync(path.join(dir,"only-persistent"));
 const channel=process.argv.at(-1).slice(-30).includes("--channel");
 const log=type=>fs.appendFileSync(path.join(dir,"source-transport.jsonl"),JSON.stringify({type})+"\n");
+// Fixture-only observation on the isolated receiver's real SQLite account.
+// There can be a receipt-only reconciliation from an older revoked route.
+// A generic encrypted reply must not satisfy the new-message ACK-loss test.
+function intendedAcceptance(){
+  const marker=path.join(dir,"drop-reply-id");
+  if(!fs.existsSync(marker))return true;
+  const id=fs.readFileSync(marker,"utf8");
+  if(!/^[a-f0-9-]{36}$/.test(id))throw Error("Invalid fixture target message ID");
+  const db=new (require("node:sqlite").DatabaseSync)(path.join(dir,"b",".uwa","service","state.sqlite"),{readOnly:true});
+  try{
+    db.exec("PRAGMA busy_timeout=3000");
+    return !!db.prepare("SELECT 1 FROM peer_inbound WHERE id=? AND state='accepted'").get(id);
+  }finally{db.close();}
+}
+
 log(channel?"channel":"legacy");
 if(strict&&!channel){log("forbidden-legacy");process.exit(92);}
 if(strict&&fs.existsSync(path.join(dir,"offline"))){log("offline");process.exit(255);}
 const child=spawn("/usr/bin/ssh",process.argv.slice(2),{stdio:["pipe","pipe","pipe"]});
-let buffer="",first=true;
+let buffer="",first=true,targetAcceptanceBefore=null;
 process.stdin.setEncoding("utf8").on("data",chunk=>{
   // Simulate losing the real SSH transport even if the resident source
   // already owns a persistent authenticated connection. Do not forward
@@ -108,6 +123,7 @@ process.stdin.setEncoding("utf8").on("data",chunk=>{
       else{
         if(Object.keys(frame).sort().join(",")!=="ciphertext,seq,tag"||line.includes("SCOPED_PEER_BODY")){log("plaintext");child.kill();process.exit(94);}
         log("encrypted-frame");
+        targetAcceptanceBefore=fs.existsSync(path.join(dir,"drop-reply-id"))?intendedAcceptance():null;
       }
     }
   }
@@ -122,8 +138,13 @@ child.stdout.setEncoding("utf8").on("data",chunk=>{
     const line=out.slice(0,at);out=out.slice(at+1);
     let response;try{response=JSON.parse(line);}catch{}
     const flag=path.join(dir,"drop-reply");
-    if(channel&&response?.ciphertext&&fs.existsSync(flag)){
+    if(channel&&response?.ciphertext&&fs.existsSync(flag)&&fs.existsSync(path.join(dir,"drop-reply-id"))&&
+       (targetAcceptanceBefore!==false||!intendedAcceptance()))log("drop-deferred-other-reply");
+    else if(channel&&response?.ciphertext&&fs.existsSync(flag)){
       fs.unlinkSync(flag);log("lost-reply");
+      const marker=path.join(dir,"drop-reply-id");
+      if(fs.existsSync(marker)){fs.unlinkSync(marker);log("lost-intended-accepted-reply");}
+      targetAcceptanceBefore=null;
       // For the GUI proof, hold subsequent reconnections offline after
       // the real target response is discarded, making that exact durable
       // pending/unknown state observable before restoring the link.
@@ -163,6 +184,24 @@ process.stdin.setEncoding("utf8").on("data",s=>prompt+=s).on("end",()=>{
     fs.appendFileSync("history-starts",name+"\n");
     if(name==="COMPLETE")return;
     const timer=setInterval(()=>{if(fs.existsSync("history-release-"+name))clearInterval(timer);},100);
+    return;
+  }
+  const incomingSend=prompt.match(/INCOMING_SEND_(FIRST|SECOND)_([a-f0-9-]{36})/);
+  if(incomingSend){
+    const [,name,recipient]=incomingSend,count=name==="FIRST"?20:1;
+    fs.appendFileSync("incoming-sender-starts",name+"\n");
+    const rows=[];
+    const service=require(process.env.HOME+"/.uwa/remote-runtime/service.cjs").service;
+    require("node:assert/strict").throws(()=>service("primary.desktopView",{},{credential:process.env.UWA_BOT_TOKEN}),/Bot credential cannot perform owner operation/);
+    for(let i=0;i<count;i++)rows.push(uwa("message","send",recipient,"--body","INCOMING_PRIVATE_"+name+"_"+i,"--key","incoming-"+name+"-"+i).id);
+    fs.writeFileSync("incoming-sent-"+name+".json",JSON.stringify(rows));
+    console.log(JSON.stringify({type:"text",sessionID:"incoming-send-"+name,part:{text:"INCOMING_SENT_"+name}}));return;
+  }
+  const incomingHold=prompt.match(/(?:^|\n)Current owner message:\nINCOMING_HOLD_(LOCAL|PEER)(?:\n|$)/);
+  if(incomingHold){
+    const name=incomingHold[1];fs.appendFileSync("incoming-hold-starts",name+"\n");
+    console.log(JSON.stringify({type:"text",sessionID:"incoming-hold-"+name,part:{text:"INCOMING_HOLD_READY_"+name}}));
+    const timer=setInterval(()=>{if(fs.existsSync("incoming-release-"+name))clearInterval(timer);},100);
     return;
   }
   const send=prompt.match(/SCOPED_SEND_([A-Z]+)/);

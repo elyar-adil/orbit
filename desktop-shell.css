@@ -619,3 +619,18 @@ body > article > header button svg {width: 15px;height: 15px;stroke-width: 1.75}
 .remote-history-controls {justify-content:flex-end;gap:5px;margin-top:5px}
 .remote-history-dialog.inbox .remote-history-controls button {width:auto}
 .remote-history-open:focus-visible,.remote-history-dialog button:focus-visible {outline:2px solid var(--focus-ring,var(--link));outline-offset:2px}
+
+/* Separate, compact incoming Bot backlog; never mixes with the user's send queue. */
+.remote-incoming-queue {flex:none;min-width:0;color:var(--muted);font-size:12px;padding:0 2px}
+.remote-incoming-queue > small {display:block;font-size:11px}
+.remote-incoming-queue summary {display:flex;gap:8px;align-items:baseline;cursor:pointer;list-style:none;width:fit-content;border-radius:4px;padding:3px 2px;color:var(--ink)}
+.remote-incoming-queue summary::-webkit-details-marker {display:none}
+.remote-incoming-queue summary::before {content:"›";width:8px;color:var(--muted);text-align:center}
+.remote-incoming-queue details[open] summary::before {transform:rotate(90deg)}
+.remote-incoming-queue summary small {color:var(--muted);font-size:11px}
+.remote-incoming-list {max-height:96px;overflow:auto;scrollbar-width:thin;padding-right:4px;margin-left:10px;min-width:0}
+.remote-incoming-row {gap:7px;min-height:25px;border-bottom:1px solid var(--line);font-size:11px}
+.remote-incoming-row > span {flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.remote-incoming-row > small {flex:none;color:var(--muted);font-size:11px}
+.remote-incoming-row[data-delivery="blocked"] > small,.remote-incoming-row[data-delivery="unreachable"] > small {color:var(--warning,#ffd4a3)}
+.remote-incoming-queue :is(summary,.remote-incoming-list):focus-visible {outline:2px solid var(--focus-ring,var(--link));outline-offset:1px}

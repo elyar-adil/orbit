@@ -113,6 +113,7 @@ const call=(op,extra={})=>backend.request({op,target:"uwa-ci",root:repo,binding,
   assert.notEqual(runtime,oldRuntime);
   const status=await call("remoteServerStatus");assert.equal(status.state,"degraded");assert.match(status.error,/runtime|integrity|version/i);assert(!status.recoveryTransient);
   await assert.rejects(call("remotePrimaryCatalog"),/SSH_RECOVERY_STOP:.*(?:runtime|integrity|version)/i);
+  await assert.rejects(call("remotePrimaryView",{primaryId:"fixture",botId:"fixture"}),/SSH_RECOVERY_STOP:.*(?:runtime|integrity|version)/i);
   await assert.rejects(call("remotePeerOutbox",{routeId:"fixture-only",before:"latest"}),/runtime|integrity|version/i);
   await assert.rejects(call("remoteMaintenanceCandidateStatus",{expectedFingerprint:pin.fingerprint,expectedRuntime:runtime,
     epochId:"00000000-0000-0000-0000-000000000000"}),/runtime|integrity|version/i);
@@ -252,7 +253,7 @@ async function wait(check){const end=Date.now()+30000;while(Date.now()<end){cons
   const catalog=await request("remotePrimaryCatalog");
   assert(catalog.bots.some(b=>b.id===botId&&b.primaryId===primaryId));
   const view=()=>request("remotePrimaryView",{botId,primaryId});
-  assert.equal((await view()).id,primaryId);
+  const oldView=await view();assert.equal(oldView.id,primaryId);assert(!Object.hasOwn(oldView,"incomingQueue"));
   // Exact old protocol and capability set are unchanged; a smaller internal
   // client budget drives real pinned rollover without negotiating any fallback.
   const limited=channel.createRequester(2),pin=read("pin"),proofs=channel.stats.proofs,frames=channel.stats.requests;

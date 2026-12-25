@@ -133,7 +133,7 @@ async function dispatch(method,data,node,runtime,channelFingerprint){
   if(fields.some(k=>typeof q[k]!=="string"||!q[k]))throw Error("Missing typed server request field");
   // The authoritative service repeats node/root/repository/branch/HEAD,
   // Bot and primary/task identity checks and durable key admission.
-  return service(method,q,{expectedNode:node});
+  return service(method,q,{expectedNode:node,...(method==="primary.desktopView"?{incomingQueueOwner:true}:{})});
 }
 async function serve(clientNonce,clientPublicKey){
   const expected=process.env.UWA_EXPECTED_NODE,runtime=require("./remote-daemon.cjs").runtimeFingerprint();

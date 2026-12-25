@@ -20,8 +20,8 @@ const cli=(...args)=>JSON.parse(execFileSync(process.env.UWA_FIXTURE_NODE,[path.
 const owner=(side,...args)=>JSON.parse(execFileSync(process.env.UWA_FIXTURE_NODE,[path.join(f.dir,side,".uwa","remote-runtime","cli.cjs"),...args],{
   env:{...process.env,HOME:path.join(f.dir,side),UWA_STATE_DIR:path.join(f.dir,side,".uwa","service")},encoding:"utf8",timeout:30000}));
 const pause=ms=>new Promise(r=>setTimeout(r,ms));
-let finished=false;
-function finish(code,error){if(finished)return;finished=true;clearTimeout(deadline);if(error)console.error(error);for(const name of ["offline","drop-reply","drop-reply-offline"]){try{fs.unlinkSync(path.join(f.dir,name));}catch{}}channel.closeAll();fs.rmSync(profile,{recursive:true,force:true});app.exit(code);}
+let finished=false,failureProbe=()=>{};
+function finish(code,error){if(finished)return;finished=true;clearTimeout(deadline);if(error){console.error(error);try{failureProbe()}catch(e){console.error("Fixture diagnostic unavailable:",e.message);}}for(const name of ["offline","drop-reply","drop-reply-offline","drop-reply-id"]){try{fs.unlinkSync(path.join(f.dir,name));}catch{}}channel.closeAll();fs.rmSync(profile,{recursive:true,force:true});app.exit(code);}
 const deadline=setTimeout(()=>finish(1,Error("remote-owner routes GUI timeout")),180000);
 app.on("browser-window-created",(_,w)=>{
   const c=w.webContents,js=async x=>{try{return await c.executeJavaScript(x)}catch(e){throw Error("Renderer fixture expression failed: "+x+"; "+e.message)}},literal=JSON.stringify;
@@ -139,6 +139,43 @@ app.on("browser-window-created",(_,w)=>{
       assert.equal(fs.readFileSync(path.join(a.binding.root,"history-starts"),"utf8"),originalCount);
       assert.equal(historyReads,6,"only explicit history actions, earlier and latest pages, no polling");
       console.log("PASS actual Electron lazy remote task history completed/cancelled/unknown recovery, cursor and no provider replay");
+      // The existing latest-history page omits the first unstarted message.
+      // Its separate bounded incoming queue is visible without entering IDs.
+      const incoming=f.incomingFixture;
+      const incomingCard=`.remote-primary-cards [data-remote-bot-id=${literal(incoming.botId)}] .primary-thread button`;
+      await wait(`!!document.querySelector(${literal(incomingCard)})`);
+      await js(`document.querySelector(${literal(incomingCard)}).click()`);
+      await wait(`document.querySelector('${pane} .remote-incoming-queue summary')?.innerText.includes('21 待处理')`);
+      const paneSelector=literal(pane+" .remote-incoming-queue");
+      await js(`document.querySelector(${paneSelector}).querySelector('summary').click()`);
+      await wait(`document.querySelector(${paneSelector}).querySelector('details').open`);
+      assert.equal(await js(`document.querySelector(${paneSelector}).querySelectorAll('.remote-incoming-row').length`),20);
+      assert.equal(await js(`document.querySelector(${paneSelector}).querySelector('.remote-incoming-row').dataset.messageId`),incoming.firstId);
+      assert(await js(`document.querySelector(${paneSelector}).innerText.includes('最早 20 条')&&document.querySelector(${paneSelector}).innerText.includes('未启用自动收件')`));
+      assert(!await js(`document.querySelector(${paneSelector}).innerText.includes('INCOMING_PRIVATE')`));
+      assert(!await js(`document.querySelector('${pane} .remote-primary-log').innerText.includes('INCOMING_PRIVATE_FIRST_0')`));
+      assert(await js(`document.querySelector('${pane} .remote-primary-queue').innerText.includes('0 待发送')||document.querySelector('${pane} .remote-primary-queue').hidden`));
+      const beforeIncoming=fs.readFileSync(path.join(a.binding.root,"incoming-hold-starts"),"utf8");
+      const light=await js("document.body.classList.contains('light')");
+      w.setContentSize(920,600);await wait("innerWidth===920&&innerHeight===600");
+      for(const theme of ["light","dark"]){
+        await js(`document.body.classList.toggle("light",${theme==="light"})`);
+        await js("new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>r(true))))");
+        assert(await js(`(()=>{const box=document.querySelector(${paneSelector}),list=box.querySelector('.remote-incoming-list'),r=box.getBoundingClientRect();return r.top>=0&&r.bottom<=innerHeight&&list.scrollHeight>list.clientHeight&&list.scrollWidth<=list.clientWidth+1&&box.scrollWidth<=box.clientWidth+1})()`));
+        if(process.env.UWA_INCOMING_SCREENSHOT)fs.writeFileSync(process.env.UWA_INCOMING_SCREENSHOT.replace(/\.png$/, "-"+theme+".png"),(await c.capturePage()).toPNG());
+      }
+      await js(`document.body.classList.toggle("light",${light})`);
+      w.setContentSize(1360,880);await wait("innerWidth===1360&&innerHeight===880");
+      // Wait through an actual ordinary pane refresh; the disclosure remains
+      // open and the oldest row stable, no new provider launch.
+      await pause(2800);
+      await wait(`document.querySelector(${paneSelector})?.querySelector('details')?.open`);
+      assert.equal(await js(`document.querySelector(${paneSelector}).querySelector('.remote-incoming-row').dataset.messageId`),incoming.firstId);
+      assert.equal(fs.readFileSync(path.join(a.binding.root,"incoming-hold-starts"),"utf8"),beforeIncoming);
+      const again=owner("a","task","list").filter(t=>t.botId===incoming.botId);
+      assert.equal(again.length,1);
+      await openSession(null);
+      console.log("PASS actual Electron incoming 21 total, oldest20 exact, disabled reason, independent user queue, compact light/dark 920x600 and stable disclosure; no new recipient execution");
 
       await panel();await offerForm("desktop-b");
       await js("void(window.confirm=()=>Promise.resolve(true))");
@@ -199,6 +236,19 @@ app.on("browser-window-created",(_,w)=>{
       assert(await js(`document.querySelector('.peer-receipt-ids').textContent.includes(${literal(sent.id)})`));
       const eventLog=()=>fs.readFileSync(path.join(f.dir,"source-transport.jsonl"),"utf8").trim().split("\n").filter(Boolean).map(JSON.parse);
       const priorDrops=eventLog().filter(e=>e.type==="lost-reply").length;
+      const probe=(side,query,args=[])=>{
+        const db=new (require("node:sqlite").DatabaseSync)(path.join(f.dir,side,".uwa","service","state.sqlite"),{readOnly:true});
+        try{db.exec("PRAGMA busy_timeout=3000");return db.prepare(query).all(...args);}finally{db.close();}
+      };
+      const receiverAcceptance=()=>probe("b","SELECT id,state FROM peer_inbound WHERE id=?",[sent.id]);
+      assert.equal(receiverAcceptance().length,0,"target message must not exist before deliberate loss");
+      failureProbe=()=>console.error("Fixture actual receiver acceptance",receiverAcceptance(),
+        "receiver message state",probe("b","SELECT id,state FROM messages WHERE id=?",[sent.id]),
+        "source outbox states",probe("a","SELECT id,state,attempted,nextAt FROM peer_outbox ORDER BY rowid"),
+        "transport tail",eventLog().slice(-20));
+      const priorIntended=eventLog().filter(e=>e.type==="lost-intended-accepted-reply").length;
+      fs.writeFileSync(path.join(f.dir,"drop-reply-id"),sent.id);
+
       const holdAfterDrop=path.join(f.dir,"drop-reply-offline");
       fs.writeFileSync(holdAfterDrop,"1");fs.writeFileSync(dropReply,"1");fs.unlinkSync(offline);
       // Wait for the real receiver execution while the reply was discarded
@@ -208,6 +258,8 @@ app.on("browser-window-created",(_,w)=>{
         if(Date.now()>until)throw Error("actual GUI target did not execute while source ACK was lost");await pause(100);
       }
       assert(eventLog().filter(e=>e.type==="lost-reply").length>priorDrops);
+      assert(eventLog().filter(e=>e.type==="lost-intended-accepted-reply").length>priorIntended,"must drop actual exact accepted target reply");
+      console.log("PASS exact accepted new peer ACK dropped, prior unrelated replies deferred:",eventLog().filter(e=>e.type==="drop-deferred-other-reply").length);
       assert.equal(fs.readFileSync(path.join(b.binding.root,"received-order"),"utf8"),"SCOPED_PEER_BODY_FIRST\nSCOPED_PEER_BODY_GUI\n");
       await click("返回发件记录");
       await wait("!!document.querySelector('.peer-outbox-row[data-state=pending]')");
