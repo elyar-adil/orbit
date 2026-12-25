@@ -1,0 +1,41 @@
+name: Validate fresh managed proof (isolated)
+on:
+  push:
+    branches: [validation/uwa-managed-proof-p24]
+permissions:
+  contents: read
+jobs:
+  integrity:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+      - name: Verify exact published Preview24 base, reviewed source tree and validation-only trigger
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^^)" = 0548c67d69b4138b20a7b9ae8c3188d16c09b24a
+          test "$(git rev-parse HEAD^:)" = 50a62dd029230a49e6c047bd16df58dff8f808cb
+          test "$(git diff --name-only HEAD^ HEAD)" = .github/workflows/validate-managed-proof-p24.yml
+          test -z "$(git diff --name-only HEAD^^ HEAD -- release-preview.json src-tauri/Cargo.toml src-tauri/tauri.conf.json .github/workflows/auto-preview-release.yml .github/workflows/pages.yml)"
+  existing-main-gates:
+    needs: integrity
+    uses: ./.github/workflows/ci.yml
+  managed-proof-two-ssh:
+    needs: integrity
+    runs-on: ubuntu-22.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Exercise actual installed fresh proof and unchanged ordinary legacy on separate OpenSSH listeners
+        run: bash checks/managed-proof-ssh-ci.sh
