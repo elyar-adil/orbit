@@ -13,6 +13,29 @@ const active = ["running", "cancelling"];
 const expiry = 30000;
 const serviceDir = () =>
   process.env.UWA_STATE_DIR || path.join(os.homedir(), ".uwa", "service");
+function managedProofLease(){
+  const home=path.join(os.homedir(),".uwa"),base=path.dirname(path.resolve(serviceDir()));
+  const names=["managed-proof-v1","stable-launcher-v1","stable-admission-v1","stable-attest-v1"],present=p=>{try{fs.lstatSync(p);return true;}catch(e){if(e.code==="ENOENT")return false;throw e;}};
+  if(![home,base].some(dir=>names.some(n=>present(path.join(dir,n)))))return null;
+  if(process.platform!=="linux"||base!==home||path.resolve(serviceDir())!==path.join(home,"service")||present(path.join(home,names[0])))
+    throw Error("Unsupported managed proof state directory or generation");
+  const generation=process.env.UWA_MANAGED_PROOF_GENERATION,fd=Number(process.env.UWA_MANAGED_PROOF_FD),expectedRuntime=process.env.UWA_EXPECTED_RUNTIME;
+  if(!/^[a-f0-9]{64}$/.test(generation||"")||! /^[a-f0-9]{64}$/.test(expectedRuntime||"")||!Number.isSafeInteger(fd)||fd<3)
+    throw Error("Managed proof requires inherited generation lease; unwrapped entry denied");
+  const stable=path.join(home,names[1]),dir=path.join(home,names[2]),pins={"launcher.py":"62a0e92aa051fb63e9d65175ee77bdd73d55bc170673af9bdf2726a49eb3c08f","lease.cjs":"e168575df42bd0998511b1dcaca22fc56f8c067afb738cb9d1ee48c1999da19f","provenance.cjs":"cd7ab875fdbf55fe34aba7294878d6ce27cbbb59bb6d09b3b1d478dfefc8062f"};
+  const st=fs.lstatSync(stable);if(!st.isDirectory()||st.uid!==process.getuid()||(st.mode&0o777)!==0o700||
+    JSON.stringify(fs.readdirSync(stable).sort())!==JSON.stringify(Object.keys(pins).sort()))throw Error("Unsafe stable launcher inventory");
+  const verified={};for(const n of Object.keys(pins)){
+    const f=fs.openSync(path.join(stable,n),fs.constants.O_RDONLY|fs.constants.O_NOFOLLOW|fs.constants.O_NONBLOCK);
+    try{const s=fs.fstatSync(f);if(!s.isFile()||s.uid!==process.getuid()||(s.mode&0o777)!==0o600||s.nlink!==1||s.size>16384)throw Error("Unsafe stable launcher file");
+      const b=Buffer.alloc(16385),length=fs.readSync(f,b,0,b.length,null);if(length!==s.size||createHash("sha256").update(b.subarray(0,length)).digest("hex")!==pins[n])throw Error("Stable launcher digest mismatch");verified[n]=b.subarray(0,length);
+    }finally{fs.closeSync(f);}
+  }
+  const guard={exports:{}};new Function("module","exports","require",verified["lease.cjs"].toString("utf8"))(guard,guard.exports,require);
+  guard.exports.verifySharedLease(fd,dir,{protocol:"uwa-stable-launcher-proof-v1",launcher:"797355c5c0c7a5e5ffc72a69573266717a1cd3a28e06a3e1910b6dbbc5e000d9",runtime:expectedRuntime,generation});
+  if(require("./remote-daemon.cjs").runtimeFingerprint()!==expectedRuntime)throw Error("Managed proof runtime digest mismatch");
+  return {fd,generation};
+}
 const eventFile = () => path.join(serviceDir(), "delegate-events.signal");
 function signalEvent() {
   try {
@@ -1525,6 +1548,8 @@ function maintenanceService(db,method,data,context) {
   throw Error("Unknown maintenance method");
 }
 function service(method, data = {}, context = {}) {
+  if(managedProofLease()&&(!["bot.list","bot.whoami","server.key"].includes(method)||Object.hasOwn(context,"credential")))
+    throw Error("Managed proof mode: service application admission unavailable");
   if(method.startsWith("maintenance."))return withDb(db=>maintenanceService(db,method,data,context),{maintenanceAdmin:true});
   return withDb((db,fence) => {
     if(context.expectedNode && nodeId(db)!==context.expectedNode)
@@ -1941,6 +1966,7 @@ function update(id, fn) {
   });
 }
 function trackedRun(q, emit, runner) {
+  if(managedProofLease())throw Error("Managed proof mode: provider admission unavailable");
   const credential =
     q.botId && !q.target ? randomBytes(32).toString("hex") : null;
   const entry = begin(q, credential);
@@ -2101,4 +2127,4 @@ function trackedRun(q, emit, runner) {
     resize: (...args) => child?.resize?.(...args),
   };
 }
-module.exports = { service, trackedRun, waitEvent, serviceDir };
+module.exports = { service, trackedRun, waitEvent, serviceDir, managedProofLease };

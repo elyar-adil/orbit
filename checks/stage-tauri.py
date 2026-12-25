@@ -4,6 +4,7 @@ import platform
 import shutil
 import sys
 from pathlib import Path
+from stage_managed_resources import stage_optional_managed_resources
 
 os.chdir(Path(__file__).resolve().parents[1])
 dest = Path("src-tauri/sidecar")
@@ -16,6 +17,7 @@ node = "node.exe" if sys.platform == "win32" else "node"
 shutil.copy2(shutil.which(node), dest / node)
 for name in ["sidecar.cjs", "ssh.cjs", "local.cjs", "backend.cjs", "projects.cjs", "bots.cjs", "service.cjs", "memory.cjs", "peers.cjs", "server-identity.cjs", "remote-channel.cjs", "delegations.cjs", "daemon.cjs", "daemon-client.cjs", "remote-daemon.cjs", "remote-bootstrap.py", "nodes.cjs", "cli.cjs", "worker.py"]:
     shutil.copy2(name, dest)
+stage_optional_managed_resources(Path.cwd(),dest)
 shutil.copytree("skills", dest / "skills")
 pty = dest / module
 pty.mkdir(parents=True)

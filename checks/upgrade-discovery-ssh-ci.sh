@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Exact published runtimes, disposable loopback SSH identities, zero model calls.
-# Existing git objects for all four release SHAs must be available.
+# Existing git objects for all six release SHAs must be available.
 set -Eeuo pipefail
 cd "$(dirname "$0")/.."
 run_case() (
@@ -129,6 +129,16 @@ const wait=async fn=>{const end=Date.now()+12000;while(Date.now()<end){const x=a
     return;
   }
   assert.equal(descriptor.version,version);
+  if(version==="2.0.23"){
+    assert.deepEqual(descriptor.capabilities,require(oldDir+"/server-identity.cjs").CAPABILITIES);
+    const beforeTransfer=channel.stats.requests;
+    // Published Preview24 supports transfer v2 with its own exact matching
+    // client, but an older-runtime inspection is NEVER transfer admission.
+    assert.throws(()=>channel.openTransfer(pin,{nodeId:pin.nodeId,runtime:prior.runtime,serverFingerprint:pin.fingerprint,
+      generation:"a".repeat(64),epochId:crypto.randomUUID()}),/Exact current enrolled transfer identity required/);
+    assert.equal(channel.stats.requests,beforeTransfer);
+    assert(!descriptor.capabilities.some(method=>method.startsWith("maintenance.transfer")));
+  }
   assert.equal(remote.runtimeFingerprint(descriptor.manifest),prior.runtime);
   assert.deepEqual(before,descriptor.manifest);
   const frames=channel.stats.requests;
@@ -142,7 +152,7 @@ const wait=async fn=>{const end=Date.now()+12000;while(Date.now()<end){const x=a
   const {matchingOldClient,openMatchingOldClient}=await import("./ssh-connect.js");
   const health=await backend.request({...endpoint,op:"remoteServerStatus"}),state={...health,upgradeObservation:report};
   const release=matchingOldClient(endpoint,state);
-  assert.equal(release.tag,"v"+version+"-preview."+({"2.0.18":19,"2.0.19":20,"2.0.20":21,"2.0.21":22,"2.0.22":23}[version]));
+  assert.equal(release.tag,"v"+version+"-preview."+({"2.0.18":19,"2.0.19":20,"2.0.20":21,"2.0.21":22,"2.0.22":23,"2.0.23":24}[version]));
   const opened=[];assert(openMatchingOldClient(endpoint,state,endpoint,state,(...a)=>opened.push(a)));
   assert.deepEqual(opened,[["https://github.com/elyar-adil/uwa/releases/tag/"+release.tag,release.tag]]);
   assert.equal(channel.stats.requests-frames,version==="2.0.18"?2:3);
@@ -187,7 +197,7 @@ const wait=async fn=>{const end=Date.now()+12000;while(Date.now()<end){const x=a
     const sealedDb=sealedDigest();
     const absent=await inspect();assert.equal(absent.admissionSealed,true);assert.equal(absent.candidate.state,"absent");
     assert.equal(sealedDigest(),sealedDb,"read-only inspection preserves sealed SQLite bytes");
-    if(["2.0.20","2.0.21","2.0.22"].includes(version)){
+    if(["2.0.20","2.0.21","2.0.22","2.0.23"].includes(version)){
       // Explicit fixture-only owner stage through the OLD supported protocol,
       // never through inspection or Connect. The synthetic candidate cannot
       // be treated as trusted source and must not run its execution sentinel.
@@ -241,7 +251,7 @@ const wait=async fn=>{const end=Date.now()+12000;while(Date.now()<end){const x=a
   assert.equal(keyAfter.fingerprint,keyBefore.fingerprint);
   assert(!fs.existsSync(path.join(dir,"home",".uwa","remote-upgrade.json")));
   assert(!fs.existsSync(path.join(dir,"home",".uwa","remote-runtime.previous")));
-  console.log("PASS",version,"actual signed read-only upgrade inspection, wrong key/node + unknown bytes fail before payload, no current fallback, active runtime/key/PID preserved"+(version==="2.0.18"?"":", actual active/unknown blockers and preauthenticated application seal")+(["2.0.20","2.0.21","2.0.22"].includes(version)?", inactive candidate and tamper status":""));
+  console.log("PASS",version,"actual signed read-only upgrade inspection, wrong key/node + unknown bytes fail before payload, no current fallback, active runtime/key/PID preserved"+(version==="2.0.18"?"":", actual active/unknown blockers and preauthenticated application seal")+(["2.0.20","2.0.21","2.0.22","2.0.23"].includes(version)?", inactive candidate and tamper status":""));
 })().catch(e=>{console.error(e);process.exitCode=1;}).finally(()=>{channel.closeAll();oldChannel.closeAll();});
 NODE
 )
@@ -250,4 +260,5 @@ run_case f63730d58b477d97e971bc958d40fba061210755 2.0.19
 run_case f1cd9cf34c26e5388ae241cf0ac2bbdd2ab1aa02 2.0.20
 run_case 3cc670415e28fec4700f5dc6589136df45fe9603 2.0.21
 run_case c75931d66e8c469fba3e359abcf010123cc873ea 2.0.22
+run_case 0548c67d69b4138b20a7b9ae8c3188d16c09b24a 2.0.23
 run_case 6d23372d5b1c27fd05a8512eae04d75e61369367 baseline-6d23372

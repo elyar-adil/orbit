@@ -1,1 +1,26 @@
 frame-runtime.txt text eol=lf
+
+# Runtime and validation-only managed resource identities hash exact bytes.
+# Platform checkouts must retain canonical LF; do not normalize at runtime.
+/backend.cjs text eol=lf
+/bots.cjs text eol=lf
+/cli.cjs text eol=lf
+/daemon.cjs text eol=lf
+/daemon-client.cjs text eol=lf
+/delegations.cjs text eol=lf
+/local.cjs text eol=lf
+/service.cjs text eol=lf
+/memory.cjs text eol=lf
+/peers.cjs text eol=lf
+/server-identity.cjs text eol=lf
+/remote-channel.cjs text eol=lf
+/worker.py text eol=lf
+/remote-daemon.cjs text eol=lf
+/remote-bootstrap.py text eol=lf
+/nodes.cjs text eol=lf
+/managed-resources.cjs text eol=lf
+/managed-launcher/bootstrap.py text eol=lf
+/managed-launcher/launcher.py text eol=lf
+/managed-launcher/lease.cjs text eol=lf
+/managed-launcher/provenance.cjs text eol=lf
+/managed-launcher/resource-lock.json text eol=lf

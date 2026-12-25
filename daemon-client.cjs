@@ -2,7 +2,7 @@ const net = require("node:net");
 const fs = require("node:fs");
 const path = require("node:path");
 const { spawn } = require("node:child_process");
-const { service, serviceDir } = require("./service.cjs");
+const { service, serviceDir, managedProofLease } = require("./service.cjs");
 const descriptor = () => path.join(serviceDir(), "daemon.json");
 function credentials() {
   const file = descriptor();
@@ -25,6 +25,7 @@ function credentials() {
   return d;
 }
 function request(method, data = {}) {
+  if(managedProofLease()&&!["status","stop"].includes(method))throw Error("Managed proof mode: daemon application admission unavailable");
   return new Promise((resolve, reject) => {
     let d;
     try {
@@ -89,13 +90,15 @@ async function ensure() {
   // Competing starters are rejected by the exclusive daemon lock. Never remove
   // a lock or kill an unknown PID as part of an automatic retry.
   const env = { ...process.env, ELECTRON_RUN_AS_NODE: "1" };
+  const managed=managedProofLease();
+  if(managed)env.UWA_MANAGED_PROOF_FD="3";
   delete env.UWA_BOT_TOKEN;
   const log = fs.openSync(path.join(serviceDir(), "daemon.log"), "a", 0o600);
   try {
     const child = spawn(
       process.execPath,
       [path.join(__dirname, "daemon.cjs")],
-      { env, detached: true, stdio: ["ignore", log, log], windowsHide: true },
+      { env, detached: true, stdio: ["ignore", log, log,...(managed?[managed.fd]:[])], windowsHide: true },
     );
     child.on("error", () => {});
     child.unref();
