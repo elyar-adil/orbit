@@ -329,6 +329,13 @@ process.stdin.setEncoding("utf8").on("data",v=>prompt+=v).on("end",()=>{
   if(prompt.includes("Current owner message:")){
     const body=prompt.split("Current owner message:\n").at(-1).split("\n\nUwa")[0].trim();
     fs.appendFileSync("gui-order","start:"+body+"\n");
+    if(body==="GUI_STOP"||body==="GUI_AFTER_STOP"){
+      const flag=process.argv.indexOf("--session");
+      fs.appendFileSync("gui-provider-resume",JSON.stringify({body,session:flag<0?null:process.argv[flag+1]})+"\n");
+      // Real provider output identifies the established conversation before
+      // a confirmed Stop; do not wait for a completed reply to emit it.
+      console.log(JSON.stringify({type:"step_start",sessionID:"remote-primary-provider"}));
+    }
     const done=()=>{fs.appendFileSync("gui-order","done:"+body+"\n");reply("GUI_REPLY_"+body);};
     if(body==="GUI_HOLD"||body==="GUI_STOP"||body==="GUI_TASK_HOLD"){
       const timer=setInterval(()=>{if(fs.existsSync("release-"+body)){clearInterval(timer);done();}},70);

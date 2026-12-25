@@ -11,7 +11,22 @@ export const queueOwners = (g) => g.mode === "room"
 export function queueRows(g) {
   return queueOwners(g).flatMap(({g,b}) =>
     queue(g,b).map((entry) => ({g,b,entry}))
-  ).sort((a,b) => a.entry.created-b.entry.created);
+  ); // Each lane is already in its authoritative FIFO order.
+}
+// A pending item can move only within its contiguous unstarted lane segment.
+// Running/unknown entries remain immovable barriers, including after reload.
+export function pendingRange(items,entry) {
+  const index=items.indexOf(entry);
+  if(index<0||entry.state!=="pending")return null;
+  let first=index,last=index;
+  while(first>0&&items[first-1].state==="pending")first--;
+  while(last+1<items.length&&items[last+1].state==="pending")last++;
+  return {index,first,last};
+}
+export function movePending(items,entry,to) {
+  const range=pendingRange(items,entry);
+  if(!range||!Number.isInteger(to)||to<range.first||to>range.last||to===range.index)return false;
+  items.splice(range.index,1);items.splice(to,0,entry);return true;
 }
 export function recoverQueues(g, uid) {
   let changed = false;

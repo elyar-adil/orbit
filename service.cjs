@@ -1633,6 +1633,8 @@ function service(method, data = {}, context = {}) {
     }
   });
 }
+// This is the same bounded provider ID grammar used by bots.invocation.
+const validProviderSession=value=>typeof value==="string"&&/^[\w-]{1,160}$/.test(value);
 function begin(q, credential) {
   if (!engines.includes(q.agent) || typeof q.root !== "string" || !q.root)
     throw Error("Invalid engine or workspace");
@@ -1713,10 +1715,14 @@ function begin(q, credential) {
     }
     let session=q.session || null;
     if(primary) {
-      // Only resume the most recent successfully completed same-engine run.
-      // Never trust a renderer's stale provider session or a task's session.
+      // Stop ends the latest turn, not its established provider conversation.
+      // A confirmed local/verified-server cancellation may preserve an ID
+      // supplied by the provider or inherited from a prior authoritative run.
+      // Failed/unknown runs, an engine change or no valid ID do not resume;
+      // never search older rows, trust a renderer hint or replay old input.
       const previous=db.prepare("SELECT agent,providerSession,state FROM tasks WHERE sessionId=? AND botId=? AND root=? AND target IS NULL ORDER BY rowid DESC LIMIT 1").get(primary.id,primary.botId,primary.root);
-      session=previous?.state==="completed" && previous.agent===q.agent ? previous.providerSession : null;
+      session=previous&&["completed","cancelled"].includes(previous.state)&&previous.agent===q.agent&&
+        validProviderSession(previous.providerSession)?previous.providerSession:null;
     }
     const id = randomUUID(),
       now = Date.now();
@@ -1883,7 +1889,7 @@ function trackedRun(q, emit, runner) {
         inboxFinalText: event.text,
       }));
       event = { ...event, state: final.state };
-    } else if (event.session) {
+    } else if (event.session && (!primaryContext || validProviderSession(event.session))) {
       update(entry.id, (row) => ({
         ...row,
         providerSession: String(event.session),

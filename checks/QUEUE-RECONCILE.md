@@ -83,3 +83,34 @@ claim of a supported upgrade and no automatic upgrade or fallback. Published 2.0
 explicit compatibility mode, without new runtime capabilities. No remote
 method or admission policy was added; no independent physical host or real
 model is tested here.
+
+## Local queue controls and tab UX
+
+Pending local queue messages can be edited in place (same ID), moved within
+that Bot/room FIFO by drag, arrow buttons or Alt+arrow, deleted with an undo
+notice, or withdrawn to the existing draft. The active/unknown entry is an
+ordering barrier; only the original read-only reconciliation is offered for
+unknown local admission. The priority action says "next" while work is
+running, and "send now" for an idle verified local lane; it never interrupts
+or injects into a one-shot provider process. A restored idle deleted message
+requires explicit Continue. The inline editor holds its own message from
+admission until saved/cancelled and shares the existing unsaved-edit warning.
+The verified Server's authoritative queue is a separate protocol, not altered
+by these local cache controls.
+
+```sh
+npm run build
+xvfb-run -a node_modules/.bin/electron --no-sandbox checks/queue-tab-ux-desktop.cjs
+```
+
+The isolated real Electron fixture drives trusted tab and queue drag/drop,
+keyboard sorting and actual queue action clicks. It checks the persisted FIFO,
+same message IDs, deletion/undo/withdrawal, busy priority versus idle dispatch,
+restart and retained drafts, with exactly four provider launches and matching
+written side effects. Durable chat tab order/active identity survives reload;
+transient editor, terminal, SSH/settings and new draft panes do not reopen or
+run automatically. Chrome labels are nonselectable, chat/code/input and Ace
+selection remain functional. The processing spinner rotates except under
+reduced motion, and visible controls are hit-tested at 920x600 and 1360x880 in
+both themes. No physical IME, real model, provider steer, or remote mutation
+is claimed by this UI-only milestone.

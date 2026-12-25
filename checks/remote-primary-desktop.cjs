@@ -116,6 +116,12 @@ app.on("browser-window-created",(_,w)=>{
       await reply("GUI_AFTER_FAIL");
       await send("GUI_STOP");
       await wait(`document.querySelector('${pane} .remote-queue-row[data-state=running]')?.innerText.includes('GUI_STOP')`);
+      // Wait for the actual provider invocation, not merely accepted state.
+      const providerTrace=path.join(fixture.repo,"gui-provider-resume");
+      const providerDeadline=Date.now()+8000;
+      while(!fs.existsSync(providerTrace)&&Date.now()<providerDeadline)await new Promise(r=>setTimeout(r,100));
+      const resumedBeforeStop=JSON.parse(fs.readFileSync(providerTrace,"utf8").trim());
+      assert.deepEqual(resumedBeforeStop,{body:"GUI_STOP",session:"remote-primary-provider"});
       await send("GUI_AFTER_STOP");await queueCount(1);
       await js(`[...document.querySelectorAll('${pane} .remote-queue-row[data-state=running] button')].find(x=>x.innerText.includes('停止')).click()`);
       await wait(`document.querySelector('${pane} .remote-queue-pause')!==null`);
@@ -123,6 +129,10 @@ app.on("browser-window-created",(_,w)=>{
       await wait(`!!document.querySelector('${pane} .remote-queue-title button')&&!document.querySelector('${pane} .remote-queue-title button').disabled`);
       await js(`document.querySelector('${pane} .remote-queue-title button').click()`);
       await reply("GUI_AFTER_STOP");
+      assert.deepEqual(fs.readFileSync(providerTrace,"utf8").trim().split("\n").map(JSON.parse),[
+        {body:"GUI_STOP",session:"remote-primary-provider"},
+        {body:"GUI_AFTER_STOP",session:"remote-primary-provider"}
+      ]);
       await wait(`document.querySelector('${pane} .remote-primary-queue').hidden`);
       // A queued send captured the old Git binding. Change the real remote
       // worktree HEAD while another accepted task is active, then release it.

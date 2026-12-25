@@ -102,6 +102,9 @@ app.on("browser-window-created",(_,window)=>{
    await seed("missing","MISSING_ORIGINAL");await reload();await open();
    const check="document.querySelector('#sendQueue [data-reconcile-request]')";
    await wait(`!!${check}&&!${check}.disabled`);
+   // The unknown original is not an editable/deletable/reorderable message.
+   assert.equal(await js("document.querySelector('#sendQueue .queueEntry[data-state=unknown]').querySelectorAll('[data-queue-action=edit],[data-queue-action=up],[data-queue-action=down],[data-queue-action=move],[data-queue-action=delete],[data-queue-action=withdraw],[data-queue-action=priority]').length"),0);
+   assert(await js("document.querySelector('#sendQueue .queueEntry[data-state=pending] [data-queue-action=priority]').disabled"));
    await js(`{const button=${check};button.click();button.click()}`);
    await wait("document.querySelector('#toast').textContent.includes('尚无原请求的接收回执')");
    const cached=await readGroup(session);assert.equal(cached.bots[0].messageQueue[0].state,"unknown");assert.equal(cached.bots[0].pendingRun.id,"missing");assert.equal(cached.bots[0].messageQueue[1].state,"pending");assert(cached.bots[0].queuePaused);

@@ -88,7 +88,7 @@ app.on("browser-window-created",(_,w)=>{
    // different Bot remains independent; the affected Bot supports FIFO and withdrawal.
    const h=await hold("HOLD_PREFLIGHT");await send("LOCAL_PREFLIGHT");const first=await find("LOCAL_PREFLIGHT");await reason("Bot 正在执行其他任务");noTask(first);
    await send("LOCAL_WITHDRAW");const withdraw=await find("LOCAL_WITHDRAW");await fill("KEEP_DRAFT");
-   await js(`document.querySelector('[data-queue-id="${withdraw.id}"] button').click()`);await wait("document.querySelector('#brief').value==='KEEP_DRAFT\\n\\nLOCAL_WITHDRAW'");noTask(withdraw);
+   await js(`document.querySelector('[data-queue-id="${withdraw.id}"] [data-queue-action=withdraw]').click()`);await wait("document.querySelector('#brief').value==='KEEP_DRAFT\\n\\nLOCAL_WITHDRAW'");noTask(withdraw);
    await openPrimary(other.id);await send("LOCAL_OTHER");await until(()=>service("task.list").some(t=>t.botId===other.id&&t.sessionId===otherPrimary.id&&t.state==="completed"),"other Bot incorrectly blocked");
    await openPrimary(bot.id);await release(h);const accepted=await done(first);await empty();assert.equal(count(first.text),1);assert.equal(count("LOCAL_OTHER"),1);assert.equal(await js("document.querySelector('#brief').value"),"KEEP_DRAFT\n\nLOCAL_WITHDRAW");
    assert.equal((await readGroup(primary.id)).bots[0].log.filter(x=>x.kind==="user"&&x.queueId===first.id&&x.taskId===accepted.id).length,1);

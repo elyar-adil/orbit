@@ -7,7 +7,8 @@ import { contacts, addContact } from "./contacts.js";
 import { showChatMenu } from "./chat-menu.js";
 import { roomRecipients } from "./room.js";
 import { imeGuard, createDraftStore } from "./composer-input.js";
-import { queue, queueOwners, queueRows, recoverQueues, finishQueuedRun, queueRequestKey, waitingForBot } from "./chat-queue.js";
+import { queue, queueOwners, queueRows, recoverQueues, finishQueuedRun, queueRequestKey, waitingForBot, pendingRange, movePending } from "./chat-queue.js";
+import { orderedTabs, moveTab, savedChatTabs } from "./tab-order.js";
 import "./composer-queue.css";
 import {
   preferences,
@@ -86,11 +87,13 @@ const name = (p) =>
   p.defaultWorkspace ? "默认工作区" : p.root.split(/[\\/]/).pop() || "/";
 function notice(e) {
   let t = $("#toast");
+  t.classList.remove("queue-feedback");
   t.textContent = e.message || e;
   t.hidden = false;
   clearTimeout(timer);
   timer = setTimeout(() => (t.hidden = true), 6000);
 }
+function queueNotice(text){notice(text);$("#toast").classList.add("queue-feedback");}
 window.onunhandledrejection = (e) => notice(e.reason);
 async function api(p, op, extra = {}) {
   return window.uwa.request({ ...p, op, ...extra });
@@ -635,11 +638,12 @@ function task(label, symbol) {
     )
       return;
     if(!tasks.includes(t)||t.memoryBusy)return;
+    const closingOrder=liveTabOrder(t.p),closingIndex=closingOrder.indexOf(t);
     t.dispose?.();
     node.remove();
     tasks = tasks.filter((x) => x !== t);
     if (active !== t) return sidebar();
-    const next = tasks.findLast((x) => x.p === t.p) || tabsFor(t.p).at(-1);
+    const next=closingOrder[closingIndex-1]||closingOrder[closingIndex+1];
     if (next) activateTab(t.p, next);
     else emptyChat();
   };
@@ -995,7 +999,7 @@ window.onkeydown = (e) => {
   }
 };
 window.onbeforeunload = (e) => {
-  if (runs.size || (drafts.storageFailed&&[...drafts.values()].some(Boolean)) ||
+  if (runs.size || [...queueEdits.values()].some(edit=>edit.text!==edit.entry.text) || (drafts.storageFailed&&[...drafts.values()].some(Boolean)) ||
       [...drafts.keys()].some(id=>!id.includes(":") && drafts.get(id)) ||
       (brief.value.trim() && !brief.dataset.context.includes(":")) ||
       tasks.some((t) => t.running || t.dirty || t.memoryDirty || t.memoryBusy)) {
@@ -1096,6 +1100,12 @@ function row(parent, cls = "") {
 function small(parent, s) {
   return el("small", parent, s);
 }
+function processingStatus(parent,text) {
+  const status=row(parent,"processing-status");
+  status.setAttribute("role","status");
+  const spinner=el("span",status);spinner.className="processing-spinner";spinner.setAttribute("aria-hidden","true");
+  small(status,text);
+}
 function choice(parent, items, value, fn) {
   let s = el("select", parent);
   for (const [k, v] of items) el("option", s, v).value = k;
@@ -1180,7 +1190,39 @@ function saveGroup(g) {
 }
 const chatTabs = new Map();
 const lastTabs = new Map();
-let chatTab;
+const tabOrders=new Map(),restoredTabProjects=new Set();
+let chatTab,tabDrag=null,tabDragClick=null;
+function restoreChatTabs(p){
+  const id=key(p);if(!serviceReady||restoredTabProjects.has(id))return;
+  restoredTabProjects.add(id);
+  const saved=savedChatTabs(localStorage["uwa.open-tabs:"+id],projectGroups(p));
+  const chats=tabsFor(p),existing=chats.slice();
+  const restored=saved.tabs.map(({group,focus})=>existing.find(t=>t.group===group)||{
+    id:uid(),group,focus,mode:group.mode,agent:group.bots.find(b=>b.id===focus)?.agent||group.bots[0]?.agent,
+    roster:group.bots.map(({name,agent,model,color,memory,role,avatar,profileId})=>({name,agent,model,color,memory,role,avatar,profileId})),isolated:!!group.isolate
+  });
+  chats.splice(0,chats.length,...orderedTabs(restored,[...restored,...existing]));
+  if(!lastTabs.has(id)){
+    const selected=restored.find(t=>t.group.id===saved.active)||restored.at(-1);
+    if(selected)lastTabs.set(id,selected);
+  }
+}
+function liveTabOrder(p){
+  const id=key(p),live=[...tabsFor(p),...tasks.filter(t=>t.p===p)];
+  const ordered=orderedTabs(tabOrders.get(id)||[],live);tabOrders.set(id,ordered);return ordered;
+}
+function persistTabOrder(p,entries){
+  const id=key(p);if(!restoredTabProjects.has(id))return;
+  const durable=entries.filter(t=>t.group&&groups.includes(t.group)&&!archived(t.group));
+  const active=lastTabs.get(id)?.group?.id;
+  try{const storageKey="uwa.open-tabs:"+id,encoded=JSON.stringify({tabs:durable.slice(0,100).map(t=>({id:t.group.id,focus:t.focus})),active:durable.some(t=>t.group.id===active)?active:null});if(localStorage[storageKey]!==encoded)localStorage[storageKey]=encoded;}
+  catch(error){console.warn("Unable to persist tab order",error.message);}
+}
+function reorderTab(p,t,to){
+  if(current!==p)return;
+  const entries=liveTabOrder(p);if(!moveTab(entries,t,to))return;
+  tabOrders.set(key(p),entries);persistTabOrder(p,entries);drawTabs(p);paint();
+}
 function tabsFor(p) {
   const id = key(p);
   if (!chatTabs.has(id)) chatTabs.set(id, []);
@@ -1227,7 +1269,8 @@ function drawTabs(p) {
   const focusKey = strip.contains(document.activeElement) ? document.activeElement.dataset.tabKey : null;
   strip.replaceChildren();
   const chats = tabsFor(p);
-  const entries = [...chats, ...tasks.filter((t) => t.p === p)];
+  const entries=liveTabOrder(p);
+  persistTabOrder(p,entries);
   for (const t of entries) {
     const selected = active ? active === t : chatTab === t;
     const wrap = el("div", strip);
@@ -1249,13 +1292,30 @@ function drawTabs(p) {
         ((t.group?.mode || t.mode) === "solo" && "message-circle") ||
         "users",
       title.slice(0, 60),
-      () => activateTab(p, t),
+      () => {if(!tabDrag&&!tabDragClick)activateTab(p,t);},
     );
     tab.title = t.path || title;
     tab.dataset.tabKey = tabKey + ":open";
     tab.className = "tab-open";
     tab.setAttribute("aria-label", title);
     tab.setAttribute("aria-current", String(selected));
+    tab.draggable=true;tab.setAttribute("aria-keyshortcuts","Alt+ArrowLeft Alt+ArrowRight");
+    tab.onkeydown=e=>{if(e.altKey&&["ArrowLeft","ArrowRight"].includes(e.key)){e.preventDefault();const i=liveTabOrder(p).indexOf(t);reorderTab(p,t,i+(e.key==="ArrowLeft"?-1:1));}};
+    tab.ondragstart=e=>{
+      if(current!==p||!liveTabOrder(p).includes(t)){e.preventDefault();return;}
+      tabDrag={p,tab:t};e.dataTransfer.effectAllowed="move";e.dataTransfer.setData("text/plain","uwa-tab:"+tabKey);wrap.classList.add("dragging");
+    };
+    tab.ondragend=()=>{tabDrag=null;strip.querySelectorAll(".dragging,.drop-before,.drop-after").forEach(x=>x.classList.remove("dragging","drop-before","drop-after"));};
+    const dropPosition=e=>{
+      if(!tabDrag||tabDrag.p!==p||tabDrag.tab===t||current!==p)return null;
+      const order=liveTabOrder(p),source=order.indexOf(tabDrag.tab),target=order.indexOf(t);
+      if(source<0||target<0)return null;
+      const after=e.clientX>wrap.getBoundingClientRect().left+wrap.getBoundingClientRect().width/2;
+      const raw=target+(after?1:0);return {after,to:raw-(source<raw?1:0)};
+    };
+    wrap.ondragover=e=>{const pos=dropPosition(e);if(!pos)return;e.preventDefault();e.dataTransfer.dropEffect="move";wrap.classList.toggle("drop-before",!pos.after);wrap.classList.toggle("drop-after",pos.after);};
+    wrap.ondragleave=e=>{if(!wrap.contains(e.relatedTarget))wrap.classList.remove("drop-before","drop-after");};
+    wrap.ondrop=e=>{const pos=dropPosition(e);if(!pos)return;e.preventDefault();const moved=tabDrag.tab;tabDrag=null;tabDragClick=moved;setTimeout(()=>{if(tabDragClick===moved)tabDragClick=null;},120);reorderTab(p,moved,pos.to);};
     const close = btn(wrap, "x", "", async () => {
       if (t.node) return t.close();
       if (
@@ -1265,6 +1325,7 @@ function drawTabs(p) {
       )
         return;
       if(!chats.includes(t))return;
+      const closingOrder=liveTabOrder(p),closingIndex=closingOrder.indexOf(t);
       chats.splice(chats.indexOf(t), 1);
       drafts.delete(t.id);
       if (brief.dataset.context === t.id) brief.value = "";
@@ -1275,7 +1336,7 @@ function drawTabs(p) {
         paint();
         return;
       }
-      const next = entries[entries.indexOf(t) - 1] || entries[1];
+      const next=closingOrder[closingIndex-1]||closingOrder[closingIndex+1];
       if (next) activateTab(p, next);
       else emptyChat();
     });
@@ -1284,11 +1345,11 @@ function drawTabs(p) {
     close.className = "tab-close";
     close.setAttribute("aria-label", "关闭 " + title.slice(0, 32));
   }
-  if (focusKey) [...strip.querySelectorAll("[data-tab-key]")].find(button => button.dataset.tabKey === focusKey)?.focus({ preventScroll: true });
-  strip
-    .querySelector(".current")
-    ?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  const focused=focusKey&&[...strip.querySelectorAll("[data-tab-key]")].find(button => button.dataset.tabKey===focusKey);
+  focused?.focus({preventScroll:true});
+  (focused?.closest(".tabItem")||strip.querySelector(".current"))?.scrollIntoView({block:"nearest",inline:"nearest"});
 }
+window.addEventListener("resize",()=>$("#openTabs .current")?.scrollIntoView({block:"nearest",inline:"nearest"}));
 function avatarPicker(parent, selected, change) {
   const avatars = row(parent, "portraits");
   for (let i = 0; i < 9; i++) {
@@ -1726,7 +1787,7 @@ async function ensurePrimaryGroup(p,profile) {
 async function ensurePrimaryGroups(p){
   if(p.target)return;
   for(const profile of profiles())await ensurePrimaryGroup(p,profile);
-  if(current===p){records(p);paint();}
+  if(current===p){restoreChatTabs(p);records(p);drawTabs(p);paint();}
 }
 async function openPrimary(p,profile){
   try{
@@ -2737,13 +2798,14 @@ function emptyChat() {
   selectedGroup = null;
   focusBot = null;
   lastTabs.delete(key(current));
-  const next = tabsFor(current).at(-1);
+  const next=liveTabOrder(current).filter(t=>!t.node).at(-1);
   if (next) return activateTab(current, next);
   show(current);
 }
 function teamView(p, reading = new Map()) {
   hideSuggestions();
   if (projectKey !== key(p)) {
+    restoreChatTabs(p);
     projectKey = key(p);
     chatTab = lastTabs.get(projectKey);
 
@@ -3017,7 +3079,7 @@ function roomLog(g) {
       renderReply(block, m.body, !busy(m.sender));
     } else block.textContent = m.body;
   }
-  for (const b of g.bots.filter(busy)) small(log, b.name + " 正在处理…");
+  for (const b of g.bots.filter(busy)) processingStatus(log,b.name+" 正在处理…");
   if (bottom) log.scrollTop = log.scrollHeight;
 }
 function renderRoom(g) {
@@ -3954,7 +4016,7 @@ function renderLog(b) {
       block.append(m.body);
     }
   }
-  if (busy(b) && b.log.at(-1)?.kind !== "reply") small(log, "正在处理…");
+  if (busy(b) && b.log.at(-1)?.kind !== "reply") processingStatus(log,"正在处理…");
   // Primary projections can repaint without the surrounding team view.
   if (peers.length) createIcons({ icons, root: log });
   if (bottom) log.scrollTop = log.scrollHeight;
@@ -4323,6 +4385,8 @@ stopDispatch.id="stopDispatch";
 stopDispatch.hidden=true;
 $("#dispatch").before(stopDispatch);
 const draining=new Set(), admissions=new Set(), workflows=new Set(), inboxWaiters=new Map();
+const queueEdits=new Map();
+let queueDrag=null,queueFocus=null;
 const queueKey=(g,b)=>g.id+":"+(b?.id||"room");
 const draftKeyFor=(g,b)=>g.id+":"+(b?.id||g.bots[0]?.id);
 function pendingMessages(g) {
@@ -4343,14 +4407,119 @@ function appendWithdrawn(g,b,entry) {
   if(brief.dataset.context===target){brief.value=restored;resizeBrief();brief.focus();}
   else notice("已撤回至 "+(b?.name||"群聊")+" 草稿");
 }
+// Only a local, persisted never-admitted pending intent can be changed.
+// No text-based guessing, no mutation of running/unknown receipts.
+function mutablePending(g,b,entry){
+  return !g.p.target&&groups.includes(g)&&!archived(g)&&!admissions.has(g.id)&&
+    !!pendingRange(queue(g,b),entry)&&!g.bots.some(member=>member.pendingRun?.id===entry.id);
+}
+function editOwn(g,b,entry){return queueEdits.get(queueKey(g,b))?.entry===entry;}
+function queueActionFocus(g,b,entry,action){queueFocus={g,b,id:entry.id,action};}
+function restoreRemoved(items,entry,previous,next){
+  if(items.includes(entry))return;
+  const nextIndex=items.indexOf(next),previousIndex=items.indexOf(previous);
+  const barrier=items.findLastIndex(x=>x.state!=="pending")+1;
+  items.splice(Math.max(barrier,nextIndex>=0?nextIndex:previousIndex>=0?previousIndex+1:!previous&&!next?barrier:items.length),0,entry);
+}
+async function mutatePending(g,b,entry,change,focusAction){
+  if(!mutablePending(g,b,entry))return false;
+  admissions.add(g.id);
+  let rollback;
+  try{
+    rollback=change();
+    if(!rollback)return false;
+    await persistGroup(g);
+    if(focusAction)queueActionFocus(g,b,entry,focusAction);
+    return true;
+  }catch(error){
+    rollback?.();(b||g).queuePaused="保存失败，请重新确认";notice(error);return false;
+  }finally{admissions.delete(g.id);refresh(g);scheduleQueues(g);}
+}
+function beginQueueEdit(g,b,entry){
+  if(!mutablePending(g,b,entry)||queueEdits.has(queueKey(g,b)))return;
+  queueEdits.set(queueKey(g,b),{entry,text:entry.text,start:entry.text.length,end:entry.text.length});
+  queueActionFocus(g,b,entry,"editor");renderQueue(g);paint();
+}
+async function saveQueueEdit(g,b,entry){
+  const id=queueKey(g,b),edit=queueEdits.get(id);
+  if(edit?.entry!==entry||!edit.text.trim())return;
+  const text=edit.text.trim();if(text.length>100000)return notice("消息最多 100000 字符");
+  if(text===entry.text){cancelQueueEdit(g,b,entry);return;}
+  const ok=await mutatePending(g,b,entry,()=>{const original=entry.text;entry.text=text;return ()=>{entry.text=original;};},"edit");
+  if(ok&&queueEdits.get(id)===edit){queueEdits.delete(id);queueActionFocus(g,b,entry,"edit");refresh(g);scheduleQueues(g);}
+}
+function cancelQueueEdit(g,b,entry){
+  if(!editOwn(g,b,entry))return;
+  queueEdits.delete(queueKey(g,b));queueActionFocus(g,b,entry,"edit");renderQueue(g);paint();scheduleQueues(g);
+}
+async function reorderQueue(g,b,entry,to,action="move"){
+  if(editOwn(g,b,entry))return false;
+  return mutatePending(g,b,entry,()=>{
+    const items=queue(g,b),range=pendingRange(items,entry);
+    if(!range)return false;
+    const original=items.slice(range.first,range.last+1);
+    if(!movePending(items,entry,to))return false;
+    return ()=>{
+      const retained=original.filter(x=>items.includes(x)&&x.state==="pending");let i=0;
+      for(let j=0;j<items.length;j++)if(retained.includes(items[j]))items[j]=retained[i++];
+    };
+  },action);
+}
+function priorityBlocked(g,b){
+  const owner=b||g,items=queue(g,b),members=b?[b]:g.bots;
+  return items.some(x=>x.state==="unknown")||members.some(member=>member.state==="状态未知")||
+    /未知|待核对|未确认/.test(owner.queuePaused||"");
+}
+function waitingToSend(g,b){return (b?[b]:g.bots).some(busy)||queue(g,b).some(x=>x.state==="sending")||waitingForBot((b||g).queuePaused);}
+async function sendQueuedNow(g,b,entry){
+  if(!mutablePending(g,b,entry)||editOwn(g,b,entry)||priorityBlocked(g,b))return;
+  const range=pendingRange(queue(g,b),entry);
+  const waited=waitingToSend(g,b);
+  if(range.index!==range.first&&!await reorderQueue(g,b,entry,range.first,"priority"))return;
+  if(!groups.includes(g)||!queue(g,b).includes(entry)||entry.state!=="pending")return;
+  if(waited||waitingToSend(g,b)){queueNotice("已设为下一条，当前任务结束后发送");scheduleQueues(g);return;}
+  if((b||g).queuePaused)await resumeQueue(g,b);
+  else scheduleQueues(g);
+}
+async function deletePending(g,b,entry){
+  if(!mutablePending(g,b,entry)||editOwn(g,b,entry))return;
+  const items=queue(g,b),index=items.indexOf(entry),previous=items[index-1],next=items[index+1],owner=b||g,oldPause=owner.queuePaused;
+  const ok=await mutatePending(g,b,entry,()=>{
+    items.splice(items.indexOf(entry),1);if(!items.length)delete owner.queuePaused;
+    return ()=>restoreRemoved(items,entry,previous,next);
+  });
+  if(!ok)return;
+  // A low-friction deletion affects only a never-admitted pending message.
+  // Undo restores the original identity/order, but idle queues require an
+  // explicit Continue so undo cannot unexpectedly start a provider.
+  queueNotice("已删除待发送消息");const toast=$("#toast");
+  const undo=btn(toast,"undo-2","撤销",async()=>{
+    if(!groups.includes(g)||archived(g)||admissions.has(g.id)||items.includes(entry))return;
+    undo.disabled=true;admissions.add(g.id);
+    restoreRemoved(items,entry,previous,next);
+    if(!owner.queuePaused)owner.queuePaused=oldPause&&!waitingForBot(oldPause)?oldPause:waitingToSend(g,b)?undefined:"已恢复消息，确认后继续";
+    try{await persistGroup(g);queueNotice("已恢复原消息");}
+    catch(error){items.splice(items.indexOf(entry),1);owner.queuePaused="恢复未确认，请核对";notice(error);}
+    finally{admissions.delete(g.id);refresh(g);scheduleQueues(g);}
+  });undo.type="button";undo.dataset.queueUndo="true";undo.setAttribute("aria-label","撤销删除待发送消息");paint();
+}
 async function withdraw(g,b,entry) {
+  if(!g.p.target){
+    if(!mutablePending(g,b,entry)||editOwn(g,b,entry))return;
+    const items=queue(g,b),index=items.indexOf(entry),previous=items[index-1],next=items[index+1];
+    await mutatePending(g,b,entry,()=>{
+      appendWithdrawn(g,b,entry);items.splice(items.indexOf(entry),1);
+      if(!items.length)delete (b||g).queuePaused;
+      return ()=>restoreRemoved(items,entry,previous,next);
+    });return;
+  }
+  // Existing legacy SSH cache withdrawal remains unchanged. The verified
+  // Server's authoritative queue has separate receipt-bound controls.
   const items=queue(g,b);let index=items.indexOf(entry);
   if(index<0||entry.state==="sending"||admissions.has(g.id))return;
   if(entry.state==="unknown"&&!await confirmOwner("此消息可能已提交，移除记录不会取消实际运行。确认已核对后移除？"))return;
   index=items.indexOf(entry);if(index<0||entry.state==="sending"||admissions.has(g.id))return;
   admissions.add(g.id);
-  // Write the withdrawn text to the draft first: if interrupted during the
-  // IndexedDB transaction, recovery pauses the queue instead of losing text.
   if(entry.state==="pending")appendWithdrawn(g,b,entry);
   items.splice(index,1);
   const claimed=g.bots.filter(member=>member.pendingRun?.id===entry.id).map(member=>[member,member.pendingRun]);
@@ -4400,7 +4569,7 @@ async function enqueueMessages(g,recipients,text,raw,initial=false) {
 function eligible(g,b) {
   if(!groups.includes(g)||g.closed||archived(g)||(g.primary&&primaryRegistry.get(key(g.p)+":"+g.profile.id)!==g.id)||g.approval||workflows.has(g.id)||admissions.has(g.id)||draining.has(queueKey(g,b)))return false;
   const items=queue(g,b),owner=b||g;
-  if(owner.queuePaused||items[0]?.state!=="pending")return false;
+  if(owner.queuePaused||items[0]?.state!=="pending"||editOwn(g,b,items[0]))return false;
   const recipients=b?[b]:g.bots;
   return !recipients.some(x=>busy(x)||x.pendingRun||x.state==="状态未知");
 }
@@ -4429,8 +4598,12 @@ function watchInbox(g,b) {
     }
     const next=queue(g,b)[0];
     const recipients=b?[b]:next?.recipients.map(id=>roomMembers(g).find(member=>member.id===id)).filter(Boolean)||[];
+    const reason=owner.queuePaused;
     try{
       const conflict=await inboxConflict(g,recipients);
+      if(!groups.includes(g)||queue(g,b)[0]!==next||owner.queuePaused!==reason||admissions.has(g.id)){
+        inboxWaiters.delete(key);if(groups.includes(g)&&waitingForBot(owner.queuePaused))watchInbox(g,b);return;
+      }
       if(conflict==="running"){inboxWaiters.set(key,setTimeout(check,1200));return;}
       inboxWaiters.delete(key);
       if(conflict==="unknown"){owner.queuePaused="Bot 运行状态未知，请先核对";refresh(g);return;}
@@ -4439,6 +4612,7 @@ function watchInbox(g,b) {
       refresh(g);scheduleQueues(g);
     }catch(e){
       inboxWaiters.delete(key);
+      if(!groups.includes(g)||queue(g,b)[0]!==next||owner.queuePaused!==reason){if(groups.includes(g)&&waitingForBot(owner.queuePaused))watchInbox(g,b);return;}
       owner.queuePaused="无法确认 Bot 运行状态，请重试";
       refresh(g);
     }
@@ -4454,6 +4628,9 @@ async function drainQueue(g,b) {
   draining.add(name);
   try{
     const conflict=await inboxConflict(g,recipients);
+    if(!groups.includes(g)||items[0]!==entry||entry.state!=="pending"||admissions.has(g.id)||editOwn(g,b,entry)){
+      draining.delete(name);scheduleQueues(g);return;
+    }
     if(conflict){
       owner.queuePaused=conflict==="unknown"?"Bot 运行状态未知，请先核对":"Bot 正在执行其他任务，完成后自动发送";
       draining.delete(name);refresh(g);
@@ -4464,7 +4641,7 @@ async function drainQueue(g,b) {
     owner.queuePaused="无法确认 Bot 运行状态，请重试";
     draining.delete(name);refresh(g);return;
   }
-  if(!groups.includes(g)||items[0]!==entry||entry.state!=="pending"||admissions.has(g.id)){
+  if(!groups.includes(g)||items[0]!==entry||entry.state!=="pending"||admissions.has(g.id)||editOwn(g,b,entry)){
     draining.delete(name);scheduleQueues(g);return;
   }
   // Record admission intent BEFORE invoking the backend. If the renderer
@@ -4499,86 +4676,136 @@ async function drainQueue(g,b) {
     if(eligible(g,b))void drainQueue(g,b);
   }
 }
+async function resumeQueue(g,b){
+  const items=queue(g,b),owner=b||g,members=b?[b]:g.bots;
+  if(!groups.includes(g)||archived(g)||admissions.has(g.id)||inboxWaiters.has(queueKey(g,b)))return;
+  if(members.some(member=>busy(member)||member.pendingRun)||items.some(x=>x.state!=="pending")){
+    notice("先核对上一次运行结果，未确认的消息不会自动重发");return;
+  }
+  admissions.add(g.id);
+  try{
+    if(members.some(member=>member.state==="状态未知")){
+      const tasks=await serviceRequest("task.list");
+      const uncertain=members.filter(member=>member.state==="状态未知");
+      for(const member of uncertain){
+        const matching=tasks.filter(task=>task.sessionId===(g.primary?g.id:g.id+":"+member.id));
+        if(matching.some(task=>["running","cancelling","unknown"].includes(task.state))||
+           (g.p.target&&!matching.length))return notice("上一次运行仍无法确认，待发送消息保持暂停");
+      }
+      for(const member of uncertain)member.state="已中断";
+    }
+    if(!groups.includes(g)||items.some(x=>x.state!=="pending"))return;
+    delete owner.queuePaused;await persistGroup(g);
+  }catch(error){owner.queuePaused="保存或核对失败，请重试";notice(error);}
+  finally{admissions.delete(g.id);refresh(g);scheduleQueues(g);}
+}
+function queueControl(parent,action,g,b,entry,glyph,label,fn,disabled=false,text=""){
+  const button=btn(parent,glyph,text,fn);button.type="button";button.dataset.queueAction=action;
+  button.title=label;button.setAttribute("aria-label",label+" · "+entry.text.slice(0,40));button.disabled=disabled;
+  return button;
+}
 function renderQueue(g) {
+  const former=document.activeElement,oldList=sendQueue.querySelector(".queueList");
+  const scrollTop=sendQueue.dataset.groupId===g?.id?oldList?.scrollTop||0:0;
+  let restore=sendQueue.contains(former)&&sendQueue.dataset.groupId===g?.id&&former.closest(".queueEntry")?{
+    id:former.closest(".queueEntry").dataset.queueId,action:former.dataset.queueAction}:null;
+  if(queueFocus?.g===g){restore=queueFocus;queueFocus=null;}
   sendQueue.replaceChildren();
-  if(!g||archived(g)){sendQueue.hidden=true;return;}
+  if(!g||archived(g)){sendQueue.hidden=true;delete sendQueue.dataset.groupId;return;}
+  sendQueue.dataset.groupId=g.id;
   const rows=queueRows(g);
   // An admitted run already appears in the conversation and has a separate
-  // stop button. Don't crowd out the genuinely pending messages by repeating
-  // it; only unconfirmed admission/unknown items remain visible here.
+  // stop action; keep only unstarted/unconfirmed entries in the queue panel.
   const entries=rows.filter(({b,entry})=>entry.state!=="sending"||
     (b?!b.taskId:entry.recipients.some(id=>!g.bots.find(member=>member.id===id)?.taskId)));
   sendQueue.hidden=!entries.length;
   if(!entries.length)return;
   const header=row(sendQueue,"queueHeader");
   const toggle=btn(header,g.queueCollapsed?"chevron-right":"chevron-down","发送队列",()=>{
-    g.queueCollapsed=!g.queueCollapsed;
-    saveGroup(g);renderQueue(g);paint();
+    g.queueCollapsed=!g.queueCollapsed;saveGroup(g);renderQueue(g);paint();
   });
-  toggle.className="queueToggle";
-  toggle.setAttribute("aria-expanded",String(!g.queueCollapsed));
+  toggle.className="queueToggle";toggle.setAttribute("aria-expanded",String(!g.queueCollapsed));
   const active=rows.length-entries.length;
-  small(header,pendingMessages(g).length+" 条待发送"+(active?" · "+active+" 处理中":""));
-  el("b",header);
+  small(header,pendingMessages(g).length+" 条待发送"+(active?" · "+active+" 处理中":""));el("b",header);
   small(header,"本机保存");
   if(g.queueCollapsed)return;
-  const list=el("div",sendQueue);
-  list.className="queueList";
+  const list=el("div",sendQueue);list.className="queueList";list.setAttribute("role","list");
   for(const {b,entry} of entries){
-    const item=row(list,"queueEntry");
-    item.dataset.queueId=entry.id;
-    item.dataset.state=entry.state;
-    const owner=b||g;
-    const content=el("div",item);
+    const item=row(list,"queueEntry");item.setAttribute("role","listitem");
+    item.dataset.queueId=entry.id;item.dataset.state=entry.state;item.dataset.queueLane=queueKey(g,b);
+    const owner=b||g,range=pendingRange(queue(g,b),entry),edit=queueEdits.get(queueKey(g,b));
+    const editing=edit?.entry===entry&&entry.state==="pending",localPending=!g.p.target&&entry.state==="pending";
+    const changeable=mutablePending(g,b,entry)&&!edit;
+    if(editing){
+      item.dataset.editing="true";
+      const editor=el("textarea",item);editor.className="queueEditor";editor.rows=2;editor.value=edit.text;editor.dataset.queueAction="editor";
+      editor.setAttribute("aria-label","编辑待发送消息");
+      const actions=row(item,"queueEditActions");small(actions,g.mode==="room"?"保存后收件 Bot 不变":"编辑待发送消息");el("b",actions);
+      const cancel=queueControl(actions,"cancel-edit",g,b,entry,"x","取消编辑",()=>cancelQueueEdit(g,b,entry),false,"取消");
+      const save=queueControl(actions,"save-edit",g,b,entry,"check","保存编辑",()=>void saveQueueEdit(g,b,entry),!edit.text.trim()||admissions.has(g.id),"保存");
+      const guard=imeGuard(editor);
+      const capture=()=>{edit.text=editor.value;edit.start=editor.selectionStart;edit.end=editor.selectionEnd;save.disabled=!edit.text.trim()||admissions.has(g.id)||guard.active;};
+      editor.addEventListener("input",capture);editor.addEventListener("select",capture);editor.addEventListener("keyup",capture);
+      editor.addEventListener("compositionend",capture);
+      editor.onkeydown=e=>{if(guard.blocks(e))return;if(e.key==="Escape"){e.preventDefault();cancelQueueEdit(g,b,entry);}else if(e.key==="Enter"&&(e.metaKey||e.ctrlKey)){e.preventDefault();if(!save.disabled)void saveQueueEdit(g,b,entry);}};
+      continue;
+    }
+    if(localPending){
+      const grip=queueControl(item,"move",g,b,entry,"grip-vertical","拖动排序，Alt+上/下键移动",()=>{},!changeable);
+      grip.classList.add("queueGrip");grip.draggable=changeable;grip.setAttribute("aria-keyshortcuts","Alt+ArrowUp Alt+ArrowDown");
+      grip.onkeydown=e=>{if(e.altKey&&["ArrowUp","ArrowDown"].includes(e.key)){e.preventDefault();if(changeable)void reorderQueue(g,b,entry,range.index+(e.key==="ArrowUp"?-1:1),"move");}};
+      grip.ondragstart=e=>{if(!mutablePending(g,b,entry)||queueEdits.has(queueKey(g,b))){e.preventDefault();return;}queueDrag={g,b,entry};e.dataTransfer.effectAllowed="move";e.dataTransfer.setData("text/plain","uwa-queue:"+entry.id);item.classList.add("dragging");};
+      grip.ondragend=()=>{queueDrag=null;sendQueue.querySelectorAll(".dragging,.drop-before,.drop-after").forEach(x=>x.classList.remove("dragging","drop-before","drop-after"));};
+      const dropPosition=e=>{
+        if(!queueDrag||queueDrag.g!==g||queueDrag.b!==b||queueDrag.entry===entry||!changeable)return null;
+        const source=pendingRange(queue(g,b),queueDrag.entry),target=pendingRange(queue(g,b),entry);
+        if(!source||!target||source.first!==target.first||source.last!==target.last)return null;
+        const after=e.clientY>item.getBoundingClientRect().top+item.getBoundingClientRect().height/2;
+        const raw=target.index+(after?1:0),to=raw-(source.index<raw?1:0);
+        return {after,to};
+      };
+      item.ondragover=e=>{const pos=dropPosition(e);if(!pos)return;e.preventDefault();e.dataTransfer.dropEffect="move";item.classList.toggle("drop-before",!pos.after);item.classList.toggle("drop-after",pos.after);};
+      item.ondragleave=e=>{if(!item.contains(e.relatedTarget))item.classList.remove("drop-before","drop-after");};
+      item.ondrop=e=>{const pos=dropPosition(e);if(!pos)return;e.preventDefault();const original=queueDrag.entry;queueDrag=null;item.classList.remove("drop-before","drop-after");void reorderQueue(g,b,original,pos.to,"move");};
+    }
+    const content=el("div",item);content.className="queueContent";
     if(g.mode!=="solo"){
-      const names=b?b.name:entry.recipients.map(id=>g.bots.find(x=>x.id===id)?.name||"已移除").join("、");
+      const names=b?b.name:entry.recipients.map(id=>g.bots.find(member=>member.id===id)?.name||"已移除").join("、");
       el("div",content,names).className="queueRecipient";
     }
     el("div",content,entry.text).className="queueText";
     small(item,entry.state==="sending"?"发送中":entry.state==="unknown"?"待核对":owner.queuePaused?"已暂停":"待发送").className="queueStatus";
     item.title=entry.text;
+    const actions=row(item,"queueActions");
     if(localUnknownQueue(g,b,entry)){
-      const check=btn(item,"rotate-cw","核对",()=>void reconcileQueueRequest(g,b,entry,true));
-      check.title="核对原请求（不会重发）";check.setAttribute("aria-label",check.title+" "+entry.text.slice(0,40));
-      check.dataset.reconcileRequest="true";check.disabled=!!admissions.has(g.id)||busy(b);
+      const check=queueControl(actions,"reconcile",g,b,entry,"rotate-cw","核对原请求（不会重发）",()=>void reconcileQueueRequest(g,b,entry,true),!!admissions.has(g.id)||busy(b),"核对");check.dataset.reconcileRequest="true";
     }
-    if(entry.state!=="sending"){
-      const remove=btn(item,"x","",()=>void withdraw(g,b,entry));
-      remove.title=entry.state==="unknown"?"核对后移除":"撤回到草稿";
-      remove.setAttribute("aria-label",remove.title+" "+entry.text.slice(0,40));
-      remove.disabled=!!admissions.has(g.id);
+    if(localPending){
+      queueControl(actions,"up",g,b,entry,"chevron-up","上移",()=>void reorderQueue(g,b,entry,range.index-1,"up"),!changeable||range.index===range.first);
+      queueControl(actions,"down",g,b,entry,"chevron-down","下移",()=>void reorderQueue(g,b,entry,range.index+1,"down"),!changeable||range.index===range.last);
+      queueControl(actions,"edit",g,b,entry,"pencil","编辑消息",()=>beginQueueEdit(g,b,entry),!changeable);
+      const waiting=waitingToSend(g,b);
+      queueControl(actions,"priority",g,b,entry,"arrow-up-to-line",waiting?"设为下一条（当前任务结束后发送）":"立即发送这条",()=>void sendQueuedNow(g,b,entry),!changeable||priorityBlocked(g,b),waiting?"下一条":"立即").classList.add("queuePriority");
+      queueControl(actions,"withdraw",g,b,entry,"undo-2","撤回到草稿",()=>void withdraw(g,b,entry),!changeable);
+      queueControl(actions,"delete",g,b,entry,"trash-2","删除消息（可撤销）",()=>void deletePending(g,b,entry),!changeable).classList.add("queueDelete");
+    }else if(g.p.target&&entry.state!=="sending"){
+      queueControl(actions,"withdraw",g,b,entry,"x",entry.state==="unknown"?"核对后移除":"撤回到草稿",()=>void withdraw(g,b,entry),!!admissions.has(g.id));
     }
   }
   for(const {b} of queueOwners(g)){
     const items=queue(g,b),owner=b||g;
     if(!owner.queuePaused||!items.some(item=>item.state==="pending"))continue;
-    const pause=row(sendQueue,"queuePause");
-    small(pause,(b?b.name+" · ":"")+owner.queuePaused);
-    el("b",pause);
-    const resume=btn(pause,"play","继续",async()=>{
-      const members=b?[b]:g.bots;
-      if(members.some(member=>busy(member)||member.pendingRun)||items.some(x=>x.state==="unknown")){
-        notice("先核对上一次运行结果，未确认的消息不会自动重发");
-        return;
-      }
-      if(members.some(member=>member.state==="状态未知")){
-        try {
-          const tasks=await serviceRequest("task.list");
-          const uncertain=members.filter(member=>member.state==="状态未知");
-          for(const member of uncertain){
-            const matching=tasks.filter(task=>task.sessionId===(g.primary?g.id:g.id+":"+member.id));
-            if(matching.some(task=>["running","cancelling","unknown"].includes(task.state)) ||
-               (g.p.target&&!matching.length))return notice("上一次运行仍无法确认，待发送消息保持暂停");
-          }
-          for(const member of uncertain)member.state="已中断";
-        }catch(e){notice(e);return;}
-      }
-      delete owner.queuePaused;
-      try{await persistGroup(g);}catch(e){owner.queuePaused="保存失败，请重试";notice(e);return refresh(g);}
-      refresh(g);scheduleQueues(g);
-    });
-    resume.title="继续发送尚未开始的消息";
+    const pause=row(sendQueue,"queuePause");small(pause,(b?b.name+" · ":"")+owner.queuePaused);el("b",pause);
+    const resume=btn(pause,"play","继续",()=>void resumeQueue(g,b));resume.title="继续发送尚未开始的消息";
     resume.disabled=items.some(item=>item.state!=="pending")||!!admissions.has(g.id)||inboxWaiters.has(queueKey(g,b));
+  }
+  list.scrollTop=scrollTop;
+  if(restore){
+    const item=[...list.querySelectorAll(".queueEntry")].find(x=>x.dataset.queueId===restore.id);
+    const target=item&&([...item.querySelectorAll("[data-queue-action]")].find(x=>x.dataset.queueAction===restore.action&&!x.disabled)||item.querySelector(".queueGrip:not(:disabled)"));
+    if(target){target.focus({preventScroll:true});item.scrollIntoView({block:"nearest"});if(target.classList.contains("queueEditor")){
+      const owner=entries.find(x=>x.entry.id===restore.id),edit=owner&&queueEdits.get(queueKey(g,owner.b));if(edit)target.setSelectionRange(edit.start,edit.end);
+    }}
   }
 }
 function updateDispatch(group) {

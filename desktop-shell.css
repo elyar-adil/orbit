@@ -634,3 +634,25 @@ body > article > header button svg {width: 15px;height: 15px;stroke-width: 1.75}
 .remote-incoming-row > small {flex:none;color:var(--muted);font-size:11px}
 .remote-incoming-row[data-delivery="blocked"] > small,.remote-incoming-row[data-delivery="unreachable"] > small {color:var(--warning,#ffd4a3)}
 .remote-incoming-queue :is(summary,.remote-incoming-list):focus-visible {outline:2px solid var(--focus-ring,var(--link));outline-offset:1px}
+
+/* Chrome labels behave like native controls, not document text. Explicit
+ * editor/content exceptions keep copy, selection and native IME available. */
+:where(body > header,body > aside,body > article > header,#openTabs,#tree,#tools,
+  main > header,#modelBar,#context,.bar,.caption,.roomMembers,#sendQueue,.project-actions,
+  .remote-primary-view-heading,.remote-primary-status,.remote-primary-actions,.remote-queue-title,
+  .remote-incoming-queue,.queuePause,.processing-status,button,label,dialog h2,dialog h3,dialog summary) {
+  -webkit-user-select:none;user-select:none;
+}
+:where(input,textarea,[contenteditable]:not([contenteditable="false"]),.log,.remote-primary-log,
+  .markdown,.toolLog,.server-verify-guidance code,pre,code,.queueEditor,
+  .remote-queue-row > span,.memory-detail) {-webkit-user-select:text;user-select:text;}
+/* Keep actions nonselectable even inside selectable messages. Ace and xterm
+ * retain their own native/custom selection layers (no ancestor surface rule). */
+:where(button,.log .author,.replyActions,.peer-heading,.remote-primary-receipt small) {-webkit-user-select:none;user-select:none;}
+#openTabs .tabItem {position:relative;}
+#openTabs .tabItem .tab-open[draggable=true] {cursor:grab;-webkit-app-region:no-drag;}
+#openTabs .tabItem .tab-open[draggable=true]:active {cursor:grabbing;}
+#openTabs .tabItem.dragging {opacity:.55;}
+#openTabs .tabItem:is(.drop-before,.drop-after)::after {content:"";position:absolute;width:2px;inset-block:4px;background:var(--focus-ring);border-radius:2px;pointer-events:none;}
+#openTabs .tabItem.drop-before::after {left:-3px;}
+#openTabs .tabItem.drop-after::after {right:-3px;}

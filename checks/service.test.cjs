@@ -1082,9 +1082,21 @@ test("automatic Bot inbox wakes an idle peer, queues busy peers, returns durable
     assert.equal(r.status,status,r.stdout+r.stderr);
     return JSON.parse(r.stdout);
   };
-  t.after(() => {
-    try { call(["service","stop"]); } catch {}
-    fs.rmSync(temp,{recursive:true,force:true});
+  t.after(async() => {
+    try {
+      // Release only this disposable fixture's held provider even if a prior
+      // assertion failed. Stop any remaining fixture tasks before teardown.
+      fs.writeFileSync(path.join(root,"release-busy"),"go");
+      const deadline=Date.now()+6000;
+      const cleanupCall=args=>spawnSync(process.execPath,[cli,...args],{env,encoding:"utf8",timeout:Math.max(100,Math.min(2000,deadline-Date.now()))});
+      const listed=cleanupCall(["task","list"]);
+      if(listed.status===0)for(const task of JSON.parse(listed.stdout).filter(x=>["running","cancelling"].includes(x.state)))
+        if(Date.now()<deadline)cleanupCall(["bot","stop",task.id]);
+      while(Date.now()<deadline){
+        if(cleanupCall(["service","stop"]).status===0)break;
+        await new Promise(r=>setTimeout(r,100));
+      }
+    }catch{}finally{fs.rmSync(temp,{recursive:true,force:true});}
   });
   const a=call(["bot","create","--name","Luna","--engine","opencode","--inbox-root",root]);
   const b=call(["bot","create","--name","Pico","--engine","opencode","--inbox-root",root,"--inbox-model","fixture/model"]);
@@ -1124,7 +1136,11 @@ let p=""; process.stdin.setEncoding("utf8").on("data",c=>p+=c).on("end",()=>{
     reply(denied.stdout);
   } else if(p.includes("BUSY_FIXTURE")&&!p.includes("sent message")){
     fs.appendFileSync("order.txt","busy-start\\n");
-    setTimeout(()=>{fs.appendFileSync("order.txt","busy-end\\n");reply("busy-done");},2300);
+    const deadline=Date.now()+30000;
+    const timer=setInterval(()=>{
+      if(!fs.existsSync("release-busy")){if(Date.now()>deadline){clearInterval(timer);throw Error("fixture busy release timed out");}return;}
+      clearInterval(timer);fs.appendFileSync("order.txt","busy-end\\n");reply("busy-done");
+    },40);
   } else {
     const payload=[...p.matchAll(/PAYLOAD:(\\w+)/g)].at(-1)?.[1];
     if(!payload)throw Error("unexpected fixture prompt "+p);
@@ -1171,6 +1187,9 @@ let p=""; process.stdin.setEncoding("utf8").on("data",c=>p+=c).on("end",()=>{
     return queued.length===2 && queued.every(m=>m.state==="pending" && m.delivery==="queued");
   });
   assert.equal(call(["task","get",busy.id]).state,"running");
+  // The genuine provider remains busy until both pending receipts and its
+  // running state are observed; do not rely on a 2.3s scheduling window.
+  fs.writeFileSync(path.join(root,"release-busy"),"go");
   await wait(()=>call(["task","get",pair.id]).state==="completed");
   const receipts=call(["message","list"]);
   assert.deepEqual(receipts.map(m=>m.result),["Pico completed first","Pico completed second","Pico completed third"]);
@@ -1724,4 +1743,151 @@ test("scoped persistent Server peer owner control admits durable routes only fro
   assert(caps.READS.includes("peer.desktopGet")&&caps.READS.includes("peer.desktopOutbox")&&caps.READS.includes("peer.deliveryReceipt"));
   assert(caps.MUTATIONS.includes("peer.desktopOffer")&&caps.MUTATIONS.includes("peer.delivery"));
   assert(!caps.CAPABILITIES.includes("peer.send")&&!caps.CAPABILITIES.includes("peer.next")&&!caps.CAPABILITIES.includes("server.pin"));
+});
+
+test("main conversation continues the actual provider session after confirmed Stop", {timeout:30000,skip:process.platform==="win32"}, async t=>{
+  const temp=fs.mkdtempSync(path.join(os.tmpdir(),"uwa-stop-continuity-"));
+  const root=path.join(temp,"repo"),fixtureLog=path.join(temp,"provider-invocations");
+  fs.mkdirSync(root);
+  const saved={UWA_STATE_DIR:process.env.UWA_STATE_DIR,PATH:process.env.PATH,UWA_CONTINUITY_LOG:process.env.UWA_CONTINUITY_LOG};
+  process.env.UWA_STATE_DIR=path.join(temp,"state");
+  process.env.PATH=temp+path.delimiter+saved.PATH;
+  process.env.UWA_CONTINUITY_LOG=fixtureLog;
+  const daemon=require("../daemon-client.cjs");
+  let running;
+  const pause=()=>new Promise(r=>setTimeout(r,40));
+  async function wait(predicate){
+    const until=Date.now()+8000;
+    while(Date.now()<until){const result=predicate();if(result)return result;await pause();}
+    throw Error("Timed out waiting for isolated provider fixture");
+  }
+  const row=id=>service("task.get",{id});
+  const invocations=()=>fs.existsSync(fixtureLog)?fs.readFileSync(fixtureLog,"utf8").trim().split("\n").filter(Boolean).map(JSON.parse):[];
+  async function stop(handle){
+    assert.equal(service("task.stop",{id:handle.id}).state,"cancelling");
+    const final=await wait(()=>row(handle.id).state==="cancelled"&&row(handle.id));
+    await wait(()=>invocations().some(v=>v.marker===handle.marker));
+    running=null;
+    return final;
+  }
+  t.after(async()=>{
+    // Only stop this private fixture daemon and its single known active task.
+    if(running){try{service("task.stop",{id:running.id});await wait(()=>!["running","cancelling"].includes(row(running.id).state));}catch{}}
+    try{await daemon.request("stop",{runtime:require("../remote-daemon.cjs").runtimeFingerprint()});}catch{}
+    const descriptor=path.join(process.env.UWA_STATE_DIR,"daemon.json");
+    for(let i=0;i<50&&fs.existsSync(descriptor);i++)await pause();
+    for(const [key,value] of Object.entries(saved)){if(value===undefined)delete process.env[key];else process.env[key]=value;}
+    fs.rmSync(temp,{recursive:true,force:true});
+  });
+  fs.writeFileSync(path.join(temp,"opencode"),`#!/usr/bin/env node
+const fs=require("node:fs"),{randomUUID}=require("node:crypto");
+let prompt="";
+process.stdin.setEncoding("utf8").on("data",chunk=>prompt+=chunk).on("end",()=>{
+  const marker=prompt.split("CONTINUITY_TEST:").at(-1).split(/\\s/)[0];
+  const index=process.argv.findIndex(v=>v==="--session"||v==="--resume");
+  const resumed=index<0?null:process.argv[index+1];
+  const id=resumed||("fixture-"+randomUUID());
+  fs.appendFileSync(process.env.UWA_CONTINUITY_LOG,JSON.stringify({marker,resumed,id})+"\\n");
+  if(marker==="HOLD_NO_EVENT"||marker==="FIRST_NO_ID"){setInterval(()=>{},1000);return;}
+  if(marker==="FIRST_INVALID"){console.log(JSON.stringify({type:"step_start",sessionID:"invalid/session"}));setInterval(()=>{},1000);return;}
+  console.log(JSON.stringify({type:"step_start",sessionID:id}));
+  if(marker==="HOLD_FIRST"||marker==="REMOTE_HOLD"){setInterval(()=>{},1000);return;}
+  if(marker==="FAIL"){console.error("isolated provider failure");process.exitCode=4;return;}
+  console.log(JSON.stringify({type:"text",sessionID:id,part:{text:"fixture reply "+marker}}));
+});
+`,{mode:0o700});
+  function conversation(name){
+    const bot=service("bot.create",{name,agent:"opencode"});
+    const primary=service("primary.ensure",{botId:bot.id,root});
+    return {botId:bot.id,sessionId:primary.id,root,agent:"opencode",primary:true};
+  }
+  async function launch(scope,marker,overrides={}){
+    const handle=await daemon.start({...scope,prompt:"CONTINUITY_TEST:"+marker,requestKey:"continuity:"+marker,...overrides});
+    running={...handle,marker};
+    await wait(()=>invocations().some(v=>v.marker===marker));
+    return running;
+  }
+  async function complete(handle){
+    const final=await wait(()=>row(handle.id).state==="completed"&&row(handle.id));running=null;return final;
+  }
+  const scope=conversation("Continuity fixture");
+  const first=await launch(scope,"HOLD_FIRST",{session:"untrusted-renderer-session"});
+  const established=await wait(()=>row(first.id).providerSession);
+  assert.match(established,/^fixture-[\w-]+$/);
+  assert.equal(invocations()[0].resumed,null);
+  assert.equal((await stop(first)).providerSession,established);
+  // Reliable Stop state is terminal; restart daemon and continue using the
+  // authoritative provider ID, not a stale UI hint or the user's old prompt.
+  await wait(()=>invocations().length===1);
+  await daemon.request("stop",{runtime:require("../remote-daemon.cjs").runtimeFingerprint()});
+  await wait(()=>!fs.existsSync(path.join(process.env.UWA_STATE_DIR,"daemon.json")));
+  const resumed=await launch(scope,"AFTER_STOP",{session:"another-untrusted-id"});
+  assert.equal((await complete(resumed)).providerSession,established);
+  assert.equal(invocations().find(v=>v.marker==="AFTER_STOP").resumed,established);
+  const hold=await launch(scope,"HOLD_NO_EVENT");
+  assert.equal(row(hold.id).providerSession,established);
+  assert.equal((await stop(hold)).providerSession,established);
+  assert.equal((await complete(await launch(scope,"AFTER_EARLY_STOP"))).providerSession,established);
+  assert.equal(invocations().find(v=>v.marker==="AFTER_EARLY_STOP").resumed,established);
+  const fail=await launch(scope,"FAIL");
+  const failed=await wait(()=>row(fail.id).state==="failed"&&row(fail.id));running=null;
+  assert.equal(failed.providerSession,established);
+  assert.notEqual((await complete(await launch(scope,"AFTER_FAILURE"))).providerSession,established);
+  assert.equal(invocations().find(v=>v.marker==="AFTER_FAILURE").resumed,null);
+  const never=conversation("No provider ID fixture");
+  assert.equal((await stop(await launch(never,"FIRST_NO_ID"))).providerSession,null);
+  await complete(await launch(never,"AFTER_NO_ID"));
+  assert.equal(invocations().find(v=>v.marker==="AFTER_NO_ID").resumed,null);
+  const invalid=conversation("Invalid provider ID fixture");
+  const malformed=await launch(invalid,"FIRST_INVALID");
+  // Wait for persisted provider output before issuing a real Stop.
+  await wait(()=>service("task.events",{id:malformed.id,after:0})?.events?.some(e=>e.event?.session==="invalid/session") || row(malformed.id).providerSession==="invalid/session");
+  assert.equal((await stop(malformed)).providerSession,null);
+  await complete(await launch(invalid,"AFTER_INVALID"));
+  assert.equal(invocations().find(v=>v.marker==="AFTER_INVALID").resumed,null);
+  assert.equal(service("primary.ensure",{botId:scope.botId,root}).id,scope.sessionId);
+  // Changing engines must not resurrect an older conversation when changing
+  // back, even if the newer same-engine provider ID remains in task history.
+  fs.copyFileSync(path.join(temp,"opencode"),path.join(temp,"claude"));
+  fs.chmodSync(path.join(temp,"claude"),0o755);
+  service("bot.update",{id:scope.botId,agent:"claude"});
+  await complete(await launch({...scope,agent:"claude"},"ENGINE_CHANGE"));
+  assert.equal(invocations().find(v=>v.marker==="ENGINE_CHANGE").resumed,null);
+  service("bot.update",{id:scope.botId,agent:"opencode"});
+  await complete(await launch(scope,"ENGINE_BACK"));
+  assert.equal(invocations().find(v=>v.marker==="ENGINE_BACK").resumed,null);
+
+  // Actual durable remote-owner queue uses the same managed execution
+  // path on the remote service. Exercise it through a real daemon, not a
+  // direct invocation stub, while keeping transport testing separate.
+  const git=(...args)=>require("node:child_process").execFileSync("git",["-C",root,...args],{encoding:"utf8",stdio:["ignore","pipe","pipe"]}).trim();
+  git("init","-q","--initial-branch=main");
+  git("-c","user.name=Fixture","-c","user.email=fixture@example.invalid","commit","--allow-empty","-qm","fixture");
+  const remote=conversation("Remote owner queue continuity");
+  const primary=service("primary.ensure",{botId:remote.botId,root});
+  const remoteScope={id:primary.id,botId:remote.botId,binding:{nodeId:primary.nodeId,root:fs.realpathSync(root),repoRoot:fs.realpathSync(root),base:git("rev-parse","HEAD"),branch:"main"}};
+  const enqueue=marker=>service("primary.queueEnqueue",{...remoteScope,key:"continuity:"+marker,body:"CONTINUITY_TEST:"+marker});
+  const queued=enqueue("REMOTE_HOLD");
+  const view=()=>service("primary.desktopView",remoteScope);
+  const remoteQueue=id=>view().queue.find(x=>x.id===id);
+  const holding=await wait(()=>{const q=remoteQueue(queued.id);return q?.taskId&&row(q.taskId).providerSession&&q;});
+  running={id:holding.taskId,marker:"REMOTE_HOLD"};
+  const remoteId=row(holding.taskId).providerSession;
+  const waiting=enqueue("REMOTE_AFTER");
+  assert.equal(remoteQueue(waiting.id).state,"pending");
+  assert.equal(service("primary.queueStop",{...remoteScope,queueId:queued.id}).state,"cancelling");
+  await wait(()=>row(holding.taskId).state==="cancelled");
+  running=null;
+  assert(view().queuePaused);
+  assert.equal(remoteQueue(waiting.id).state,"pending");
+  assert(!invocations().some(v=>v.marker==="REMOTE_AFTER"));
+  service("primary.queueResume",remoteScope);
+  await wait(()=>invocations().some(v=>v.marker==="REMOTE_AFTER"));
+  // A successful queue row disappears from the active queue view; find the
+  // exact durable task via its input transcript, not a newly submitted key.
+  const afterRemote=await wait(()=>{const turn=view().turns.find(v=>v.body==="CONTINUITY_TEST:REMOTE_AFTER");return turn&&row(turn.id).state==="completed"&&row(turn.id);});
+  assert.equal(afterRemote.providerSession,remoteId);
+  assert.equal(invocations().find(v=>v.marker==="REMOTE_AFTER").resumed,remoteId);
+  assert.deepEqual(invocations().map(v=>v.marker),["HOLD_FIRST","AFTER_STOP","HOLD_NO_EVENT","AFTER_EARLY_STOP","FAIL","AFTER_FAILURE","FIRST_NO_ID","AFTER_NO_ID","FIRST_INVALID","AFTER_INVALID","ENGINE_CHANGE","ENGINE_BACK","REMOTE_HOLD","REMOTE_AFTER"]);
+  assert.equal(service("task.list").length,14);
 });

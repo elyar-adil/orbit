@@ -74,7 +74,7 @@ app.on("browser-window-created",(_,w)=>{
         })()`),"Queue must not overlap the input or stop/send buttons");
         if(process.env.UWA_QUEUE_SHOT)fs.writeFileSync(process.env.UWA_QUEUE_SHOT,(await c.capturePage()).toPNG());
         await fill("KEEP_DRAFT");
-        await js("Array.from(document.querySelectorAll('#sendQueue .queueEntry')).find(x=>x.textContent.includes('Q2')).querySelector('button').click()");
+        await js("Array.from(document.querySelectorAll('#sendQueue .queueEntry')).find(x=>x.textContent.includes('Q2')).querySelector('[data-queue-action=withdraw]').click()");
         await count(2);
         await wait("document.querySelector('#brief').value==='KEEP_DRAFT\\n\\nQ2'");
         release("FIRST");

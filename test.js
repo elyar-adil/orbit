@@ -361,6 +361,27 @@ test("queue migration/recovery never retries a claimed message, and room turn re
   assert.equal(room.roomQueue[1].state,"pending");
   assert.match(room.queuePaused,/未知/);
 });
+test("pending queue reorder never crosses an admitted or unknown barrier",async()=>{
+  const {pendingRange,movePending,queueRows}=await import("./chat-queue.js");
+  const row=(id,state="pending",created=0)=>({id,state,created});
+  const running=row("running","sending"),a=row("a","pending",1),b=row("b","pending",2),unknown=row("unknown","unknown"),c=row("c","pending",3),d=row("d","pending",4);
+  const list=[running,a,b,unknown,c,d];
+  assert.deepEqual(pendingRange(list,b),{index:2,first:1,last:2});
+  assert(!movePending(list,b,0));assert(!movePending(list,b,4));assert(!movePending(list,unknown,1));
+  assert(movePending(list,b,1));assert(movePending(list,d,4));
+  const bot={messageQueue:list},g={mode:"solo",bots:[bot]};
+  assert.deepEqual(queueRows(g).map(x=>x.entry.id),["running","b","a","unknown","d","c"]);
+});
+test("tab order uses live references and only restores valid durable groups",async()=>{
+  const {orderedTabs,moveTab,savedChatTabs}=await import("./tab-order.js");
+  const a={},b={},file={},foreign={},live=[a,b,file];
+  const tabs=orderedTabs([foreign,file,a,a],live);assert.deepEqual(tabs,[file,a,b]);
+  assert(!moveTab(tabs,foreign,0));assert(!moveTab(tabs,b,3));assert(moveTab(tabs,b,1));assert.deepEqual(tabs,[file,b,a]);
+  const g1={id:"one",mode:"solo",bots:[{id:"bot1"}]},g2={id:"two",mode:"parallel",bots:[{id:"bot2"}]};
+  const saved=savedChatTabs(JSON.stringify({tabs:[{id:"two",focus:"all"},{id:"foreign"},{id:"two"},{id:"one",focus:"removed"}],active:"two"}),[g1,g2]);
+  assert.deepEqual(saved,{tabs:[{group:g2,focus:"all"},{group:g1,focus:"bot1"}],active:"two"});
+  assert.deepEqual(savedChatTabs("malformed",[g1]),{tabs:[],active:null});
+});
 test("existing conversation drafts persist without mixing ephemeral new tabs", async()=>{
   const {createDraftStore}=await import("./composer-input.js");
   const data=new Map(),store={get length(){return data.size;},key:i=>[...data.keys()][i],getItem:k=>data.get(k),setItem:(k,v)=>data.set(k,v),removeItem:k=>data.delete(k)};

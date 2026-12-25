@@ -2,29 +2,55 @@
 #sendQueue {
   position:static;
   display:block;
-  margin: 0 0 8px;
-  padding: 5px 8px;
-  border: 1px solid var(--line, #323b49);
-  border-radius: 11px;
-  background: var(--hover, #252b34);
-  font-size: 12px;
+  margin:0 0 7px;
+  padding:4px 6px;
+  border:1px solid var(--line);
+  border-radius:10px;
+  background:var(--panel);
+  font-size:12px;
 }
-#sendQueue[hidden], #stopDispatch[hidden] { display:none!important; }
-#sendQueue .queueHeader {gap:6px;min-width:0;padding:0 2px 3px;align-items:center;min-height:25px;}
-#sendQueue .queueHeader svg {width:14px;height:14px;color:var(--link,#8cb6ff);}
-#sendQueue .queueToggle {font-size:12px;letter-spacing:0;font-weight:620;color:var(--ink,#e2e7ee);padding:3px 0;gap:4px;}
-#sendQueue small {color:var(--subtle,#a8b2c0);}
-#sendQueue .queueList {max-height:min(20vh,128px);overflow:auto;overscroll-behavior:contain;}
-#sendQueue .queueEntry {min-width:0;gap:8px;padding:3px 4px;min-height:28px;border-top:1px solid var(--line,#323b49);align-items:center;}
-#sendQueue .queueEntry > div {min-width:0;flex:1;}
-#sendQueue .queueRecipient {font-size:10px;color:var(--subtle);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
-#sendQueue .queueStatus {font-size:10px;flex:0 0 auto;white-space:nowrap;color:var(--subtle);}
-#sendQueue .queueText {overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--ink);line-height:1.5;}
-#sendQueue .queueEntry button {flex:0 0 auto;padding:5px;border-radius:6px;color:var(--subtle);}
-#sendQueue .queueEntry button:hover {background:var(--panel);color:var(--ink);}
-#sendQueue .queuePause {padding:6px 3px 0;border-top:1px solid var(--line);gap:5px;}
-#sendQueue .queuePause button {font-size:11px;color:var(--link,#8cb6ff);padding:3px 6px;}
-#sendQueue .queueEntry[data-state="unknown"] .queueStatus {color:var(--danger,#f68a88);}
+#sendQueue[hidden], #stopDispatch[hidden] {display:none!important;}
+#sendQueue .queueHeader {gap:6px;min-width:0;padding:0 3px 3px;align-items:center;min-height:24px;}
+#sendQueue .queueHeader svg {width:14px;height:14px;color:var(--muted);}
+#sendQueue .queueToggle {font-size:12px;font-weight:630;color:var(--ink);padding:3px 0;gap:4px;}
+#sendQueue small {color:var(--muted);}
+#sendQueue .queueList {max-height:min(23vh,160px);overflow:auto;overscroll-behavior:contain;scrollbar-width:thin;}
+#sendQueue .queueList:has([data-editing]) {max-height:min(30vh,184px);}
+#sendQueue .queueEntry {position:relative;min-width:0;gap:5px;padding:3px 2px;min-height:32px;align-items:center;border-top:1px solid var(--line);}
+#sendQueue .queueContent {min-width:0;flex:1;}
+#sendQueue .queueRecipient {font-size:10px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+#sendQueue .queueStatus {font-size:10px;flex:none;white-space:nowrap;color:var(--muted);}
+#sendQueue .queueText {overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--ink);line-height:1.45;}
+#sendQueue .queueActions {flex:none;gap:1px;}
+#sendQueue .queueEntry button {flex:none;height:25px;min-width:24px;padding:4px;justify-content:center;border-radius:5px;color:var(--muted);gap:3px;}
+#sendQueue .queueEntry button svg {width:14px;height:14px;stroke-width:1.8;}
+#sendQueue .queueEntry button:disabled {opacity:.35;cursor:default;background:transparent;}
+#sendQueue .queueEntry button:not(:disabled):is(:hover,:focus-visible) {background:var(--hover);color:var(--ink);}
+#sendQueue .queueEntry button.queueDelete:not(:disabled):hover {color:var(--danger);}
+#sendQueue .queueEntry .queuePriority {padding-inline:5px;color:var(--link);font-size:11px;font-weight:580;}
+#sendQueue .queueGrip {min-width:19px!important;width:19px;padding:0!important;cursor:grab;}
+#sendQueue .queueGrip:active {cursor:grabbing;}
+#sendQueue .queueEntry.dragging {opacity:.55;}
+#sendQueue .queueEntry:is(.drop-before,.drop-after)::after {content:"";position:absolute;height:2px;background:var(--focus-ring);inset-inline:4px;border-radius:2px;pointer-events:none;}
+#sendQueue .queueEntry.drop-before::after {top:0;}
+#sendQueue .queueEntry.drop-after::after {bottom:0;}
+#sendQueue .queueEntry[data-editing] {flex-direction:column;align-items:stretch;gap:4px;}
+#sendQueue .queueEditor {width:100%;min-height:56px;max-height:100px;resize:vertical;padding:6px 8px;border:1px solid var(--line);border-radius:6px;background:var(--base);line-height:1.4;}
+#sendQueue .queueEditor:focus {border-color:var(--focus-ring);}
+#sendQueue .queueEditActions {gap:4px;}
+#sendQueue .queueEditActions button {padding-inline:7px;height:27px;}
+#sendQueue .queueEditActions [data-queue-action=save-edit] {color:var(--link);font-weight:620;}
+#sendQueue .queuePause {padding:4px 3px 0;border-top:1px solid var(--line);gap:5px;}
+#sendQueue .queuePause button {font-size:11px;color:var(--link);padding:3px 6px;}
+#sendQueue .queueEntry[data-state="unknown"] .queueStatus {color:var(--danger);}
+#sendQueue :is(button,textarea):focus-visible {outline:2px solid var(--focus-ring);outline-offset:1px;}
+.processing-status {gap:7px;color:var(--muted);font-size:12px;min-height:22px;margin:5px 0 10px;}
+.processing-status small {color:inherit;}
+.processing-spinner {width:13px;height:13px;flex:0 0 13px;border:1.7px solid var(--line);border-top-color:var(--link);border-right-color:var(--link);border-radius:50%;animation:uwa-processing-spin .85s linear infinite;}
+@keyframes uwa-processing-spin {to {transform:rotate(360deg);}}
+@media (prefers-reduced-motion:reduce) {.processing-spinner {animation:none;}}
+#toast:not([hidden]).queue-feedback {display:flex;align-items:center;gap:8px;color:var(--ink);background:var(--panel);border:1px solid var(--line);padding:6px 9px;box-shadow:0 3px 10px #0001;}
+#toast button[data-queue-undo] {display:inline-flex;padding:3px 6px;color:var(--link);gap:3px;}
 #stopDispatch {display:inline-flex;gap:5px;align-items:center;flex:0 0 auto;padding:6px 10px;border:1px solid var(--line,#323b49);border-radius:8px;color:var(--subtle,#a8b2c0);background:transparent;}
 #stopDispatch svg {width:13px;height:13px;fill:currentColor;}
 #stopDispatch:hover {color:var(--danger,#f68a88);}
