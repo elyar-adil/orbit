@@ -156,7 +156,7 @@ async function serve(clientNonce,clientPublicKey){
        typeof r.id!=="string"||!/^[a-f0-9-]{36}$/.test(r.id)||typeof r.method!=="string"||!object(r.data)){
       close();return;
     }
-    if(seen.has(r.id)||seen.size>=4096||active>=MAX_PENDING){
+    if(seen.has(r.id)||seen.size>=identity.MAX_FRAMES||active>=MAX_PENDING){
       send({id:r.id,error:"Server channel request budget/duplicate ID; reconnect"});return;
     }
     seen.add(r.id);active++;
@@ -169,7 +169,7 @@ async function serve(clientNonce,clientPublicKey){
   process.stdin.on("end",()=>{closing=true;stopLines();});
 }
 
-function open(pin,key,predecessor=null,compatibility=false){
+function open(pin,key,predecessor=null,compatibility=false,frameBudget=identity.MAX_FRAMES){
   if(pool.size>=MAX_CHANNELS)throw known("Too many active remote server channels");
   const remote=require("./remote-daemon.cjs"),runtime=predecessor?.runtime||remote.runtimeFingerprint(),clientNonce=randomBytes(32).toString("hex");
   const ephemeral=generateKeyPairSync("x25519"),clientPublicKey=ephemeral.publicKey.export({format:"pem",type:"spki"});
@@ -181,6 +181,7 @@ function open(pin,key,predecessor=null,compatibility=false){
   stats.opens++;
   const pending=new Map();
   let ready=false,closed=false,hello=null,crypto,idleTimer,handshake,stopLines=()=>{},resolveReady,rejectReady;
+  let sent=0,drained=false,drainPromise,resolveDrain;
   const readyPromise=new Promise((resolve,reject)=>{resolveReady=resolve;rejectReady=reject;});
   // Avoid a process-level unhandled rejection if spawn fails before first await.
   readyPromise.catch(()=>{});
@@ -190,22 +191,41 @@ function open(pin,key,predecessor=null,compatibility=false){
     if(pool.get(key)===channel)pool.delete(key);
     if(!ready)rejectReady(error.known?error:known(error.message||"Server proof failed",!!error.transport));
     for(const [id,entry] of pending){clearTimeout(entry.timer);entry.reject(uncertain("Remote server request unconfirmed; reconcile the same durable ID/key"));}
-    pending.clear();child.stdin.destroy();child.kill();
+    pending.clear();resolveDrain?.(drained);child.stdin.destroy();child.kill();
   }
   function idle(){
     clearTimeout(idleTimer);
-    if(!pending.size){idleTimer=setTimeout(()=>fail(known("Idle server channel closed",true)),IDLE_MS);idleTimer.unref();}
+    if(!pending.size){
+      if(sent>=frameBudget){drained=true;resolveDrain?.(true);}
+      idleTimer=setTimeout(()=>fail(known("Idle server channel closed",true)),IDLE_MS);idleTimer.unref();
+    }
   }
   const channel={
     get closed(){return closed;},get proof(){return hello;},get active(){return pending.size;},
+    get exhausted(){return sent>=frameBudget;},get idle(){return ready&&!closed&&!pending.size;},
+    waitDrained(){
+      if(closed)return Promise.resolve(drained);
+      if(!pending.size){drained=true;return Promise.resolve(true);}
+      // Every pending submitted request already has REQUEST_MS timeout. A
+      // disconnect/timeout resolves this shared waiter false, without replay.
+      return drainPromise||=new Promise(resolve=>{resolveDrain=resolve;});
+    },
     close(){fail(known("Remote server channel closed",true));},
     async request(method,data){
       if(predecessor&&(!compatibility?(method!=="server.status"||Object.keys(data).length):!previousOps.has(method)))throw known("Known predecessor channel operation is outside explicit compatibility scope");
       await readyPromise;
-      if(closed)throw known("Verified server channel closed before request",true);
+      if(closed){
+        if(drained&&sent>=frameBudget)throw beforeRollover();
+        throw known("Verified server channel closed before request",true);
+      }
+      // Calls can race while waiting for proof. Check and reserve the frame
+      // synchronously here, before encode/write: this error means no payload
+      // was submitted for this call (including mutations).
+      if(sent>=frameBudget)throw beforeRollover();
       if(pending.size>=MAX_PENDING)throw known("Too many pending remote server calls");
       const id=randomUUID(),clear={id,method,data};
       if(Buffer.byteLength(JSON.stringify(clear))>identity.MAX_CLEAR)throw known("Remote server request too large");
+      sent++;
       let frame;
       try{frame=JSON.stringify(crypto.encode(clear));}catch(error){fail(known(error.message,true));throw known(error.message,true);}
       clearTimeout(idleTimer);stats.requests++;
@@ -245,27 +265,50 @@ function open(pin,key,predecessor=null,compatibility=false){
   pool.set(key,channel);
   return channel;
 }
-function channelFor(pin){
-  const key=JSON.stringify([pin.target,pin.port||"",pin.nodeId,pin.fingerprint]);
-  const current=pool.get(key);
-  if(current&&!current.closed)return current;
-  // An idle channel may be closed to keep a bounded per-process collection.
-  if(pool.size>=MAX_CHANNELS){
-    const idle=[...pool.values()].find(c=>c.active===0);if(idle)idle.close();
-  }
-  return open(pin,key);
+// Only a local pre-encode check can issue this sentinel. A response error
+// from the remote server can never be promoted to "not submitted".
+const beforeRollover=()=>Object.assign(known("Server channel frame budget reached before submission"),{beforeRollover:true,notSubmitted:true});
+const drainFailed=()=>Object.assign(known("Previous server channel could not drain; new request was not submitted. Reconcile the original outstanding requests."),{notSubmitted:true});
+async function retire(channel){
+  if(!await channel.waitDrained())throw drainFailed();
+  channel.close();
 }
-async function request(pin,method,data={}){
-  if(!pin||!identity.CAPABILITIES.includes(method))throw known("Verified server pin and typed operation required");
-  let ch=channelFor(pin);
-  try{return await ch.request(method,data);}
-  catch(error){
-    // Idempotent reads may reconnect once to the same pinned server.
-    // Mutations never replay automatically, even with a durable key.
-    if(identity.READS.includes(method)&&error.transport){
-      ch.close();ch=channelFor(pin);return ch.request(method,data);
+async function channelFor(pin,key,predecessor=null,compatibility=false,frameBudget=identity.MAX_FRAMES){
+  // One pooled channel per exact pin/mode/budget, even while draining. New
+  // callers cannot close a channel with submitted requests still pending.
+  for(let attempt=0;attempt<MAX_CHANNELS;attempt++){
+    const current=pool.get(key);
+    if(current&&!current.closed){
+      if(!current.exhausted)return current;
+      await retire(current);
+      continue;
     }
-    throw error;
+    if(pool.size>=MAX_CHANNELS){
+      const idle=[...pool.values()].find(c=>c.idle);if(idle)idle.close();
+    }
+    return open(pin,key,predecessor,compatibility,frameBudget);
+  }
+  throw Object.assign(known("Server channel rollover capacity busy; new request was not submitted"),{notSubmitted:true});
+}
+async function throughChannel(get,method,data){
+  let rolloverRetried=false,readRetried=false;
+  for(;;){
+    const ch=await get();
+    try{return await ch.request(method,data);}
+    catch(error){
+      if(error.beforeRollover&&!rolloverRetried){
+        // Another caller reserved the last frame first. This call has not
+        // encoded or written a frame. Wait specifically for that old channel's
+        // outcome before allowing one fresh same-pin pre-submission acquire.
+        rolloverRetried=true;await retire(ch);continue;
+      }
+      // Preserve the existing one automatic read reconnect; submitted
+      // mutations (even with a durable key) are never automatically replayed.
+      if(identity.READS.includes(method)&&error.transport&&!readRetried){
+        readRetried=true;ch.close();continue;
+      }
+      throw error;
+    }
   }
 }
 // Explicit maintenance preflight, never used as a fallback by normal
@@ -288,22 +331,27 @@ async function probeKnownPredecessor(pin){
 // Separate, explicitly selected desktop compatibility transport. Never
 // negotiated by the normal channel or used by resident peer traffic.
 const previousOps=new Set(["server.status","primary.desktopCatalog","primary.desktopView","primary.desktopTaskCreate","primary.queueEnqueue","primary.queueWithdraw","primary.queueStop","primary.queueResume"]);
-async function requestKnownPredecessor(pin,method,data={}){
-  if(!pin||!previousOps.has(method))throw known("Exact verified predecessor and old primary operation required");
-  const predecessor=require("./remote-daemon.cjs").PRIOR_218;
-  const key=JSON.stringify(["previous-explicit",pin.target,pin.port||"",pin.nodeId,pin.fingerprint]);
-  const get=()=>{
-    const current=pool.get(key);if(current&&!current.closed)return current;
-    if(pool.size>=MAX_CHANNELS){const idle=[...pool.values()].find(c=>c.active===0);if(idle)idle.close();}
-    return open(pin,key,predecessor,true);
+// Internal requester factory permits a smaller frame budget for deterministic
+// fixtures; it cannot raise the protocol's hard crypto limit or capability set.
+function createRequester(frameBudget=identity.MAX_FRAMES){
+  if(!Number.isSafeInteger(frameBudget)||frameBudget<1||frameBudget>identity.MAX_FRAMES)
+    throw known("Invalid server channel frame budget");
+  return {
+    async request(pin,method,data={}){
+      if(!pin||!identity.CAPABILITIES.includes(method))throw known("Verified server pin and typed operation required");
+      const expected={...pin};
+      const key=JSON.stringify([expected.target,expected.port||"",expected.nodeId,expected.fingerprint,frameBudget]);
+      return throughChannel(()=>channelFor(expected,key,null,false,frameBudget),method,data);
+    },
+    async requestKnownPredecessor(pin,method,data={}){
+      if(!pin||!previousOps.has(method))throw known("Exact verified predecessor and old primary operation required");
+      const predecessor=require("./remote-daemon.cjs").PRIOR_218,expected={...pin};
+      const key=JSON.stringify(["previous-explicit",expected.target,expected.port||"",expected.nodeId,expected.fingerprint,frameBudget]);
+      return throughChannel(()=>channelFor(expected,key,predecessor,true,frameBudget),method,data);
+    }
   };
-  let ch=get();
-  try{return await ch.request(method,data);}
-  catch(error){
-    if(identity.READS.includes(method)&&error.transport){ch.close();ch=get();return ch.request(method,data);}
-    throw error;
-  }
 }
+const {request,requestKnownPredecessor}=createRequester();
 function closeAll(){for(const ch of [...pool.values()])ch.close();}
 process.on("exit",closeAll);
 if(require.main===module){
@@ -313,4 +361,4 @@ if(require.main===module){
     process.exitCode=1;
   });
 }
-module.exports={request,probeKnownPredecessor,requestKnownPredecessor,closeAll,stats};
+module.exports={request,probeKnownPredecessor,requestKnownPredecessor,createRequester,closeAll,stats};

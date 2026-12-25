@@ -196,6 +196,16 @@ async function wait(check){const end=Date.now()+30000;while(Date.now()<end){cons
   assert(catalog.bots.some(b=>b.id===botId&&b.primaryId===primaryId));
   const view=()=>request("remotePrimaryView",{botId,primaryId});
   assert.equal((await view()).id,primaryId);
+  // Exact old protocol and capability set are unchanged; a smaller internal
+  // client budget drives real pinned rollover without negotiating any fallback.
+  const limited=channel.createRequester(2),pin=read("pin"),proofs=channel.stats.proofs,frames=channel.stats.requests;
+  assert.equal((await limited.requestKnownPredecessor(pin,"server.status",{})).runtime,prior.runtime);
+  assert.equal((await limited.requestKnownPredecessor(pin,"primary.desktopView",{binding,id:primaryId,botId})).id,primaryId);
+  const rolled=await limited.requestKnownPredecessor(pin,"primary.desktopTaskCreate",{binding,id:primaryId,botId,key:"previous-compat-rollover"});
+  assert.equal(rolled.state,"created");assert.equal(channel.stats.proofs-proofs,2);assert.equal(channel.stats.requests-frames,3);
+  assert((await limited.requestKnownPredecessor(pin,"primary.desktopCatalog",{binding})).bots.find(b=>b.primaryId===primaryId).tasks.some(t=>t.id===rolled.id));
+  await assert.rejects(limited.requestKnownPredecessor(pin,"peer.desktopRoutes",{binding}),/old primary operation/);
+  console.log("PASS exact old Server explicit compatibility budget rollover, two proofs, three original frames, durable task once");
   await assert.rejects(request("remotePeerRoutes"),/disabled in explicit/);
   await assert.rejects(request("remoteServerUpgrade",{authorized:true}),/offline maintenance/);
   await assert.rejects(request("remoteServerInstall",{authorized:true}),/first-install/);

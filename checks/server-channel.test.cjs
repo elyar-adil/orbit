@@ -75,3 +75,23 @@ test("known predecessor proof is explicit and exact, default current capability 
   assert.throws(()=>identity.verifyHello(proof({...hello,capabilities:hello.capabilities.slice(1)}),pin,prior.runtime,nonce,cp,prior.capabilities),/capability mismatch/);
   assert.throws(()=>identity.verifyHello(proof({...hello,runtime:remote.runtimeFingerprint()}),pin,prior.runtime,nonce,cp,prior.capabilities),/capability mismatch/);
 });
+
+// The negotiated AEAD hard limit stays exact; client rollover happens before
+// touching this boundary, rather than weakening the replay/frame cap.
+test("actual directional crypto refuses frame 4097 after 4096 authenticated frames",()=>{
+  const cKey=crypto.generateKeyPairSync("x25519"),sKey=crypto.generateKeyPairSync("x25519");
+  const cPub=cKey.publicKey.export({format:"pem",type:"spki"}),sPub=sKey.publicKey.export({format:"pem",type:"spki"});
+  const hello={clientNonce:crypto.randomBytes(32).toString("hex"),serverNonce:crypto.randomBytes(32).toString("hex"),clientPublicKey:cPub,serverPublicKey:sPub};
+  const client=identity.channelCrypto(cKey.privateKey,sPub,hello,"client"),server=identity.channelCrypto(sKey.privateKey,cPub,hello,"server");
+  assert.equal(identity.MAX_FRAMES,4096);let lastClient,lastServer;
+  for(let i=1;i<=4096;i++){
+    const request={i},reply={i,ok:true};lastClient=client.encode(request);lastServer=server.encode(reply);
+    assert.equal(lastClient.seq,i);assert.equal(lastServer.seq,i);
+    assert.deepEqual(server.decode(lastClient),request);assert.deepEqual(client.decode(lastServer),reply);
+  }
+  assert.throws(()=>client.encode({i:4097}),/budget exceeded/);
+  assert.throws(()=>server.encode({i:4097}),/budget exceeded/);
+  assert.throws(()=>server.decode({...lastClient,seq:4097}),/Invalid or replayed/);
+  assert.throws(()=>client.decode({...lastServer,seq:4097}),/Invalid or replayed/);
+  assert.throws(()=>require("../remote-channel.cjs").createRequester(4097),/frame budget/);
+});

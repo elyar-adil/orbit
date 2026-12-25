@@ -92,6 +92,52 @@ const nothingSent=scenario=>{
   assert.equal(count("read-reconnect","greeting"),2);assert.equal(count("read-reconnect","drop"),1);
   assert.equal(count("read-reconnect","frame"),2);
   channel.closeAll();
+  // Use a smaller internal client budget only for the disposable test. The
+  // real SSH bridge, crypto, independently pinned key and server cap are unchanged.
+  const limited=channel.createRequester(3),taskData=key=>({binding:f.binding,id:f.primaryId,botId:f.botId,key});
+  const taskCount=key=>{
+    const db=new DatabaseSync(path.join(dir,"home",".uwa","service","state.sqlite"),{readOnly:true});
+    try{return db.prepare("SELECT COUNT(*) n FROM remote_task_sessions WHERE requestKey=?").get(key).n;}finally{db.close();}
+  };
+  caseName("budget-rollover");
+  await limited.request(pin,"server.status",{});
+  const hold=path.join(dir,"channel-hold-budget-rollover");fs.writeFileSync(hold,"3");
+  // Two concurrent old reads reserve the last two frames. A concurrent new
+  // mutation, not a replay, must wait for all old replies before rollover.
+  const middle=limited.request(pin,"server.status",{});middle.catch(()=>{});
+  const last=limited.request(pin,"server.status",{});last.catch(()=>{});
+  const created=limited.request(pin,"primary.desktopTaskCreate",taskData("rollover-created"));created.catch(()=>{});
+  await wait(()=>count("budget-rollover","hold")===1);
+  await pause(150);
+  assert.equal(count("budget-rollover","greeting"),1);assert.equal(count("budget-rollover","frame"),3);
+  assert.equal(taskCount("rollover-created"),0);
+  fs.unlinkSync(hold);
+  assert.equal((await middle).nodeId,pin.nodeId);assert.equal((await last).nodeId,pin.nodeId);
+  const newTask=await created;assert.equal(newTask.state,"created");assert.equal(taskCount("rollover-created"),1);
+  assert.equal(count("budget-rollover","greeting"),2);assert.equal(count("budget-rollover","proof"),2);
+  assert.equal(count("budget-rollover","frame"),4);assert.equal(count("budget-rollover","legacy"),0);
+  channel.closeAll();
+  caseName("budget-timeout");const blocked=channel.createRequester(2);
+  await blocked.request(pin,"server.status",{});
+  const blockedHold=path.join(dir,"channel-hold-budget-timeout");fs.writeFileSync(blockedHold,"2");
+  const originalMutation=blocked.request(pin,"primary.desktopTaskCreate",taskData("rollover-old-unknown"));originalMutation.catch(()=>{});
+  await wait(()=>count("budget-timeout","hold")===1);
+  assert.equal(taskCount("rollover-old-unknown"),1);
+  // Old mutation really committed but its reply is withheld until the actual
+  // REQUEST_MS timer. New mutation must return known-not-submitted, not replay.
+  const waiting=blocked.request(pin,"primary.desktopTaskCreate",taskData("rollover-never-submitted"));waiting.catch(()=>{});
+  await pause(150);assert.equal(count("budget-timeout","greeting"),1);assert.equal(count("budget-timeout","frame"),2);
+  const outcomes=await Promise.allSettled([originalMutation,waiting]);fs.unlinkSync(blockedHold);
+  assert.equal(outcomes[0].status,"rejected");assert.equal(outcomes[0].reason.uncertain,true);
+  assert.equal(outcomes[1].status,"rejected");assert.equal(outcomes[1].reason.notSubmitted,true);assert(!outcomes[1].reason.uncertain);
+  assert.match(outcomes[1].reason.message,/new request was not submitted/);
+  assert.equal(count("budget-timeout","greeting"),1);assert.equal(count("budget-timeout","frame"),2);
+  assert.equal(taskCount("rollover-old-unknown"),1);assert.equal(taskCount("rollover-never-submitted"),0);
+  caseName("after-budget-timeout");assert.equal((await blocked.request(pin,"server.status",{})).nodeId,pin.nodeId);
+  assert.equal(count("after-budget-timeout","proof"),1);assert.equal(count("after-budget-timeout","frame"),1);
+  assert.equal(taskCount("rollover-old-unknown"),1);assert.equal(taskCount("rollover-never-submitted"),0);
+  console.log("PASS real SSH pre-submission frame rollover drains old response, independently proves fresh same pin, commits new mutation once; actual lost old mutation reply stays unknown and waiting mutation never sent");
+  channel.closeAll();
   // A real, independently trusted SSH endpoint exposes the same Git path
   // and Bot ID. Changing the alias must not downgrade to one-shot RPC.
   const originalConfig=process.env.UWA_SSH_CONFIG;

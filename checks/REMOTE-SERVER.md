@@ -51,6 +51,45 @@ uwa server batch --ssh HOST --node NODE_ID --requests-json '[{"method":"server.s
 
 No automatic host installation, remote version overwrite or trust by guessed key is introduced. The matching runtime must be installed/started using the existing explicit SSH owner flow. Transparent first-time trust UI, server-specific update/rollback package lifecycle, richer capability negotiation/streamed event subscriptions and automatic reconnect UX beyond the bounded RPC path are future steps. This preview uses an owner OS-user security boundary, not protection against arbitrary malicious same-user programs.
 
+### Bounded pre-submission channel rollover (follow-up, partial)
+
+Both AEAD directions and the server request ledger retain the existing hard
+4,096-frame/session limit. Previously an always-active channel kept being reused
+until encode refused the next frame; closing it at that moment could unnecessarily
+make outstanding replies uncertain, and a not-yet-submitted mutation failed.
+The client now reserves its remaining frame capacity synchronously before any
+encoding or write, retires an exhausted per-pin channel only after all submitted
+responses have arrived, and obtains a fresh independently authenticated proof
+of the same expected pin/version before sending a waiting operation. The pin
+snapshot, existing 32 pending / 8 pooled channel bounds, 15s per-request timeout,
+20s handshake timeout, and existing read-only reconnect policy are preserved.
+The known pre-submission budget race permits one fresh acquisition; this is not
+an automatic replay of a submitted operation. Explicit predecessor compatibility
+uses the same rollover and keeps its exact existing method allowlist (no fallback).
+
+If an old pending response times out or disconnects, the old submitted request
+still reports uncertainty and new waiters return an explicitly not-submitted
+error, without sending a new frame. Later independent reads can reconnect.
+Nothing in the rotation changes the remote daemon, Git workspace, runtime
+manifest verification, trusted key or durable request-key semantics.
+
+The actual two-node disposable OpenSSH fixture uses a smaller **internal client**
+budget (3 then 2) to exercise the identical reservation/drain code without
+requiring thousands of remote RPCs. Two concurrent old reads use the final
+frames and the encrypted last response is held; a new real remote independent
+context creation emits no frame/greeting until that reply arrives, then obtains
+a fresh same-pin proof and commits its exact key once. A second scenario withholds
+an actual committed old mutation reply through the unchanged request timeout:
+old remains uncertain, the concurrent new mutation is known not submitted and
+its key is absent in the actual remote SQLite database. Existing lost-ack,
+no-downgrade, wrong node/key/runtime and daemon-survival tests remain in the same
+fixture. Exact published 2.0.18 explicit compatibility uses a bounded budget and
+real old typed operations; it retains the unchanged predecessor runtime. Real
+AES-GCM unit coverage independently consumes all 4,096 frames each direction
+and rejects frame 4,097. The lower client test budget cannot raise the hard
+protocol limit or expose new methods. Physical hosts, arbitrary runtime upgrade,
+real provider accounts and full long-session load behavior are not claimed.
+
 ## Actual first-milestone acceptance
 
 Reproduce with npm test, npm run build, and bash checks/server-ssh-ci.sh on Linux with OpenSSH. The exact runtime passed 36/36 Node tests, Vite build, staged Tauri actual private-state IPC/backend/PTY smoke, and the targeted two real unprivileged loopback SSH listeners (exit 0), with fixture providers only.

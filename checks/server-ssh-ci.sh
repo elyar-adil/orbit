@@ -260,6 +260,14 @@ child.stdout.setEncoding("utf8").on("data",chunk=>{
     if(channel&&response?.ciphertext&&fs.existsSync(flag)){
       fs.unlinkSync(flag);event("drop");ended=true;child.kill();process.exitCode=255;return;
     }
+    // The rollover fixture intentionally withholds only the last old-channel
+    // response. Its ciphertext is unchanged; release or actual client timeout.
+    const hold=path.join(fixture,"channel-hold-"+scenario);
+    if(channel&&response?.ciphertext&&fs.existsSync(hold)&&String(response.seq)===fs.readFileSync(hold,"utf8").trim()){
+      event("hold");
+      const timer=setInterval(()=>{if(ended||!fs.existsSync(hold)){clearInterval(timer);if(!ended)process.stdout.write(line+"\n")}},20);
+      continue;
+    }
     process.stdout.write(line+"\n");
   }
 });

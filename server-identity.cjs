@@ -116,7 +116,7 @@ function verifyHello(message,pin,runtime,clientNonce,clientPublicKey,expectedCap
 // plaintext: the signed hello binds both ephemeral keys and nonces, then
 // each direction has a distinct AES-GCM key and monotonically increasing
 // sequence. Any replay, reordering or modification closes the channel.
-const MAX_CLEAR=400*1024;
+const MAX_CLEAR=400*1024,MAX_FRAMES=4096;
 function channelCrypto(privateKey,otherPublicKey,hello,role){
   if(role!=="client"&&role!=="server")throw Error("Invalid server channel role");
   const transcript=createHash("sha256").update(JSON.stringify(hello)).digest();
@@ -131,7 +131,7 @@ function channelCrypto(privateKey,otherPublicKey,hello,role){
   return {
     encode(value){
       const clear=Buffer.from(JSON.stringify(value));
-      if(clear.length>MAX_CLEAR||sent>=4096)throw Error("Server encrypted frame/request budget exceeded");
+      if(clear.length>MAX_CLEAR||sent>=MAX_FRAMES)throw Error("Server encrypted frame/request budget exceeded");
       const seq=++sent,cipher=createCipheriv("aes-256-gcm",tx,iv(seq));
       cipher.setAAD(aad(txDir,seq));
       const ciphertext=Buffer.concat([cipher.update(clear),cipher.final()]);
@@ -139,7 +139,7 @@ function channelCrypto(privateKey,otherPublicKey,hello,role){
     },
     decode(frame){
       if(!frame||Object.keys(frame).sort().join(",")!=="ciphertext,seq,tag"||
-         frame.seq!==received+1||frame.seq>4096||typeof frame.tag!=="string"||!/^[a-f0-9]{32}$/.test(frame.tag)||
+         frame.seq!==received+1||frame.seq>MAX_FRAMES||typeof frame.tag!=="string"||!/^[a-f0-9]{32}$/.test(frame.tag)||
          typeof frame.ciphertext!=="string"||frame.ciphertext.length>MAX_CLEAR*2||!/^(?:[a-f0-9]{2})+$/.test(frame.ciphertext))
         throw Error("Invalid or replayed server encrypted frame");
       const decipher=createDecipheriv("aes-256-gcm",rx,iv(frame.seq));
@@ -152,4 +152,4 @@ function channelCrypto(privateKey,otherPublicKey,hello,role){
     }
   };
 }
-module.exports={schema,service,CAPABILITIES,READS,MUTATIONS,PROTOCOL,fingerprint,verifyHello,channelCrypto,x25519Public,MAX_CLEAR};
+module.exports={schema,service,CAPABILITIES,READS,MUTATIONS,PROTOCOL,fingerprint,verifyHello,channelCrypto,x25519Public,MAX_CLEAR,MAX_FRAMES};
