@@ -1,0 +1,59 @@
+name: Isolated remote queue validation
+on:
+  push:
+    branches: [validation/uwa-remote-queue]
+permissions:
+  contents: read
+jobs:
+  integrity:
+    if: github.ref == 'refs/heads/validation/uwa-remote-queue'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 2
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+      - name: Verify exact source parent, tree and sole validation-only overlay
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD^^)" = 6d23372d5b1c27fd05a8512eae04d75e61369367
+          test "$(git rev-parse 'HEAD^{tree}')" != 68f83a58fa4f51790ea92c1d5fdb60cba8d6cfcd
+          test "$(git rev-parse 'HEAD^^{tree}')" = 68f83a58fa4f51790ea92c1d5fdb60cba8d6cfcd
+          test "$(git diff --name-status HEAD^ HEAD)" = $'A\t.github/workflows/validation-remote-queue.yml'
+          git diff --check HEAD^^ HEAD
+  # Keep the unchanged normal Main workflow independent of focused checks.
+  # Its existing positive legacy 350KiB candidate staging gate remains strict;
+  # this candidate exceeds that bound and is not eligible for production merge.
+  full-main:
+    if: github.ref == 'refs/heads/validation/uwa-remote-queue'
+    needs: integrity
+    uses: ./.github/workflows/ci.yml
+  focused:
+    if: github.ref == 'refs/heads/validation/uwa-remote-queue'
+    needs: integrity
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+      - run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: npm ci --no-audit
+      - run: npm test
+      - run: npm run build
+      - name: Actual pinned GUI queue rank and remote daemon restart
+        run: UWA_SERVER_GUI=1 bash checks/server-ssh-ci.sh
+      - name: Actual legacy GUI compatibility does not expose rank control
+        run: UWA_PINNED_GUI=1 bash checks/remote-ssh-ci.sh
+      - name: Actual signed two-node remote peer arbitration
+        run: bash checks/scoped-peer-ssh-ci.sh
