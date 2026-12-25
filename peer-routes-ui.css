@@ -18,3 +18,18 @@ dialog.peer-routes-dialog {width:min(600px,calc(100vw - 32px));max-height:calc(1
 #records .peer-routes-entry {margin:2px 4px 7px;display:flex;align-items:center;justify-content:flex-end}
 #records .peer-routes-entry button {width:auto;font-size:11px;padding:3px 8px;min-height:24px;gap:5px;color:var(--muted)}
 #records .peer-routes-entry svg {width:13px;height:13px}
+
+/* Compact owner record list: native-style separators, status first, no UUID
+   wall or heavy colored cards. Exact identifiers live in one disclosure. */
+.peer-outbox-heading {display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.peer-outbox-list {display:flex;flex-direction:column;border-top:1px solid var(--line)}
+.peer-routes-dialog .peer-outbox-row {display:flex;align-items:center;gap:10px;width:100%;padding:9px 2px;text-align:left;border:0;border-bottom:1px solid var(--line);border-radius:0;background:transparent;color:var(--ink)}
+.peer-routes-dialog .peer-outbox-row:hover {background:var(--panel,var(--base))}
+.peer-outbox-row:focus-visible {outline:2px solid var(--ink);outline-offset:-2px}
+.peer-outbox-row-text {min-width:0;flex:1;display:flex;flex-direction:column;gap:3px}
+.peer-outbox-row-text strong {font-weight:600;font-size:13px}
+.peer-outbox-time {font-size:11px;color:var(--muted);text-align:right;max-width:38%;overflow-wrap:anywhere}
+.peer-outbox-chevron {font-size:16px;color:var(--muted)}
+.peer-receipt-detail {display:flex;flex-direction:column;gap:7px}
+.peer-receipt-ids {font-size:12px;color:var(--muted);overflow-wrap:anywhere}
+.peer-receipt-ids summary {cursor:pointer}

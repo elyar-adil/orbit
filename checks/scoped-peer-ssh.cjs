@@ -36,6 +36,13 @@ const assertCliFails=(fn,re)=>assert.throws(fn,e=>re.test(e.stdout?.toString()||
   if(process.env.UWA_MAINTENANCE_FENCE==="1")await require("./maintenance-fence.cjs")({a,owner,cli,wait,dir});
   if(process.env.UWA_CANDIDATE_STAGE==="1")await require("./candidate-stage.cjs")({a,b,owner,cli,dir});
   const call=(side,method,extra={})=>backend.request({op:"remotePeer"+method,target:side.ssh,root:side.binding.root,binding:side.binding,...extra});
+  const proof=async side=>{
+    const status=await backend.request({op:"remoteServerStatus",target:side.ssh,root:side.binding.root,binding:side.binding,serverRequired:true});
+    assert.equal(status.state,"ready");return {...status.pin,runtime:status.status.runtime};
+  };
+  const aProof=await proof(a),bProof=await proof(b);
+  const outbox=(side,routeId,extra={})=>call(side,"Outbox",{routeId,before:"latest",expectedServer:side===a?aProof:bProof,...extra});
+
   // An unpinned endpoint is never eligible for compatibility fallback, even
   // though the renderer normally persists a separate required flag.
   await assert.rejects(backend.request({op:"remotePeerRoutes",target:"never-pinned",root:a.binding.root,binding:a.binding}),/legacy transport disabled/);
@@ -65,6 +72,18 @@ const assertCliFails=(fn,re)=>assert.throws(fn,e=>re.test(e.stdout?.toString()||
   const first=await wait(()=>fs.existsSync(sentPath)&&JSON.parse(fs.readFileSync(sentPath)));
   await wait(()=>events().includes("offline"));
   assert.equal((await call(a,"Get",{id:first.id})).state,"pending");
+  const discovered=await outbox(a,d.id);
+  assert.equal(discovered.rows.length,1);assert.equal(discovered.rows[0].id,first.id);
+  assert.equal(discovered.rows[0].state,"pending");assert(!discovered.rows[0].hasReceipt);
+  assert(!JSON.stringify(discovered).includes("SCOPED_PEER_BODY_FIRST"));
+  await assert.rejects(outbox(b,d.id),/outgoing route not found/);
+  await assert.rejects(outbox(a,"not-a-route"),/not found in this workspace/);
+  const beforeDenied=channel.stats.requests;
+  await assert.rejects(outbox(a,d.id,{expectedServer:{...aProof,created:aProof.created-1}}),/Expected current Server/);
+  await assert.rejects(call(a,"Outbox",{routeId:d.id,before:"latest"}),/Verified current Server/);
+  await assert.rejects(outbox(a,d.id,{before:"0"}),/valid peer outbox cursor/);
+  assert.equal(channel.stats.requests,beforeDenied,"invalid local pin or cursor must not emit application frames");
+  await assert.rejects(outbox(a,d.id,{binding:{...a.binding,base:"0".repeat(40)}}),/Git base or branch changed/);
   assert(!fs.existsSync(path.join(b.binding.root,"received-order")));
   if(process.env.UWA_MAINTENANCE_FENCE==="1"){
     const exact=["--node",b.binding.nodeId,"--runtime",require("../remote-daemon.cjs").runtimeFingerprint()];
@@ -93,6 +112,11 @@ const assertCliFails=(fn,re)=>assert.throws(fn,e=>re.test(e.stdout?.toString()||
   const completed=await wait(async()=>{const r=await call(a,"Get",{id:first.id});return r.state==="completed"&&r;});
   assert.equal(completed.receipt.primarySessionId,b.primaryId);
   assert.equal(completed.receipt.result,"REPLY_SCOPED_PEER_BODY_FIRST");
+  const finishedPage=await outbox(a,d.id);
+  assert.equal(finishedPage.rows[0].id,first.id);assert.equal(finishedPage.rows[0].state,"completed");
+  assert.equal(finishedPage.rows[0].receiverTaskId,completed.receipt.taskId);
+  assert(finishedPage.rows[0].hasReceipt);
+  assert(!JSON.stringify(finishedPage).includes("REPLY_SCOPED_PEER_BODY_FIRST"));
   assert(events().includes("encrypted-frame"));
   assert(events().includes("lost-reply"),"lost a real encrypted receipt after actual submission");
   assert(!events().some(t=>["legacy","forbidden-legacy","plaintext","bad-greeting"].includes(t)));
@@ -108,6 +132,7 @@ const assertCliFails=(fn,re)=>assert.throws(fn,e=>re.test(e.stdout?.toString()||
     await assert.rejects(call(a,"Offer",{...offer,key:"sealed-new-offer"}),/REMOTE_UNCONFIRMED:.*admission sealed/);
     await assert.rejects(call(a,"Revoke",{id:d.id}),/REMOTE_UNCONFIRMED:.*admission sealed/);
     assert.equal((await call(a,"Get",{id:first.id})).state,"completed");
+    assert.equal((await outbox(a,d.id)).rows[0].state,"completed");
     assert.equal(owner("b","peer","receipt",first.id,"--route-id",d.id).state,"completed","completed receipt readable while sealed");
     owner("a","maintenance","release",sealA.epoch.id,...exactA);
     owner("b","maintenance","release",sealB.epoch.id,...exactB);
@@ -133,6 +158,11 @@ const assertCliFails=(fn,re)=>assert.throws(fn,e=>re.test(e.stdout?.toString()||
   await wait(async()=>(await call(a,"Get",{id:second.id})).state==="reconcile");
   assert.equal(fs.readFileSync(path.join(b.binding.root,"received-order"),"utf8"),"SCOPED_PEER_BODY_FIRST\n");
   assert.equal((await call(a,"Get",{id:first.id})).state,"completed");
+  const revokedPage=await outbox(a,d.id);
+  assert.deepEqual(revokedPage.rows.map(x=>[x.id,x.state]),[[second.id,"reconcile"],[first.id,"completed"]]);
+  assert.equal(revokedPage.rows[0].receiverTaskId,null);
+  assert.equal(revokedPage.rows[1].receiverTaskId,completed.receipt.taskId);
+  assert.equal(revokedPage.nextBefore,null);
   fs.writeFileSync(path.join(dir,"desktop-fixture.json"),JSON.stringify({dir,address}));
   console.log("PASS actual dual OpenSSH typed owner routes, independent source-account pin, no owner send, durable offline/reconnect receipt, no missing-pin fallback, revocation and offer tombstone");
 })().catch(e=>{console.error(e.message,e.stdout?.toString());process.exitCode=1}).finally(()=>channel.closeAll());

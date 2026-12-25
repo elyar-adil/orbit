@@ -20,6 +20,7 @@ CREATE TABLE IF NOT EXISTS peer_outbox (
   created INTEGER NOT NULL, updated INTEGER NOT NULL, UNIQUE(routeId,requestKey)
 );
 CREATE INDEX IF NOT EXISTS peer_outbox_due ON peer_outbox(state,nextAt,created);
+CREATE INDEX IF NOT EXISTS peer_outbox_route ON peer_outbox(routeId);
 CREATE TABLE IF NOT EXISTS peer_inbound (
   id TEXT PRIMARY KEY, routeId TEXT NOT NULL REFERENCES peer_routes(id), packet TEXT NOT NULL, sealed TEXT NOT NULL, receiptKey TEXT NOT NULL,
   state TEXT NOT NULL, reason TEXT, created INTEGER NOT NULL
@@ -268,6 +269,38 @@ function scopedOwnerRoute(db,id,current){
   return {...row,descriptor:d};
 }
 const exactBinding=(a,b)=>["nodeId","root","repoRoot","base","branch"].every(k=>a?.[k]===b[k]);
+const outboxStates=new Set(["pending","accepted","running","reconcile",...terminal]);
+const outboxCursor=value=>typeof value==="string"&&/^[1-9]\d{0,18}$/.test(value)&&BigInt(value)<=9223372036854775807n;
+const outboxPageStart=value=>value==="latest"||outboxCursor(value);
+const exactKeys=(value,keys)=>!!value&&typeof value==="object"&&!Array.isArray(value)&&
+  Object.keys(value).length===keys.length&&keys.every(key=>Object.hasOwn(value,key));
+const outboxRowKeys=["id","routeId","cursor","senderTaskId","receiverTaskId","state","attempted","hasReceipt","hasError","created","updated"];
+function validOutboxPage(page,expected){
+  // Also used by the desktop's local IPC transport before accepting a reply:
+  // allow precisely this small metadata contract, not unexpected envelope,
+  // receipt-auth, body, result or private fields.
+  if(!exactKeys(page,["binding","routeId","source","before","nextBefore","rows"])||
+     !exactKeys(page.binding,["nodeId","root","repoRoot","base","branch"])||
+     !exactBinding(page.binding,expected.binding)||page.routeId!==expected.routeId||
+     page.before!==expected.before||!outboxPageStart(page.before)||
+     !Array.isArray(page.rows)||page.rows.length>20)return false;
+  try{
+    if(!same(endpoint(page.source,true),page.source)||
+       !["nodeId","root","repoRoot"].every(k=>page.source[k]===expected.binding[k]))return false;
+  }catch{return false;}
+  let prior=page.before==="latest"?9223372036854775808n:BigInt(page.before);
+  const ids=new Set();
+  for(const r of page.rows){
+    if(!exactKeys(r,outboxRowKeys)||r.routeId!==page.routeId||!validId(r.id)||ids.has(r.id)||
+       !validId(r.senderTaskId)||(r.receiverTaskId!==null&&(!validId(r.receiverTaskId)||!r.hasReceipt))||
+       !outboxStates.has(r.state)||!outboxCursor(r.cursor)||BigInt(r.cursor)>=prior||
+       !["attempted","hasReceipt","hasError"].every(k=>typeof r[k]==="boolean")||
+       !["created","updated"].every(k=>Number.isSafeInteger(r[k])&&r[k]>0))return false;
+    prior=BigInt(r.cursor);ids.add(r.id);
+  }
+  return page.nextBefore===null||(page.rows.length===20&&page.nextBefore===page.rows.at(-1).cursor);
+}
+
 function scopedServerPin(db,target,port,nodeId){
   // The remote SOURCE owner's trust store, never the desktop's SSH alias.
   // A future resident delivery channel must use this pin, not legacy RPC.
@@ -325,6 +358,24 @@ function desktopOwner(db,method,data,actor,deps){
       // Old revisions can be revoked without silently binding to a new Git
       // revision, but identity/root/repository and node must still match.
       return service(db,"peer.revoke",{id:r.id},null,deps);
+    }
+    case "peer.desktopOutbox":{
+      if(!exactKeys(data,["binding","routeId","before"])||!outboxPageStart(data.before))
+        throw Error("Valid peer outbox route and cursor required");
+      const r=scopedOwnerRoute(db,data.routeId,current);
+      if(r.direction!=="out")throw Error("Peer outgoing route not found in this workspace");
+      // Route-only index + monotonic rowid cursor: no scan through another
+      // route's records, no offset drift from same-timestamp inserts. SQL
+      // never returns packet/body, request key, sealed data or receipt MAC.
+      const columns="SELECT CAST(rowid AS TEXT) AS cursor,id,routeId,senderTaskId,state,attempted,receipt IS NOT NULL AS hasReceipt,error IS NOT NULL AS hasError,json_extract(receipt,'$.taskId') AS receiverTaskId,created,updated FROM peer_outbox WHERE routeId=?";
+      const rows=(data.before==="latest"?
+        db.prepare(columns+" ORDER BY rowid DESC LIMIT 21").all(r.id):
+        db.prepare(columns+" AND rowid < CAST(? AS INTEGER) ORDER BY rowid DESC LIMIT 21").all(r.id,data.before));
+      const pageRows=rows.slice(0,20).map(row=>({...row,attempted:!!row.attempted,hasReceipt:!!row.hasReceipt,hasError:!!row.hasError}));
+      const page={binding:current,routeId:r.id,source:r.descriptor.source,before:data.before,
+        nextBefore:rows.length>20?pageRows.at(-1).cursor:null,rows:pageRows};
+      if(!validOutboxPage(page,{binding:current,routeId:r.id,before:data.before}))throw Error("Peer outbox metadata invalid");
+      return page;
     }
     case "peer.desktopGet":{
       const row=db.prepare("SELECT * FROM peer_outbox WHERE id=?").get(data.id);
@@ -499,4 +550,4 @@ function service(db,method,data,actor,deps){
   }
   throw Error("Unknown peer operation");
 }
-module.exports={schema,service,inboundError,provenance,sealPacket};
+module.exports={schema,service,inboundError,provenance,sealPacket,validOutboxPage,outboxPageStart};

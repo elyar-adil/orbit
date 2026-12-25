@@ -19,9 +19,9 @@ function finish(code,error){
 }
 const deadline=setTimeout(()=>finish(1,Error("Peer routes GUI timeout")),180000);
 app.on("browser-window-created",(_,w)=>{
-  const c=w.webContents,js=x=>c.executeJavaScript(x),literal=JSON.stringify;
+  const c=w.webContents,js=async x=>{try{return await c.executeJavaScript(x);}catch(e){throw Error("Renderer fixture expression failed: "+x+"; "+e.message);}},literal=JSON.stringify;
   const wait=async code=>{const end=Date.now()+20000;while(!await js(code)){if(Date.now()>end)throw Error("GUI did not reach "+code+"\n"+await js("document.body.innerText.slice(0,2600)"));await pause(100);}};
-  const click=label=>js(`[...document.querySelectorAll('.peer-routes-dialog button')].find(b=>b.innerText===${literal(label)}).click()`);
+  const click=async label=>{const expr=`[...document.querySelectorAll('.peer-routes-dialog button')].find(b=>b.innerText===${literal(label)}&&!b.disabled)`;await wait(`!!(${expr})`);await js(`(${expr}).click()`);};
   const value=(selector,v)=>js(`{const x=document.querySelector(${literal(selector)});x.value=${literal(v)};x.dispatchEvent(new Event("change",{bubbles:true}));}`);
   const publicJSON=async()=>JSON.parse(await js("document.querySelector('.peer-routes-dialog textarea[readonly]').value"));
   const routePanel=async()=>{await js("document.querySelector('.peer-routes-entry button').click()");await wait("!!document.querySelector('.peer-routes-dialog h4')");};
@@ -95,6 +95,14 @@ app.on("browser-window-created",(_,w)=>{
       await wait("document.querySelector('[data-receipt-state=completed]')!==null");
       assert(await js("document.querySelector('.peer-route-body').innerText.includes('GUI_PEER_REPLY_GUI_PEER_BODY_OUT')"));
       await click("返回路由列表");await wait("!!document.querySelector('.peer-route-card')");
+      await click("发件记录");await wait("!!document.querySelector('.peer-outbox-row[data-state=completed]')");
+      assert.equal(await js("document.querySelector('.peer-outbox-row').dataset.messageId"),sent.id);
+      assert(!await js("document.querySelector('.peer-route-body input')"));
+      await wait("!!document.querySelector('.peer-outbox-row:not(:disabled)')&&[...document.querySelectorAll('.peer-routes-dialog button')].some(b=>b.innerText==='刷新'&&!b.disabled)");
+      await js("document.querySelector('.peer-outbox-row:not(:disabled)').click()");
+      await wait("document.querySelector('[data-receipt-state=completed]')!==null");
+      assert(await js("document.querySelector('.peer-route-body').innerText.includes('GUI_PEER_REPLY_GUI_PEER_BODY_OUT')"));
+      await click("返回发件记录");await click("返回路由列表");
       await click("撤销");await wait("document.querySelector('.peer-route-state')?.dataset.state==='revoked'");
       assert(!service("peer.routes").find(r=>r.id===offer.id).enabled);
       // Remote source owner uses its own local CLI and independently owned

@@ -1635,6 +1635,7 @@ test("scoped persistent Server peer owner control admits durable routes only fro
   try{
     assert.throws(()=>service("peer.desktopRoutes",{binding:a},{credential}),/cannot administer/);
     assert.throws(()=>service("peer.desktopOffer",request,{credential}),/cannot administer/);
+    assert.throws(()=>service("peer.desktopOutbox",{binding:a,routeId:d.id,before:"latest"},{credential}),/cannot administer/);
     sent=service("peer.send",{id:d.id,body:"ONLY_AUTHENTICATED_PEER",key:"message"},{credential});
   }finally{finish({done:true,exitCode:0});}
   const work=service("peer.next");
@@ -1648,13 +1649,63 @@ test("scoped persistent Server peer owner control admits durable routes only fro
   assert.deepEqual(service("peer.deliver",{packet:work.packet}),receipt);
   on(0);service("peer.record",{id:sent.id,receipt});
   assert.equal(call("Get",{id:sent.id}).state,"accepted");
+  const pageRequest={routeId:d.id,before:"latest"},firstPage=call("Outbox",pageRequest);
+  assert.equal(firstPage.rows.length,1);assert.equal(firstPage.rows[0].id,sent.id);
+  assert.equal(firstPage.rows[0].state,"accepted");assert.equal(firstPage.rows[0].hasReceipt,true);
+  assert.equal(firstPage.rows[0].receiverTaskId,null);assert.equal(firstPage.rows[0].attempted,true);
+  assert(!JSON.stringify(firstPage).includes("ONLY_AUTHENTICATED_PEER"));
+  assert.deepEqual(Object.keys(firstPage.rows[0]).sort(),["id","routeId","cursor","senderTaskId","receiverTaskId","state","attempted","hasReceipt","hasError","created","updated"].sort());
+  assert.throws(()=>call("Outbox",{...pageRequest,binding:other}),/not found in this workspace/);
+  assert.throws(()=>call("Outbox",{...pageRequest,routeId:"absent"}),/not found in this workspace/);
+  for(const before of ["","0","-1","12.5","01","9223372036854775808","latest;drop"])assert.throws(()=>call("Outbox",{...pageRequest,before}),/cursor required/);
+  assert.throws(()=>call("Outbox",{...pageRequest,limit:1000}),/cursor required/);
+  on(1);assert.throws(()=>service("peer.desktopOutbox",{binding:b,...pageRequest}),/outgoing route not found/);
+  on(2);assert.throws(()=>service("peer.desktopOutbox",{binding:endpoints[2],...pageRequest}),/not found in this workspace/);
+  on(0);
+  // Actual task-bound peer sends reserve durable outbox rows, including
+  // same-millisecond timestamps. No daemon claims them in this service test.
+  const added=[];
+  function batch(start,count){
+    let done,token;
+    require("../service.cjs").trackedRun({botId,root:a.root,agent:"opencode",prompt:"outbox batch"},()=>{},(q,emit)=>{
+      done=emit;token=q.serviceCredential;return {kill(){}};
+    });
+    try{for(let i=start;i<start+count;i++)added.push(service("peer.send",{id:d.id,body:"OUTBOX_SECRET_"+i,key:"outbox-"+i},{credential:token}).id);}
+    finally{done({done:true,exitCode:0});}
+  }
+  batch(0,19);batch(19,4);
+  const newest=call("Outbox",pageRequest);
+  assert.equal(newest.rows.length,20);assert(newest.nextBefore);
+  assert.deepEqual(newest.rows.map(x=>x.id),added.slice(-20).reverse());
+  assert(newest.rows.every(x=>x.state==="pending"&&!x.attempted&&!x.hasReceipt));
+  assert(!JSON.stringify(newest).includes("OUTBOX_SECRET"));
+  // New inserts cannot shift an already observed cursor page.
+  batch(23,1);
+  const older=call("Outbox",{...pageRequest,before:newest.nextBefore});
+  assert.equal(older.nextBefore,null);
+  assert.deepEqual(older.rows.map(x=>x.id),[...added.slice(0,3).reverse(),sent.id]);
+  assert.equal(new Set([...newest.rows,...older.rows].map(x=>x.id)).size,24);
+  assert.equal(call("Outbox",pageRequest).rows[0].id,added.at(-1));
+  assert.equal(call("Get",{id:added.at(-1)}).attempted,false);
+  const contract=require("../peers.cjs").validOutboxPage;
+  assert(contract(newest,{...pageRequest,binding:a}));
+  assert(!contract({...newest,rows:[{...newest.rows[0],body:"unexpected"},...newest.rows.slice(1)]},{...pageRequest,binding:a}));
+  assert(!contract({...newest,rows:[...newest.rows].reverse()},{...pageRequest,binding:a}));
+  assert(!contract({...newest,source:{...newest.source,root:other.root}},{...pageRequest,binding:a}));
   assert(call("Revoke",{id:d.id}).revoked);
   assert.equal(call("Routes")[0].enabled,false);
   // Recovering a lost offer after revoke only returns the old route; a
   // delayed request cannot create fresh authorization.
   assert.equal(call("Offer",request).enabled,false);
+  assert.equal(call("Outbox",pageRequest).rows[0].id,added.at(-1));
+  git(a.root,"-c","user.name=Fixture","-c","user.email=fixture@example.invalid","commit","--allow-empty","-qm","new revision");
+  const revised={...a,base:git(a.root,"rev-parse","HEAD")};
+  assert.throws(()=>call("Outbox",pageRequest),/Git base or branch changed/);
+  const historical=call("Outbox",{...pageRequest,binding:revised});
+  assert.equal(historical.binding.base,revised.base);assert.equal(historical.source.base,a.base);
+  assert.equal(historical.rows[0].id,added.at(-1));
   const caps=require("../server-identity.cjs");
-  assert(caps.READS.includes("peer.desktopGet")&&caps.READS.includes("peer.deliveryReceipt"));
+  assert(caps.READS.includes("peer.desktopGet")&&caps.READS.includes("peer.desktopOutbox")&&caps.READS.includes("peer.deliveryReceipt"));
   assert(caps.MUTATIONS.includes("peer.desktopOffer")&&caps.MUTATIONS.includes("peer.delivery"));
   assert(!caps.CAPABILITIES.includes("peer.send")&&!caps.CAPABILITIES.includes("peer.next")&&!caps.CAPABILITIES.includes("server.pin"));
 });

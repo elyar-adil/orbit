@@ -61,8 +61,8 @@ export async function openPeerRoutesUI({project,projects,service,api,remoteReady
   const snapshot=isRemote?{...remoteSnapshot(project),serverRequired:true}:null;
   const fields=["nodeId","root","repoRoot","base","branch"];
   const matching=(a,b,keys)=>!!a&&!!b&&keys.every(k=>a[k]===b[k]);
-  const ownerOps={routes:"remotePeerRoutes",offer:"remotePeerOffer",authorize:"remotePeerAuthorize",activate:"remotePeerActivate",revoke:"remotePeerRevoke",get:"remotePeerGet"};
-  let active=true,busy=false,local=null,routeRows=[],generation=0;
+  const ownerOps={routes:"remotePeerRoutes",outbox:"remotePeerOutbox",offer:"remotePeerOffer",authorize:"remotePeerAuthorize",activate:"remotePeerActivate",revoke:"remotePeerRevoke",get:"remotePeerGet"};
+  let active=true,busy=false,local=null,routeRows=[],generation=0,verifiedPeerProof=null;
   d.addEventListener("close",()=>{active=false;d.remove();});
   const live=()=>active&&isCurrent(project);
   const guard=()=>{
@@ -72,16 +72,24 @@ export async function openPeerRoutesUI({project,projects,service,api,remoteReady
   };
   const ownerRequest=async(op,data={})=>{
     guard();
-    const result=isRemote?await api(snapshot,ownerOps[op],data):await service("peer."+op,data);
+    const receiptRead=op==="outbox"||op==="get";
+    if(receiptRead&&isRemote&&!verifiedPeerProof)throw Error("尚未核对原 Server 身份");
+    const result=isRemote?await api(snapshot,ownerOps[op],receiptRead?{...data,expectedServer:verifiedPeerProof}:data):
+      receiptRead?await service("peer.desktop"+(op==="outbox"?"Outbox":"Get"),{binding:Object.fromEntries(fields.map(k=>[k,local[k]])),...data}):
+        await service("peer."+op,data);
     guard();return result;
   };
   async function verifyRemoteOwner(){
     guard();
     const health=await api(snapshot,"remoteServerStatus");guard();
-    const required=["peer.desktopRoutes","peer.desktopOffer","peer.desktopAuthorize","peer.desktopActivate","peer.desktopRevoke","peer.desktopGet"];
+    const required=["peer.desktopRoutes","peer.desktopOffer","peer.desktopAuthorize","peer.desktopActivate","peer.desktopRevoke","peer.desktopGet","peer.desktopOutbox"];
     if(health.state!=="ready"||health.pin?.nodeId!==snapshot.binding.nodeId||
        !Array.isArray(health.capabilities)||!required.every(k=>health.capabilities.includes(k)))
       throw Error("此 SSH 工作区需要匹配版本、已独立验证身份的 Uwa Server 才能管理路由；不会降级或自动升级。");
+    const proof={...health.pin,runtime:health.status?.runtime};
+    if(verifiedPeerProof&&!matching(proof,verifiedPeerProof,["nodeId","fingerprint","created","runtime"]))
+      throw Error("原 Server 身份或版本已变化，请关闭并重新打开路由管理");
+    verifiedPeerProof=proof;
   }
   // Record the exact offer intent in the desktop's private browser store
   // before IPC. If a mutation is unconfirmed, closing/reopening/reloading
@@ -170,6 +178,7 @@ export async function openPeerRoutesUI({project,projects,service,api,remoteReady
       make("div",card,`节点 ${short(r.source.nodeId)} → ${short(r.destination.nodeId)} · 主会话 ${short(r.destination.primaryId)}`,"peer-route-hint");
       make("div",card,`${r.source.root} → ${r.destination.root}`,"peer-route-path");
       const bar=make("div",card,"","peer-route-actions");
+      if(outbound)action(bar,"发件记录",()=>renderOutbox(r));
       action(bar,outbound?"公开描述":"公开批准",()=>renderPublic(r,!outbound));
       if(outbound&&r.enabled&&!r.activated)action(bar,"激活单向路由",()=>renderActivate(r),true);
       if(r.enabled)action(bar,"撤销",async()=>{
@@ -268,23 +277,71 @@ export async function openPeerRoutesUI({project,projects,service,api,remoteReady
       guard();await ownerRequest("activate",{route:approval,fingerprint});await renderRoutes();
     },true);back();
   }
-  function renderReceipt(){
+  const endpointFields=[...fields,"botId","primaryId"];
+  function currentOutgoing(prior){
+    const r=routeRows.find(x=>x.id===prior.id&&x.direction==="out"&&currentRoute(x)&&
+      matching(x.source,prior.source,endpointFields)&&matching(x.destination,prior.destination,endpointFields));
+    if(!r)throw Error("原发件路由不属于已核对的工作区");
+    return r;
+  }
+  async function renderOutbox(prior,before="latest"){
+    await refresh();const r=currentOutgoing(prior);
+    const page=await ownerRequest("outbox",{routeId:r.id,before});guard();
+    if(page.routeId!==r.id||page.before!==before||!matching(page.binding,local,fields)||!matching(page.source,r.source,endpointFields))
+      throw Error("发件记录与原路由不匹配");
+    section("发件记录");
+    const summary=make("div",body,"","peer-outbox-heading");
+    make("strong",summary,r.source.name||"发件 Bot");
+    make("span",summary,statusText(r,local),"peer-route-hint");
+    make("div",body,"此节点记录的实际投递状态。未获回执不代表未执行；查看不会重发。","peer-route-hint");
+    const actions=make("div",body,"","peer-route-actions");
+    action(actions,"刷新",()=>renderOutbox(r,before));
+    if(before!=="latest")action(actions,"返回最新",()=>renderOutbox(r));
+    if(!page.rows.length)make("div",body,"此路由暂无发件记录。","peer-route-hint");
+    const list=make("div",body,"","peer-outbox-list");
+    list.setAttribute("aria-label","发件记录");
+    for(const row of page.rows){
+      const entry=button(list,"",()=>void run(()=>renderReceipt({route:r,id:row.id,before})));
+      entry.className="peer-outbox-row";entry.dataset.messageId=row.id;entry.dataset.state=row.state;
+      const text=make("div",entry,"","peer-outbox-row-text");
+      make("strong",text,receiptLabels[row.state]||row.state);
+      const observed=row.hasReceipt?"已收到目标回执":row.attempted?"已尝试 · 尚无回执":"尚未尝试投递";
+      make("small",text,observed+(row.hasError?" · 有异常信息":""),"peer-route-hint");
+      make("span",entry,new Date(row.updated).toLocaleString(),"peer-outbox-time");
+      make("span",entry,"›","peer-outbox-chevron").setAttribute("aria-hidden","true");
+      entry.setAttribute("aria-label","查看"+(receiptLabels[row.state]||row.state)+"的实际回执");
+    }
+    if(page.nextBefore)action(body,"较早记录",()=>renderOutbox(r,page.nextBefore));
+    back();
+  }
+  async function renderReceipt(selected=null){
     section("核对实际投递回执");
-    make("div",body,"输入源 Bot 返回的持久消息 ID。仅核对此工作区发件记录；不会重发或取消任务。远端接收不等于执行完成。","peer-route-hint");
-    const input=field(body,"消息 ID");
-    const result=make("div",body);
-    action(body,"核对同一消息",async()=>{
-      const id=input.value.trim();if(!id||id.length>128)throw Error("请输入完整持久消息 ID");
-      await refresh();const r=await ownerRequest("get",{id});guard();
-      if(!routeRows.some(x=>x.id===r.routeId&&x.direction==="out"))throw Error("该消息不属于当前工作区的发件路由");
+    if(!selected)make("div",body,"输入源 Bot 返回的持久消息 ID。仅核对此工作区发件记录；不会重发或取消任务。远端接收不等于执行完成。","peer-route-hint");
+    const input=selected?null:field(body,"消息 ID");
+    const result=make("div",body,"","peer-receipt-detail");
+    const load=async()=>{
+      const id=selected?.id||input.value.trim();if(!id||id.length>128)throw Error("请输入完整持久消息 ID");
+      await refresh();
+      const original=selected?currentOutgoing(selected.route):null;
+      const r=await ownerRequest("get",{id});guard();
+      const route=routeRows.find(x=>x.id===r.routeId&&x.direction==="out"&&currentRoute(x)&&
+        matching(x.source,r.source,endpointFields)&&matching(x.destination,r.destination,endpointFields));
+      if(!route||r.id!==id||(original&&route.id!==original.id))throw Error("该消息不属于当前工作区的发件路由");
       result.replaceChildren();const label=make("strong",result,receiptLabels[r.state]||r.state);label.dataset.receiptState=r.state;
-      make("div",result,`消息 ${r.id} · 目标主会话 ${r.destination.primaryId}`,"peer-route-hint");
-      if(r.receipt?.taskId)make("div",result,"目标执行 "+r.receipt.taskId,"peer-route-hint");
+      const details=make("details",result,"","peer-receipt-ids");
+      make("summary",details,"消息与执行标识");
+      make("div",details,"消息 "+r.id,"peer-route-hint");
+      if(r.senderTaskId)make("div",details,"源执行 "+r.senderTaskId,"peer-route-hint");
+      make("div",details,"目标主会话 "+r.destination.primaryId,"peer-route-hint");
+      if(r.receipt?.taskId)make("div",details,"目标执行 "+r.receipt.taskId,"peer-route-hint");
       if(r.error||r.receipt?.error)make("div",result,r.error||r.receipt.error,"peer-route-error");
       if(r.receipt?.result)make("pre",result,r.receipt.result,"peer-route-scope");
       if(r.receipt?.clipped)make("div",result,"目标响应过长，已收到部分结果。","peer-route-hint");
       make("div",result,"状态更新时间："+new Date(r.updated).toLocaleString(),"peer-route-hint");
-    },true);back();
+    };
+    action(body,selected?"刷新回执":"核对同一消息",load,true);
+    if(selected){action(body,"返回发件记录",()=>renderOutbox(selected.route,selected.before));await load();}
+    else back();
   }
   d.showModal();
   hint.textContent=isRemote?"远端所有者：只在匹配且已验证的 Uwa Server 上明确批准每条单向路由。远端源账户必须自行持有可信 SSH 配置与目标指纹；不会从桌面复制凭据、自动升级或降级。":"本机所有者：每次明确批准一条单向路由，独立核验目标，消息由驻留 daemon 持久投递。";

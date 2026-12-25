@@ -61,6 +61,7 @@ const PRIMARY_FIELDS={
 const PEER_FIELDS={
   "peer.desktopRoutes":[],
   "peer.desktopGet":["id"],
+  "peer.desktopOutbox":["routeId","before"],
   "peer.desktopOffer":["route","key"],
   "peer.desktopAuthorize":["route"],
   "peer.desktopActivate":["route","fingerprint"],

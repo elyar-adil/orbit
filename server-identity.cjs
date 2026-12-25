@@ -15,7 +15,7 @@ CREATE TABLE IF NOT EXISTS server_pin_history (
 );
 `;
 const PROTOCOL=1;
-const READS=["maintenance.candidateStatus","maintenance.status","server.status","node.info","workspace.inspect","primary.desktopCatalog","primary.desktopView","peer.desktopRoutes","peer.desktopGet","peer.deliveryReceipt"];
+const READS=["maintenance.candidateStatus","maintenance.status","server.status","node.info","workspace.inspect","primary.desktopCatalog","primary.desktopView","peer.desktopRoutes","peer.desktopGet","peer.desktopOutbox","peer.deliveryReceipt"];
 const MUTATIONS=["maintenance.candidateStage","maintenance.seal","maintenance.release","primary.desktopTaskCreate","primary.queueEnqueue","primary.queueWithdraw","primary.queueStop","primary.queueResume","peer.desktopOffer","peer.desktopAuthorize","peer.desktopActivate","peer.desktopRevoke","peer.delivery"];
 const CAPABILITIES=[...READS,...MUTATIONS].sort();
 const id=s=>typeof s==="string"&&/^[\w-]{1,100}$/.test(s);

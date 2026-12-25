@@ -117,3 +117,72 @@ receipt and real fixture result; both owners can separately revoke their
 authorization. This is not a visual/macOS/Tauri or production-provider
 acceptance, and existing installed 2.0.18 remains incompatible until a safe
 maintenance lifecycle is demonstrated.
+
+
+## Owner outbox discovery (route-scoped read-only)
+
+Previously the owner had to obtain a message ID from the source Bot's
+conversation or CLI output before opening the receipt lookup. Autonomous remote
+source tasks can send while the desktop is closed, so a missing ID could make
+actual pending/unknown deliveries effectively invisible to their owner.
+
+The **发件记录** action on each outgoing route shows an authoritative source
+outbox page, newest insertion first, with the actual durable state, attempted
+flag, whether a target receipt is present, whether an error exists, and
+update time. A row opens that exact existing message receipt; its message/
+source task/target primary and task IDs are collapsed in one disclosure.
+The list itself never exposes request keys, bodies, results, raw or sealed
+envelopes, signing keys, receipt MAC/key or error text. It distinguishes
+accepted (not complete), pending/attempted without confirmed receipt,
+reconcile, unknown, completed and other terminal states. No automatic send,
+cancellation, delivery or message replay is initiated by opening/refreshing
+the list or detail.
+
+`peer.desktopOutbox` is the only new typed remote capability, a read method:
+`{binding,routeId,before}` with `before:"latest"` or an exact positive
+decimal SQLite rowid cursor. The source owner must present current canonical
+node/root/repoRoot/HEAD/branch in the same service transaction; the explicit
+route must be an outgoing route with identical source owner workspace. A
+revoked or old-revision route is readable only with the same current
+workspace ownership as existing historical `peer.desktopGet`, never
+rebinding that route to the new revision or enabling send. Bot credentials,
+incoming routes, absent or foreign node/workspace routes, stale current Git
+binding and malformed cursors fail closed. The route-only index and
+`ORDER BY rowid DESC LIMIT 21` return at most 20 rows, one continuation cursor;
+new inserts above an observed cursor cannot shift the next page. The typed
+desktop transport requires the independently verified exact current Server
+pin/runtime/mode before selecting transport and before accepting the validated
+small metadata object. Detail requests use that same expected pin. No
+compatibility fallback, automatic installation or upgrade. Existing
+`peer.desktopGet` remains the authoritative exact receipt read.
+
+The new read capability and backend/service code change the strict **unreleased
+source** runtime fingerprint. Test current source matching runtime, and actual
+immediate prior source installed in a disposable OpenSSH account:
+`UWA_RECOVERY_EXACT_PREVIOUS=1 UWA_RECOVERY_PREVIOUS_REVISION=102c58ff898fee286308b5b06198be34211fdfa4 bash checks/previous-server-ssh-ci.sh`
+(the exact commit object must already exist locally). The current channel must
+refuse before application frames, old runtime/PID/files unchanged.
+The actual published 2.0.18 exact predecessor manifest/capabilities are unchanged:
+explicit old GUI primary compatibility only, never Peer outbox or implicit
+downgrade.
+
+Acceptance targets:
+- Focused real SQLite/service owner test creates more than 20 actual task-bound
+  source records (not invented receipt rows); verifies stable paging under a
+  new insertion, source-only/actor/foreign/incoming/stale-revision denial,
+  minimal keys, and historical revoked route after new Git revision.
+- `UWA_SCOPED_PEER_GUI=1 bash checks/scoped-peer-ssh-ci.sh`: two disposable
+  real OpenSSH accounts with independently pinned Server identities and
+  deterministic local provider fixtures. Source/target task activity is real
+  daemon execution, not renderer-simulated. GUI discovers the exact original
+  pending message without typing a UUID, the encrypted reply is genuinely
+  discarded and source transport held offline while the target executes once,
+  list retains pending/unconfirmed original, and after network restoration the
+  same ID reports authenticated completion and existing receipt/result.
+  Source/target revoke separately; historical read remains; incoming route
+  offers no outbox action. Actual 1360px light and 920px dark views no horizontal
+  clipping. Local owner manual receipt and outbox independent GUI exercised by
+  `UWA_PEER_GUI=1 bash checks/peer-ssh-ci.sh`.
+- No claim of physical hosts, paid models, arbitrary external side-effect
+  verification, native macOS/Windows packaging, competitor comparison or
+  automatic upgrade/release.

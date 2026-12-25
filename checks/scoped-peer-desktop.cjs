@@ -17,7 +17,7 @@ const owner=(side,...args)=>JSON.parse(execFileSync(process.env.UWA_FIXTURE_NODE
   env:{...process.env,HOME:path.join(f.dir,side),UWA_STATE_DIR:path.join(f.dir,side,".uwa","service")},encoding:"utf8",timeout:30000}));
 const pause=ms=>new Promise(r=>setTimeout(r,ms));
 let finished=false;
-function finish(code,error){if(finished)return;finished=true;clearTimeout(deadline);if(error)console.error(error);channel.closeAll();fs.rmSync(profile,{recursive:true,force:true});app.exit(code);}
+function finish(code,error){if(finished)return;finished=true;clearTimeout(deadline);if(error)console.error(error);for(const name of ["offline","drop-reply","drop-reply-offline"]){try{fs.unlinkSync(path.join(f.dir,name));}catch{}}channel.closeAll();fs.rmSync(profile,{recursive:true,force:true});app.exit(code);}
 const deadline=setTimeout(()=>finish(1,Error("remote-owner routes GUI timeout")),180000);
 app.on("browser-window-created",(_,w)=>{
   const c=w.webContents,js=async x=>{try{return await c.executeJavaScript(x)}catch(e){throw Error("Renderer fixture expression failed: "+x+"; "+e.message)}},literal=JSON.stringify;
@@ -29,6 +29,10 @@ app.on("browser-window-created",(_,w)=>{
   const val=(selector,v)=>js(`{const x=document.querySelector(${literal(selector)});x.value=${literal(v)};x.dispatchEvent(new Event("change",{bubbles:true}));}`);
   const card=async(id,label)=>{const expr=`[...document.querySelector('[data-route-id='+CSS.escape(${literal(id)})+']')?.querySelectorAll('button')||[]].find(b=>b.innerText===${literal(label)}&&!b.disabled)`;await wait(`!!(${expr})`);await js(`(${expr}).click()`);};
   const json=async()=>JSON.parse(await js("document.querySelector('.peer-routes-dialog textarea[readonly]').value"));
+  const openOutboxRow=async()=>{
+    await wait("!!document.querySelector('.peer-outbox-row:not(:disabled)')&&[...document.querySelectorAll('.peer-routes-dialog button')].some(b=>b.innerText==='刷新'&&!b.disabled)");
+    await js("document.querySelector('.peer-outbox-row:not(:disabled)').click()");
+  };
   async function connect(side){
     await js("document.querySelector('#ssh').click()");
     await wait("document.querySelector('#modal input[name=target]')&&document.querySelector('dialog').open");
@@ -93,25 +97,78 @@ app.on("browser-window-created",(_,w)=>{
       await click("验证并激活");await wait("document.querySelector('.peer-route-status').innerText.includes('fingerprint required')");
       await val(".peer-routes-dialog input",fp);await click("验证并激活");
       await wait(`document.querySelector('[data-route-id='+CSS.escape(${literal(offer.id)})+'] .peer-route-state')?.dataset.state==='paired'`);
+      // Actual source daemon submits while its SSH transport is offline.
+      // The owner needs no UUID from the Bot: list the route first.
+      const offline=path.join(f.dir,"offline"),dropReply=path.join(f.dir,"drop-reply");
+      fs.writeFileSync(offline,"1");
       const sender=cli("bot","start",a.botId,"--root",a.binding.root,"--prompt","SCOPED_SEND_GUI","--background","--key","scoped-gui-task","--ssh",a.ssh,"--node",a.binding.nodeId);
       assert(sender.result?.id||sender.result?.taskId);
       const sentFile=path.join(a.binding.root,"sent-GUI.json");
-      const until=Date.now()+30000;
+      const until=Date.now()+40000;
       while(!fs.existsSync(sentFile)){if(Date.now()>until)throw Error("resident GUI source task did not send");await pause(200);}
-      const sent=JSON.parse(fs.readFileSync(sentFile));
-      await click("按消息 ID 核对回执");await val(".peer-routes-dialog input",sent.id);
-      await click("核对同一消息");
-      while(!await js("document.querySelector('[data-receipt-state]')?.dataset.receiptState==='completed'")){
-        if(Date.now()>until)throw Error("actual remote receipt did not complete");
-        await pause(1000);await click("核对同一消息");
+      await card(offer.id,"发件记录");
+      await wait("!!document.querySelector('.peer-outbox-row[data-state=pending]')");
+      const observedId=await js("document.querySelector('.peer-outbox-row').dataset.messageId");
+      const sent=JSON.parse(fs.readFileSync(sentFile)); // test oracle only, never supplied to renderer
+      assert.equal(observedId,sent.id);
+      assert.equal(await js("document.querySelectorAll('.peer-outbox-row').length"),1);
+      assert(!await js("document.querySelector('.peer-route-body').innerText.includes('SCOPED_PEER_BODY_GUI')"));
+      assert(!await js(`document.querySelector('.peer-route-body').innerText.includes(${literal(sent.id)})`));
+      assert(!await js("document.querySelector('.peer-route-body input')"));
+      await openOutboxRow();
+      await wait("document.querySelector('[data-receipt-state]')?.dataset.receiptState==='pending'");
+      assert(!await js("document.querySelector('.peer-receipt-ids').open"));
+      assert(await js(`document.querySelector('.peer-receipt-ids').textContent.includes(${literal(sent.id)})`));
+      const eventLog=()=>fs.readFileSync(path.join(f.dir,"source-transport.jsonl"),"utf8").trim().split("\n").filter(Boolean).map(JSON.parse);
+      const priorDrops=eventLog().filter(e=>e.type==="lost-reply").length;
+      const holdAfterDrop=path.join(f.dir,"drop-reply-offline");
+      fs.writeFileSync(holdAfterDrop,"1");fs.writeFileSync(dropReply,"1");fs.unlinkSync(offline);
+      // Wait for the real receiver execution while the reply was discarded
+      // and source transport automatically held offline by its fixture proxy.
+      while(!fs.existsSync(offline)||!fs.existsSync(path.join(b.binding.root,"received-order"))||
+            !fs.readFileSync(path.join(b.binding.root,"received-order"),"utf8").includes("SCOPED_PEER_BODY_GUI")){
+        if(Date.now()>until)throw Error("actual GUI target did not execute while source ACK was lost");await pause(100);
       }
+      assert(eventLog().filter(e=>e.type==="lost-reply").length>priorDrops);
+      assert.equal(fs.readFileSync(path.join(b.binding.root,"received-order"),"utf8"),"SCOPED_PEER_BODY_FIRST\nSCOPED_PEER_BODY_GUI\n");
+      await click("返回发件记录");
+      await wait("!!document.querySelector('.peer-outbox-row[data-state=pending]')");
+      assert.equal(await js("document.querySelector('.peer-outbox-row').dataset.messageId"),observedId);
+      fs.unlinkSync(holdAfterDrop);fs.unlinkSync(offline);
+      while(!await js("document.querySelector('.peer-outbox-row[data-state=completed]')")){
+        if(Date.now()>until)throw Error("actual remote outbox did not show completed original receipt");
+        await pause(1000);await click("刷新");
+      }
+      assert.equal(await js("document.querySelector('.peer-outbox-row').dataset.messageId"),observedId);
+      assert(eventLog().filter(e=>e.type==="lost-reply").length>priorDrops,"actual encrypted peer reply lost after GUI source send");
+      assert.equal(fs.readFileSync(path.join(b.binding.root,"received-order"),"utf8"),"SCOPED_PEER_BODY_FIRST\nSCOPED_PEER_BODY_GUI\n");
+      assert(!await js("document.querySelector('.peer-route-body').innerText.includes('REPLY_SCOPED_PEER_BODY_GUI')"));
+      await openOutboxRow();
+      await wait("document.querySelector('[data-receipt-state]')?.dataset.receiptState==='completed'");
       assert(await js("document.querySelector('.peer-route-body').innerText.includes('REPLY_SCOPED_PEER_BODY_GUI')"));
+      assert(await js("document.querySelector('.peer-receipt-ids').textContent.includes('目标执行')"));
+      assert(!await js("document.querySelector('.peer-receipt-ids').open"));
+      await click("返回发件记录");await wait("!!document.querySelector('.peer-outbox-row')");
+      for(const [width,height,light] of [[1360,880,true],[920,600,false]]){
+        w.setContentSize(width,height);
+        await wait(`innerWidth===${width}&&innerHeight===${height}`);
+        await js(`document.body.classList.toggle("light",${light})`);
+        await js("new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>r(true))))");
+        assert(await js("(()=>{const dialog=document.querySelector('.peer-routes-dialog'),row=dialog.querySelector('.peer-outbox-row');return dialog.scrollWidth<=dialog.clientWidth+1&&row.scrollWidth<=row.clientWidth+1&&row.getBoundingClientRect().right<=dialog.getBoundingClientRect().right;})()"));
+        if(process.env.UWA_OUTBOX_SHOTS)fs.writeFileSync(path.join(process.env.UWA_OUTBOX_SHOTS,`uwa-peer-outbox-${light?"light":"dark-narrow"}.png`),(await c.capturePage()).toPNG());
+      }
+      w.setContentSize(1360,880);await js("document.body.classList.add('light')");
       await click("返回路由列表");await card(offer.id,"撤销");
       await wait(`document.querySelector('[data-route-id='+CSS.escape(${literal(offer.id)})+'] .peer-route-state')?.dataset.state==='revoked'`);
-      await close();await select(b);await panel();await card(offer.id,"撤销");
+      await card(offer.id,"发件记录");
+      await wait("!!document.querySelector('.peer-outbox-row[data-state=completed]')");
+      assert.equal(await js("document.querySelector('.peer-outbox-row').dataset.messageId"),observedId);
+      await close();await select(b);await panel();
+      assert(!await js(`[...document.querySelector('[data-route-id='+CSS.escape(${literal(offer.id)})+']').querySelectorAll('button')].some(x=>x.innerText==="发件记录")`));
+      await card(offer.id,"撤销");
       await wait(`document.querySelector('[data-route-id='+CSS.escape(${literal(offer.id)})+'] .peer-route-state')?.dataset.state==='revoked'`);
       assert.equal(fs.readFileSync(path.join(b.binding.root,"received-order"),"utf8"),"SCOPED_PEER_BODY_FIRST\nSCOPED_PEER_BODY_GUI\n");
-      console.log("PASS actual Electron two remote owners, blank independent alias/fingerprint, declined and wrong approval, lost IPC same-key recovery, actual remote primary receipt and bilateral revoke");
+      console.log("PASS actual Electron two remote owners, blank independent alias/fingerprint, declined and wrong approval, lost IPC same-key recovery, actual remote primary receipt discovered without UUID through outbox (lost encrypted response, one execution), revoked history and bilateral revoke");
       finish(0);
     }catch(e){finish(1,e);}
   });

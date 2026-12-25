@@ -94,6 +94,10 @@ if(strict&&fs.existsSync(path.join(dir,"offline"))){log("offline");process.exit(
 const child=spawn("/usr/bin/ssh",process.argv.slice(2),{stdio:["pipe","pipe","pipe"]});
 let buffer="",first=true;
 process.stdin.setEncoding("utf8").on("data",chunk=>{
+  // Simulate losing the real SSH transport even if the resident source
+  // already owns a persistent authenticated connection. Do not forward
+  // the next encrypted frame while offline.
+  if(strict&&fs.existsSync(path.join(dir,"offline"))){log("offline");ended=true;child.kill();return;}
   if(channel){
     buffer+=chunk;let at;
     while((at=buffer.indexOf("\n"))>=0){
@@ -118,7 +122,12 @@ child.stdout.setEncoding("utf8").on("data",chunk=>{
     let response;try{response=JSON.parse(line);}catch{}
     const flag=path.join(dir,"drop-reply");
     if(channel&&response?.ciphertext&&fs.existsSync(flag)){
-      fs.unlinkSync(flag);log("lost-reply");ended=true;child.kill();return;
+      fs.unlinkSync(flag);log("lost-reply");
+      // For the GUI proof, hold subsequent reconnections offline after
+      // the real target response is discarded, making that exact durable
+      // pending/unknown state observable before restoring the link.
+      if(fs.existsSync(path.join(dir,"drop-reply-offline")))fs.writeFileSync(path.join(dir,"offline"),"1");
+      ended=true;child.kill();return;
     }
     process.stdout.write(line+"\n");
   }
@@ -143,6 +152,10 @@ process.stdin.setEncoding("utf8").on("data",s=>prompt+=s).on("end",()=>{
   if(send){
     const routes=uwa("peer","routes");
     if(routes.length!==1||routes[0].target||routes[0].privateKey)throw Error("unexpected task route exposure");
+    const denied=cp.spawnSync("uwa",["server","call","--ssh","source-owned-b","--node",routes[0].destination.nodeId,
+      "--method","peer.desktopOutbox","--data-json",JSON.stringify({routeId:routes[0].id,before:"latest"})],{encoding:"utf8"});
+    if(denied.status===0||!/Bot credential cannot manage remote server channels/.test((denied.stdout||"")+(denied.stderr||"")))
+      throw Error("actual task credential unexpectedly allowed owner outbox");
     const body="SCOPED_PEER_BODY_"+send[1],key="scoped-send-"+send[1];
     const msg=uwa("peer","send",routes[0].id,"--body",body,"--key",key);
     if(uwa("peer","send",routes[0].id,"--body",body,"--key",key).id!==msg.id)throw Error("duplicate");

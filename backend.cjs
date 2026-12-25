@@ -177,13 +177,14 @@ async function setupServer(q){
 const remotePeerOps={
   remotePeerRoutes:["peer.desktopRoutes",[]],
   remotePeerGet:["peer.desktopGet",["id"]],
+  remotePeerOutbox:["peer.desktopOutbox",["routeId","before"]],
   remotePeerOffer:["peer.desktopOffer",["route","key"]],
   remotePeerAuthorize:["peer.desktopAuthorize",["route"]],
   remotePeerActivate:["peer.desktopActivate",["route","fingerprint"]],
   remotePeerRevoke:["peer.desktopRevoke",["id"]]
 };
 async function remotePeer(q){
-  const [method,fields]=remotePeerOps[q.op],write=!["peer.desktopRoutes","peer.desktopGet"].includes(method);
+  const [method,fields]=remotePeerOps[q.op],write=!["peer.desktopRoutes","peer.desktopGet","peer.desktopOutbox"].includes(method);
   const identity=["nodeId","root","repoRoot","base","branch"],b=q.binding;
   const knownError=message=>Object.assign(Error(message),{known:true});
   const matches=(x,y,keys)=>!!x&&!!y&&keys.every(k=>x[k]===y[k]);
@@ -201,17 +202,23 @@ async function remotePeer(q){
         throw knownError("Missing typed remote peer owner request field");
       data[name]=v;
     }
+    const scoped={...q,serverRequired:true};
+    if(method==="peer.desktopOutbox"&&(!Object.hasOwn(q,"expectedServer")||!require("./peers.cjs").outboxPageStart(data.before)))
+      throw knownError("Verified current Server and valid peer outbox cursor required");
     let policy;
-    try{policy=serverPolicy({...q,serverRequired:true});}catch(error){error.known=true;throw error;}
+    try{policy=expectedCurrentServer(scoped);}catch(error){error.known=true;throw error;}
     if(!policy.pin)throw knownError("Independently verified Uwa Server required; remote peer legacy transport disabled");
     if(previousMode(q,policy.pin))throw knownError("Peer routes are disabled in explicit 2.0.18 compatibility mode");
     const result=await require("./remote-channel.cjs").request(policy.pin,method,data);
+    if(Object.hasOwn(q,"expectedServer"))expectedCurrentServer(scoped);
     // Check exact returned identities before displaying a descriptor or
     // acknowledging a mutation. List/get may retain historical Git revisions.
     let ok=false;
     if(method==="peer.desktopRoutes"){
       ok=Array.isArray(result)&&result.every(r=>typeof r.id==="string"&&
         (r.direction==="out"?sameWorkspace(r.source):r.direction==="in"&&sameWorkspace(r.destination)));
+    }else if(method==="peer.desktopOutbox"){
+      ok=require("./peers.cjs").validOutboxPage(result,data);
     }else if(method==="peer.desktopGet"){
       ok=result?.id===data.id&&sameWorkspace(result.source)&&typeof result.routeId==="string";
     }else if(method==="peer.desktopRevoke"){
@@ -271,7 +278,7 @@ async function remoteMaintenanceOwner(q){
   }
 }
 function request(q) {
-  if(Object.hasOwn(q,"expectedServer")&&!["remoteServerStatus","remotePrimaryCatalog","remotePrimaryView"].includes(q.op))
+  if(Object.hasOwn(q,"expectedServer")&&!["remoteServerStatus","remotePrimaryCatalog","remotePrimaryView","remotePeerOutbox","remotePeerGet"].includes(q.op))
     throw Error("Expected Server pin is restricted to recovery reads");
   if(Object.hasOwn(maintenanceOps,q.op))return remoteMaintenanceOwner(q);
   if (["remoteServerStatus","remoteServerTrust","remoteServerInstall","remoteServerUpgrade","remoteServerPreviousEnable","remoteServerPreviousDisable"].includes(q.op))return setupServer(q);
