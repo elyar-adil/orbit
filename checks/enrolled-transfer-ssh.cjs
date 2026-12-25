@@ -1,6 +1,7 @@
 // Production signed v2 transfer across the two real disposable SSH listeners
 // from scoped-peer-ssh-ci.sh. Independent client process and explicit scope.
-const assert=require("node:assert/strict"),fs=require("node:fs"),path=require("node:path"),{fork,execFileSync}=require("node:child_process"),crypto=require("node:crypto"),{DatabaseSync}=require("node:sqlite");
+const assert=require("node:assert/strict"),fs=require("node:fs"),path=require("node:path"),{fork,execFileSync}=require("node:child_process"),crypto=require("node:crypto");
+const {fixtureDbTransaction}=require("./fixture-db-transaction.cjs");
 const channel=require("../remote-channel.cjs"),remote=require("../remote-daemon.cjs"),identity=require("../server-identity.cjs"),service=require("../service.cjs").service;
 const SHA=b=>crypto.createHash("sha256").update(b).digest("hex"),CHUNK=32768;
 module.exports=async ({a,b,owner,cli,dir,localShim=false})=>{
@@ -11,8 +12,11 @@ module.exports=async ({a,b,owner,cli,dir,localShim=false})=>{
   // fixture's previous pause, enqueue/order two genuine owner rows, lose the
   // rank ACK, and withdraw both before explicitly sealing the transfer epoch.
   const rankScope={binding:a.binding,id:a.primaryId,botId:a.botId},req=(method,data)=>channel.request(pin,method,data);
-  const pauseDb=new DatabaseSync(dbFile),priorPause=pauseDb.prepare("SELECT reason FROM primary_queue_pause WHERE sessionId=?").get(a.primaryId);
-  pauseDb.prepare("INSERT INTO primary_queue_pause VALUES(?,?) ON CONFLICT(sessionId) DO UPDATE SET reason=excluded.reason").run(a.primaryId,"combined transfer fixture pause");pauseDb.close();
+  const priorPause=fixtureDbTransaction(dbFile,db=>{
+    const prior=db.prepare("SELECT reason FROM primary_queue_pause WHERE sessionId=?").get(a.primaryId);
+    db.prepare("INSERT INTO primary_queue_pause VALUES(?,?) ON CONFLICT(sessionId) DO UPDATE SET reason=excluded.reason").run(a.primaryId,"combined transfer fixture pause");
+    return prior;
+  });
   const qa=await req("primary.queueEnqueue",{...rankScope,key:"transfer-cross-a",body:"INERT_ORDER_A"}),qb=await req("primary.queueEnqueue",{...rankScope,key:"transfer-cross-b",body:"INERT_ORDER_B"});
   const rankView=await req("primary.desktopView",rankScope);
   const order={...rankScope,key:"ssh-order:transfer-cross",expectedRevision:rankView.queueRevision,queueId:qb.id,anchorId:qa.id,position:"before"};
@@ -22,10 +26,10 @@ module.exports=async ({a,b,owner,cli,dir,localShim=false})=>{
   const rankReceipt=await req("primary.queueMutationReceipt",order);assert.deepEqual(rankReceipt.orderIds,[qb.id,qa.id]);
   assert.throws(()=>owner("a","maintenance","seal",...exact,"--key","transfer-must-not-seal-pending"),e=>/Maintenance admission busy/.test(e.stdout?.toString()||""));
   await req("primary.queueWithdraw",{...rankScope,queueId:qa.id});await req("primary.queueWithdraw",{...rankScope,queueId:qb.id});
-  const restorePause=new DatabaseSync(dbFile);
-  if(priorPause)restorePause.prepare("UPDATE primary_queue_pause SET reason=? WHERE sessionId=?").run(priorPause.reason,a.primaryId);
-  else restorePause.prepare("DELETE FROM primary_queue_pause WHERE sessionId=?").run(a.primaryId);
-  restorePause.close();
+  fixtureDbTransaction(dbFile,db=>{
+    if(priorPause)db.prepare("UPDATE primary_queue_pause SET reason=? WHERE sessionId=?").run(priorPause.reason,a.primaryId);
+    else db.prepare("DELETE FROM primary_queue_pause WHERE sessionId=?").run(a.primaryId);
+  });
   const seal=owner("a","maintenance","seal",...exact,"--key","transfer-fixture-epoch"),scope={nodeId:pin.nodeId,runtime,serverFingerprint:pin.fingerprint,generation,epochId:seal.epoch.id},caps=identity.TRANSFER_CAPABILITIES;
   assert.deepEqual(await req("primary.queueMutationReceipt",order),rankReceipt,"old rank receipt remains readable under the sealed epoch");
   await assert.rejects(req("primary.queueMove",{...order,key:"ssh-order:transfer-denied-new"}),/admission sealed/);
@@ -72,14 +76,20 @@ module.exports=async ({a,b,owner,cli,dir,localShim=false})=>{
     const firstChunk={...envelope,...chunks[0]};
     // A fixture orphan credential added after the signed handshake must
     // block even read/status + all three mutations under the same DB lock.
-    const db=new DatabaseSync(dbFile),credential="e".repeat(64);
-    db.prepare("INSERT INTO tasks(id,agent,origin,root,state,started,updated) VALUES(?,?,?,?,?,?,?)").run("fixture-orphan","opencode","fixture",a.binding.root,"unknown",Date.now(),Date.now());
-    // Fixture-only rows represent unknown work; no provider launches.
-    db.prepare("INSERT INTO task_credentials(digest,taskId) VALUES(?,?)").run(credential,"fixture-orphan");db.close();
+    const credential="e".repeat(64);
+    fixtureDbTransaction(dbFile,db=>{
+      // Fixture-only rows represent unknown work; no provider launches.
+      db.prepare("INSERT INTO tasks(id,agent,origin,root,state,started,updated) VALUES(?,?,?,?,?,?,?)").run("fixture-orphan","opencode","fixture",a.binding.root,"unknown",Date.now(),Date.now());
+      db.prepare("INSERT INTO task_credentials(digest,taskId) VALUES(?,?)").run(credential,"fixture-orphan");
+    });
     for(const [method,payload] of [[caps[0],intent],[caps[1],firstChunk],[caps[2],envelope],[caps[3],envelope]])
       await assert.rejects(second.request(method,payload),/unresolved application work/);
     assert.deepEqual(fs.readdirSync(stage),["intent.json"]);
-    const clear=new DatabaseSync(dbFile);clear.prepare("DELETE FROM task_credentials WHERE digest=?").run(credential);clear.exec("PRAGMA foreign_keys=OFF");clear.prepare("DELETE FROM task_events WHERE taskId=?").run("fixture-orphan");clear.prepare("DELETE FROM tasks WHERE id=?").run("fixture-orphan");clear.close();
+    fixtureDbTransaction(dbFile,db=>{
+      db.prepare("DELETE FROM task_credentials WHERE digest=?").run(credential);
+      db.prepare("DELETE FROM task_events WHERE taskId=?").run("fixture-orphan");
+      db.prepare("DELETE FROM tasks WHERE id=?").run("fixture-orphan");
+    },{foreignKeys:false});
     const dbBefore=SHA(fs.readFileSync(dbFile));
     await drop(caps[1],firstChunk);
     assert.deepEqual(await first.request(caps[1],firstChunk),await second.request(caps[1],firstChunk));

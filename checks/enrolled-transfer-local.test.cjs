@@ -27,12 +27,18 @@ test("Installed runtime v2 signed leased path and sealed owner transaction, loca
   const enrollment=["server","transfer-enroll",...exact,"--fingerprint",key.fingerprint,"--generation",generation];
   denyOwner([...enrollment,"--epoch",crypto.randomUUID()],/sealed local transfer enrollment/);
   const seal=owner("maintenance","seal",...exact,"--key","transfer-fixture-seal"),scope={nodeId:key.nodeId,runtime,serverFingerprint:key.fingerprint,generation,epochId:seal.epoch.id};
-  const dbFile=path.join(ownerState,"state.sqlite"),{DatabaseSync}=require("node:sqlite"),db=new DatabaseSync(dbFile);
-  db.prepare("INSERT INTO tasks(id,agent,origin,root,state,started,updated) VALUES(?,?,?,?,?,?,?)").run("orphan","opencode","fixture",home,"unknown",Date.now(),Date.now());
+  const dbFile=path.join(ownerState,"state.sqlite"),{fixtureDbTransaction}=require("./fixture-db-transaction.cjs");
+  fixtureDbTransaction(dbFile,db=>{
     // Fixture-only rows represent unknown work; no provider launches.
-    db.prepare("INSERT INTO task_credentials(digest,taskId) VALUES(?,?)").run("d".repeat(64),"orphan");db.close();
+    db.prepare("INSERT INTO tasks(id,agent,origin,root,state,started,updated) VALUES(?,?,?,?,?,?,?)").run("orphan","opencode","fixture",home,"unknown",Date.now(),Date.now());
+    db.prepare("INSERT INTO task_credentials(digest,taskId) VALUES(?,?)").run("d".repeat(64),"orphan");
+  });
   denyOwner([...enrollment,"--epoch",scope.epochId],/idle sealed local transfer enrollment/);
-  const clear=new DatabaseSync(dbFile);clear.prepare("DELETE FROM task_credentials WHERE digest=?").run("d".repeat(64));clear.exec("PRAGMA foreign_keys=OFF");clear.prepare("DELETE FROM task_events WHERE taskId=?").run("orphan");clear.prepare("DELETE FROM tasks WHERE id=?").run("orphan");clear.close();
+  fixtureDbTransaction(dbFile,db=>{
+    db.prepare("DELETE FROM task_credentials WHERE digest=?").run("d".repeat(64));
+    db.prepare("DELETE FROM task_events WHERE taskId=?").run("orphan");
+    db.prepare("DELETE FROM tasks WHERE id=?").run("orphan");
+  },{foreignKeys:false});
   denyOwner(["server","transfer-enroll",...exact,"--fingerprint","0".repeat(64),"--generation",generation,"--epoch",scope.epochId],/owner transfer enrollment identity/);
   const caps=identity.TRANSFER_CAPABILITIES;
   assert(caps.every(m=>!identity.CAPABILITIES.includes(m)));
@@ -110,4 +116,27 @@ test("Hosted two-listener transfer fixture logic via two isolated installed stre
     remote[name]={ssh,key,botId:bot.result.id,primaryId:primary.id,binding:{nodeId:key.nodeId,root,repoRoot:root,base,branch:"main"}};
   }
   await require("./enrolled-transfer-ssh.cjs")({...remote,owner,cli,dir,localShim:true});
+});
+
+test("Fixture direct SQLite writes wait boundedly for a competing real BEGIN IMMEDIATE; keep pair and rollback exact",{timeout:15000},async t=>{
+  const {DatabaseSync}=require("node:sqlite"),{spawn}=require("node:child_process"),{fixtureDbTransaction}=require("./fixture-db-transaction.cjs");
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),"uwa-fixture-db-contention-")),file=path.join(root,"state.sqlite");
+  const db=new DatabaseSync(file);db.exec("CREATE TABLE fixture(id TEXT PRIMARY KEY)");db.close();
+  const children=[];t.after(()=>{for(const p of children)if(p.exitCode===null)p.kill();fs.rmSync(root,{recursive:true,force:true});});
+  const child=(code,args=[])=>{const p=spawn(process.execPath,["-e",code,...args],{stdio:["ignore","ignore","inherit","ipc"]});children.push(p);return p;};
+  const message=p=>new Promise((resolve,reject)=>{p.once("message",resolve);p.once("error",reject);});
+  const holder=child(`const d=new (require("node:sqlite").DatabaseSync)(process.argv[1]);d.exec("BEGIN IMMEDIATE");d.prepare("INSERT INTO fixture VALUES(?)").run("holder");process.send("locked");process.once("message",()=>{d.exec("COMMIT");d.close();process.send("released");process.disconnect()});`,[file]);
+  assert.equal(await message(holder),"locked");
+  // Reproduce the exact prior direct fixture contention without a wait.
+  const raw=new DatabaseSync(file);raw.exec("PRAGMA busy_timeout=0");
+  assert.throws(()=>raw.prepare("INSERT INTO fixture VALUES(?)").run("must-not-insert"),/database is locked/);raw.close();
+  const waiter=child(`const [file,helper]=process.argv.slice(1);process.send("attempting");require(helper).fixtureDbTransaction(file,d=>{d.prepare("INSERT INTO fixture VALUES(?)").run("pair-a");d.prepare("INSERT INTO fixture VALUES(?)").run("pair-b")});process.send("committed");process.disconnect();`,[file,path.join(__dirname,"fixture-db-transaction.cjs")]);
+  assert.equal(await message(waiter),"attempting");
+  // The actual writer is still holding its transaction; explicitly release
+  // only after confirming the contention again. No arbitrary test sleep.
+  const competing=new DatabaseSync(file);competing.exec("PRAGMA busy_timeout=0");assert.throws(()=>competing.exec("BEGIN IMMEDIATE"),/database is locked/);competing.close();
+  const committed=message(waiter),released=message(holder);holder.send("release");
+  assert.equal(await released,"released");assert.equal(await committed,"committed");
+  assert.throws(()=>fixtureDbTransaction(file,d=>{d.prepare("INSERT INTO fixture VALUES(?)").run("rollback");throw Error("fixture rollback marker");}),/rollback marker/);
+  const result=new DatabaseSync(file);assert.deepEqual(result.prepare("SELECT id FROM fixture ORDER BY id").all().map(r=>r.id),["holder","pair-a","pair-b"]);result.close();
 });
