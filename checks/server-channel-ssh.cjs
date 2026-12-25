@@ -116,7 +116,7 @@ const nothingSent=scenario=>{
   const limited=channel.createRequester(3),taskData=key=>({binding:f.binding,id:f.primaryId,botId:f.botId,key});
   const taskCount=key=>{
     const db=new DatabaseSync(path.join(dir,"home",".uwa","service","state.sqlite"),{readOnly:true});
-    try{return db.prepare("SELECT COUNT(*) n FROM remote_task_sessions WHERE requestKey=?").get(key).n;}finally{db.close();}
+    try{db.exec("PRAGMA busy_timeout=3000");return db.prepare("SELECT COUNT(*) n FROM remote_task_sessions WHERE requestKey=?").get(key).n;}finally{db.close();}
   };
   caseName("budget-rollover");
   await limited.request(pin,"server.status",{});
