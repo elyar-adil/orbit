@@ -13,6 +13,28 @@ const active = ["running", "cancelling"];
 const expiry = 30000;
 const serviceDir = () =>
   process.env.UWA_STATE_DIR || path.join(os.homedir(), ".uwa", "service");
+function managedProofLease(){
+  const home=path.join(os.homedir(),".uwa"),base=path.dirname(path.resolve(serviceDir()));
+  const marker=dir=>path.join(dir,"managed-proof-v1"),present=p=>{try{fs.lstatSync(p);return true;}catch(e){if(e.code==="ENOENT")return false;throw e;}};
+  if(!present(marker(home))&&!present(marker(base)))return null;
+  if(process.platform!=="linux"||base!==home||path.resolve(serviceDir())!==path.join(home,"service"))
+    throw Error("Managed proof state directory or platform mismatch");
+  const dir=marker(home),d=fs.lstatSync(dir);
+  if(!d.isDirectory()||d.uid!==process.getuid()||(d.mode&0o777)!==0o700)throw Error("Unsafe managed proof marker");
+  const generation=process.env.UWA_MANAGED_PROOF_GENERATION,fd=Number(process.env.UWA_MANAGED_PROOF_FD);
+  if(!/^[a-f0-9]{64}$/.test(generation||"")||!Number.isSafeInteger(fd)||fd<3)
+    throw Error("Managed proof requires inherited generation lease; unwrapped entry denied");
+  const file=path.join(dir,"generation.json"),m=fs.lstatSync(file),lock=fs.lstatSync(path.join(dir,"admission.lock")),held=fs.fstatSync(fd);
+  if(![m,lock].every(s=>s.isFile()&&s.uid===process.getuid()&&(s.mode&0o777)===0o600&&s.nlink===1)||m.size>4096||lock.size!==0||
+      held.dev!==lock.dev||held.ino!==lock.ino||held.nlink!==1)throw Error("Managed proof lease/marker ownership changed");
+  const expected={protocol:"uwa-managed-proof-v1",runtime:require("./remote-daemon.cjs").runtimeFingerprint(),generation};
+  const f=fs.openSync(file,fs.constants.O_RDONLY|fs.constants.O_NOFOLLOW|fs.constants.O_NONBLOCK);
+  try{const s=fs.fstatSync(f),bytes=Buffer.alloc(4097),n=fs.readSync(f,bytes,0,bytes.length,null);
+    if(s.dev!==m.dev||s.ino!==m.ino||n!==m.size||!bytes.subarray(0,n).equals(Buffer.from(JSON.stringify(expected))))
+      throw Error("Managed proof generation/runtime mismatch");
+  }finally{fs.closeSync(f);}
+  return {fd,generation};
+}
 const eventFile = () => path.join(serviceDir(), "delegate-events.signal");
 function signalEvent() {
   try {
@@ -1525,6 +1547,8 @@ function maintenanceService(db,method,data,context) {
   throw Error("Unknown maintenance method");
 }
 function service(method, data = {}, context = {}) {
+  if(managedProofLease()&&(!["bot.list","bot.whoami","server.key"].includes(method)||Object.hasOwn(context,"credential")))
+    throw Error("Managed proof mode: service application admission unavailable");
   if(method.startsWith("maintenance."))return withDb(db=>maintenanceService(db,method,data,context),{maintenanceAdmin:true});
   return withDb((db,fence) => {
     if(context.expectedNode && nodeId(db)!==context.expectedNode)
@@ -1941,6 +1965,7 @@ function update(id, fn) {
   });
 }
 function trackedRun(q, emit, runner) {
+  if(managedProofLease())throw Error("Managed proof mode: provider admission unavailable");
   const credential =
     q.botId && !q.target ? randomBytes(32).toString("hex") : null;
   const entry = begin(q, credential);
@@ -2101,4 +2126,4 @@ function trackedRun(q, emit, runner) {
     resize: (...args) => child?.resize?.(...args),
   };
 }
-module.exports = { service, trackedRun, waitEvent, serviceDir };
+module.exports = { service, trackedRun, waitEvent, serviceDir, managedProofLease };

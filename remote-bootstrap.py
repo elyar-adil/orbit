@@ -404,6 +404,87 @@ def transfer_lease(base, q, runtime_hash):
         os.close(d)
 
 
+def managed_proof(base, runtime, manifest, fingerprint, q):
+    # New explicitly enrolled proof-only generation. Never convert an
+    # existing account/runtime and never launch provider/application work.
+    verb, generation = q["method"], q.get("generation")
+    if not isinstance(generation, str) or not re.fullmatch("[a-f0-9]{64}", generation):
+        raise ValueError("Exact managed proof generation required")
+    directory = base / "managed-proof-v1"
+    expected = {"protocol": "uwa-managed-proof-v1", "runtime": fingerprint, "generation": generation}
+    installing = verb == "managed-proof-install"
+    if installing:
+        files = q.get("files", {})
+        if set(files) != FILES or any(digest(v.encode("utf-8")) != manifest[k] for k, v in files.items()):
+            raise ValueError("Managed proof bundle integrity mismatch")
+        # A crash leaves a fenced incomplete generation, not a reusable or
+        # auto-cleaned runtime. Fresh means the entire private root is absent.
+        try:
+            base.mkdir(mode=0o700)
+        except FileExistsError as error:
+            raise ValueError("Managed proof install requires absent private Uwa root; no conversion") from error
+        directory.mkdir(mode=0o700)
+        for name, data in (("admission.lock", b""), ("generation.json", json.dumps(expected, separators=(",", ":")).encode())):
+            with os.fdopen(os.open(directory / name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600), "wb") as stream:
+                stream.write(data)
+                stream.flush()
+                os.fsync(stream.fileno())
+        for p in (directory, base):
+            fd = os.open(p, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            try: os.fsync(fd)
+            finally: os.close(fd)
+    base_stat=base.lstat()
+    if not stat.S_ISDIR(base_stat.st_mode) or base_stat.st_uid!=os.getuid() or stat.S_IMODE(base_stat.st_mode)!=0o700:
+        raise ValueError("Unsafe managed proof root")
+    d = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    lock = None
+    try:
+        st = os.fstat(d)
+        if st.st_uid != os.getuid() or stat.S_IMODE(st.st_mode) != 0o700 or set(os.listdir(d)) != {"admission.lock", "generation.json"}:
+            raise ValueError("Unsafe managed proof enrollment")
+        def owned(name):
+            fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=d)
+            s = os.fstat(fd)
+            if not stat.S_ISREG(s.st_mode) or s.st_uid != os.getuid() or stat.S_IMODE(s.st_mode) != 0o600 or s.st_nlink != 1:
+                os.close(fd)
+                raise ValueError("Unsafe managed proof enrollment file")
+            return fd
+        lock = owned("admission.lock")
+        if os.fstat(lock).st_size != 0: raise ValueError("Unsafe managed proof lock")
+        fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        marker = owned("generation.json")
+        try:
+            if os.read(marker, 4097) != json.dumps(expected, separators=(",", ":")).encode():
+                raise ValueError("Managed proof generation/runtime mismatch")
+        finally: os.close(marker)
+        actual, held = os.stat("admission.lock", dir_fd=d, follow_symlinks=False), os.fstat(lock)
+        if (actual.st_dev, actual.st_ino) != (held.st_dev, held.st_ino): raise ValueError("Managed proof lease changed")
+        if installing:
+            runtime.mkdir(mode=0o700)
+            for name, content in files.items():
+                with os.fdopen(os.open(runtime / name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600), "wb") as stream:
+                    stream.write(content.encode("utf-8"))
+                    stream.flush()
+                    os.fsync(stream.fileno())
+            for p in (runtime, base):
+                fd = os.open(p, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+                try: os.fsync(fd)
+                finally: os.close(fd)
+        check(runtime, manifest)
+        node = shutil.which("node")
+        if not node: raise ValueError("Node required for managed proof")
+        env = {k:v for k,v in os.environ.items() if k not in ("UWA_STATE_DIR","UWA_BOT_TOKEN","ELECTRON_RUN_AS_NODE","NODE_OPTIONS","UWA_EXPECTED_NODE","UWA_EXPECTED_RUNTIME","UWA_MANAGED_PROOF_GENERATION","UWA_MANAGED_PROOF_FD")}
+        env.update(UWA_EXPECTED_RUNTIME=fingerprint,UWA_MANAGED_PROOF_GENERATION=generation,UWA_MANAGED_PROOF_FD=str(lock))
+        args = {"managed-proof-install":["service","start"],"managed-proof-status":["service","status"],"managed-proof-stop":["service","stop"],"managed-proof-key":["server","key"]}[verb]
+        result = subprocess.run([node,str(runtime/"cli.cjs"),*args],pass_fds=(lock,),env=env,capture_output=True,text=True,timeout=20)
+        response = json.loads(result.stdout)
+        if result.returncode: raise ValueError(response.get("error","Managed proof owner command failed"))
+        return {**response,"managedProof":True,"generation":generation,"runtime":fingerprint,"installed":installing}
+    finally:
+        if lock is not None: os.close(lock)
+        os.close(d)
+
+
 def process():
     if sys.platform != "linux":
         raise ValueError("SSH daemon currently requires Linux")
@@ -418,11 +499,14 @@ def process():
     method = q["method"]
     if channel != (method in ("channel", "transfer-channel")) or transfer != (method == "transfer-channel"):
         raise ValueError("Invalid transport operation")
-    if method not in ("probe", "start", "status", "stop", "rpc", "channel", "transfer-channel", "inspect-version", "inspect-installed", "upgrade"):
+    if method not in ("probe", "start", "status", "stop", "rpc", "channel", "transfer-channel", "inspect-version", "inspect-installed", "upgrade", "managed-proof-install", "managed-proof-status", "managed-proof-stop", "managed-proof-key"):
         raise ValueError("Unsupported remote daemon operation")
     manifest = q["manifest"]
     if set(manifest) != FILES or any(not isinstance(v, str) or not re.fullmatch("[a-f0-9]{64}", v) for v in manifest.values()):
         raise ValueError("Invalid runtime manifest")
+    marker = Path.home() / ".uwa" / "managed-proof-v1"
+    if not method.startswith("managed-proof-") and (marker.exists() or marker.is_symlink()):
+        raise ValueError("Managed proof generation rejects ordinary/legacy runtime entry")
     # Explicit GUI installation is bound to the observed node (or a genuinely
     # unregistered SSH account). Check in each SSH request before any write.
     if method in ("probe", "start") and "expectedInstallNode" in q:
@@ -431,11 +515,13 @@ def process():
             raise ValueError("Invalid installation identity")
         if existing_node() != expected:
             raise ValueError("SSH node changed before installation; reconnect and review")
-    if method == "probe" and not (Path.home() / ".uwa" / "remote-runtime").exists():
-        return {"installed": False}
     base = Path.home() / ".uwa"
     runtime = base / "remote-runtime"
     fingerprint = digest(json.dumps(sorted(manifest.items()), separators=(",", ":")).encode())
+    if method.startswith("managed-proof-"):
+        return managed_proof(base,runtime,manifest,fingerprint,q)
+    if method == "probe" and not runtime.exists():
+        return {"installed": False}
     lease = transfer_lease(base, q, fingerprint) if transfer else None
     if method == "inspect-installed":
         return inspect_installed(q, base, runtime)
