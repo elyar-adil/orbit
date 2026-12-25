@@ -104,7 +104,7 @@ app.on("browser-window-created",(_,w)=>{
       const hashFiles=()=>Object.fromEntries(fs.readdirSync(activeDir).sort().map(name=>[name,sha(fs.readFileSync(path.join(activeDir,name)))]));
       const activeBefore=hashFiles(),dbBefore=sha(fs.readFileSync(dbFile)),pidBefore=cli("service","status","--ssh",b.ssh).pid;
       const keyBefore=owner("b","server","key").fingerprint;
-      const original=remote.runtimeManifest(),files=Object.fromEntries(Object.keys(original).map(name=>[name,fs.readFileSync(path.join(__dirname,"..",name),"utf8")]));
+      const files=require("./legacy-bounded-candidate.cjs")();
       files["nodes.cjs"]+='\n// disposable inactive candidate execution detector\nrequire("node:fs").writeFileSync(require("node:path").join(process.env.HOME,"candidate-executed-sentinel"),"unexpected");\n';
       const manifest=Object.fromEntries(Object.entries(files).map(([name,text])=>[name,sha(text)]));
       const candidateRuntime=remote.runtimeFingerprint(manifest),sourceRevision="b".repeat(40);

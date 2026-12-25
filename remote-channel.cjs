@@ -135,15 +135,25 @@ async function dispatch(method,data,node,runtime,channelFingerprint){
   // Bot and primary/task identity checks and durable key admission.
   return service(method,q,{expectedNode:node,...(method==="primary.desktopView"?{incomingQueueOwner:true}:{})});
 }
-async function serve(clientNonce,clientPublicKey){
+async function serve(clientNonce,clientPublicKey,leaseFD){
   const expected=process.env.UWA_EXPECTED_NODE,runtime=require("./remote-daemon.cjs").runtimeFingerprint();
   if(!expected||process.env.UWA_EXPECTED_RUNTIME!==runtime||!/^[a-f0-9]{64}$/.test(clientNonce||""))
     throw Error("Invalid remote server bootstrap challenge");
   const owner=service("bot.whoami",{},{expectedNode:expected});
-  await liveStatus(runtime);
+  const live=await liveStatus(runtime);
+  const transfer=leaseFD!==undefined;
+  if(transfer&&(!Number.isSafeInteger(leaseFD)||leaseFD<3||live.active!==0))throw Error("Transfer requires a live idle daemon and inherited lease");
+  const scope=transfer?{nodeId:owner.nodeId,runtime,serverFingerprint:process.env.UWA_TRANSFER_FINGERPRINT,generation:process.env.UWA_TRANSFER_GENERATION,epochId:process.env.UWA_TRANSFER_EPOCH}:null;
+  const transferLease=actual=>{
+    if(!scope||!Object.keys(scope).every(k=>actual[k]===scope[k]))throw Error("Transfer leased generation scope changed");
+    return require("./remote-daemon.cjs").enrolledTransfer(scope,require("./service.cjs").serviceDir(),leaseFD);
+  };
+  const context={expectedNode:expected,maintenanceOwner:true,transferLease};
   identity.x25519Public(clientPublicKey);
   const ephemeral=generateKeyPairSync("x25519"),serverPublicKey=ephemeral.publicKey.export({format:"pem",type:"spki"});
-  const proof=service("server.handshake",{nodeId:owner.nodeId,runtime,clientNonce,clientPublicKey,serverPublicKey},{expectedNode:expected});
+  const challenge={clientNonce,clientPublicKey,serverPublicKey};
+  const proof=transfer?service("maintenance.transferHandshake",{...scope,challenge},context):
+    service("server.handshake",{nodeId:owner.nodeId,runtime,...challenge},{expectedNode:expected});
   const crypto=identity.channelCrypto(ephemeral.privateKey,clientPublicKey,proof.hello,"server");
   process.stdout.write(JSON.stringify(proof)+"\n");
   let closing=false,stopLines=()=>{},active=0;
@@ -170,20 +180,28 @@ async function serve(clientNonce,clientPublicKey){
     seen.add(r.id);active++;
     // Each request completes independently, including a bounded local
     // daemon status check. Owner service transactions remain serialized.
-    void dispatch(r.method,r.data,owner.nodeId,runtime,proof.hello.serverFingerprint).then(value=>send({id:r.id,value}))
+    const invokeTransfer=async()=>{
+      if(!identity.TRANSFER_CAPABILITIES.includes(r.method))throw Error("Transfer channel operation denied");
+      if(require("./remote-daemon.cjs").runtimeFingerprint()!==runtime||(await liveStatus(runtime)).active!==0)
+        throw Error("Active or changed transfer runtime");
+      select(r.data,["nodeId","runtime","serverFingerprint","generation","epochId","payload"]);
+      if(!Object.keys(scope).every(k=>r.data[k]===scope[k])||!object(r.data.payload))throw Error("Transfer scope mismatch");
+      return service(r.method,r.data,context);
+    };
+    void (transfer?invokeTransfer():dispatch(r.method,r.data,owner.nodeId,runtime,proof.hello.serverFingerprint)).then(value=>send({id:r.id,value}))
       .catch(error=>send({id:r.id,error:String(error.message||error).slice(0,1000),...((error.maintenanceFence||error.uncertain)?{uncertain:true}:{})}))
       .finally(()=>{active--;});
   },close);
   process.stdin.on("end",()=>{closing=true;stopLines();});
 }
 
-function open(pin,key,predecessor=null,compatibility=false,frameBudget=identity.MAX_FRAMES,upgradeInspection=false){
+function open(pin,key,predecessor=null,compatibility=false,frameBudget=identity.MAX_FRAMES,upgradeInspection=false,transfer=null){
   if(pool.size>=MAX_CHANNELS)throw known("Too many active remote server channels");
   const remote=require("./remote-daemon.cjs"),runtime=predecessor?.runtime||remote.runtimeFingerprint(),clientNonce=randomBytes(32).toString("hex");
   const ephemeral=generateKeyPairSync("x25519"),clientPublicKey=ephemeral.publicKey.export({format:"pem",type:"spki"});
   const script=fs.readFileSync(path.join(__dirname,"remote-bootstrap.py"),"utf8");
   const [bin,args]=require("./backend.cjs").command({target:pin.target,port:pin.port||null,root:"."},true,
-    ["python3","-c",script,"--channel"],true);
+    ["python3","-c",script,transfer?"--transfer-channel":"--channel"],true);
   args[args.indexOf("-tt")]="-T";
   const child=spawn(bin,args,{stdio:["pipe","pipe","pipe"],windowsHide:true});
   stats.opens++;
@@ -220,7 +238,8 @@ function open(pin,key,predecessor=null,compatibility=false,frameBudget=identity.
     },
     close(){fail(known("Remote server channel closed",true));},
     async request(method,data){
-      if(upgradeInspection){
+      if(transfer){if(!identity.TRANSFER_CAPABILITIES.includes(method))throw known("Transfer channel operation denied");}
+      else if(upgradeInspection){
         if(!predecessor||!upgradeInspectionReads.has(method)||!predecessor.capabilities.includes(method))
           throw known("Upgrade inspection channel is read-only");
       }else if(predecessor&&(!compatibility?(method!=="server.status"||Object.keys(data).length):!previousOps.has(method)))
@@ -257,7 +276,7 @@ function open(pin,key,predecessor=null,compatibility=false,frameBudget=identity.
     if(!ready){
       if(msg.error){fail(known("Remote server handshake refused: "+String(msg.error).slice(0,600)));return;}
       try{
-        hello=identity.verifyHello(msg,pin,runtime,clientNonce,clientPublicKey,predecessor?.capabilities);
+        hello=transfer?identity.verifyTransferHello(msg,pin,transfer,clientNonce,clientPublicKey):identity.verifyHello(msg,pin,runtime,clientNonce,clientPublicKey,predecessor?.capabilities);
         crypto=identity.channelCrypto(ephemeral.privateKey,hello.serverPublicKey,hello,"client");
       }catch(error){fail(known(error.message));return;}
       ready=true;stats.proofs++;clearTimeout(handshake);resolveReady(hello);idle();return;
@@ -273,6 +292,7 @@ function open(pin,key,predecessor=null,compatibility=false,frameBudget=identity.
   },()=>fail(ready?uncertain("Invalid server channel response"):known("Invalid remote server handshake")));
   handshake=setTimeout(()=>fail(known("Server handshake timed out before any application request",true)),HANDSHAKE_MS);
   const greeting={method:"channel",manifest:predecessor?.manifest||remote.runtimeManifest(),expectedNode:pin.nodeId,clientNonce,clientPublicKey};
+  if(transfer)Object.assign(greeting,{method:"transfer-channel",expectedFingerprint:transfer.serverFingerprint,expectedGeneration:transfer.generation,epochId:transfer.epochId});
   child.stdin.write(JSON.stringify(greeting)+"\n",err=>{if(err)fail(known("Server handshake unavailable",true));});
   pool.set(key,channel);
   return channel;
@@ -447,13 +467,32 @@ function createRequester(frameBudget=identity.MAX_FRAMES){
   };
 }
 const {request,requestKnownPredecessor}=createRequester();
+function openTransfer(pin,scope){
+  const runtime=require("./remote-daemon.cjs").runtimeFingerprint();
+  if(!pin||!identity.transferScope(scope)||scope.nodeId!==pin.nodeId||scope.serverFingerprint!==pin.fingerprint||scope.runtime!==runtime)
+    throw known("Exact current enrolled transfer identity required");
+  const expected={...pin},s={...scope};
+  const assertPin=()=>{
+    const latest=service("server.lookup",{target:expected.target,port:expected.port,nodeId:expected.nodeId});
+    if(!latest||!["nodeId","publicKey","fingerprint","created"].every(k=>latest[k]===expected[k]))throw known("Transfer owner pin changed");
+  };
+  assertPin();
+  const channel=open(expected,JSON.stringify(["transfer",expected.target,expected.port||"",expected.fingerprint,s.generation,s.epochId,randomUUID()]),null,false,identity.MAX_FRAMES,false,s);
+  return {async request(method,payload){
+    assertPin();
+    if(!identity.TRANSFER_CAPABILITIES.includes(method)||!object(payload))throw known("Invalid typed transfer operation");
+    const result=await channel.request(method,{...s,payload});
+    try{assertPin();}catch{channel.close();throw uncertain("Transfer pin changed; reconcile exact durable intent");}
+    return result;
+  },close:()=>channel.close()};
+}
 function closeAll(){for(const ch of [...pool.values()])ch.close();}
 process.on("exit",closeAll);
 if(require.main===module){
-  if(process.argv[2]!=="--serve")process.exit(2);
-  serve(process.argv[3],process.argv[4]).catch(error=>{
+  if(!["--serve","--serve-transfer"].includes(process.argv[2]))process.exit(2);
+  serve(process.argv[3],process.argv[4],process.argv[2]==="--serve-transfer"?Number(process.argv[5]):undefined).catch(error=>{
     process.stdout.write(JSON.stringify({error:String(error.message||error).slice(0,1000)})+"\n");
     process.exitCode=1;
   });
 }
-module.exports={request,probeKnownPredecessor,probeUpgradeRuntime,requestKnownPredecessor,createRequester,closeAll,stats};
+module.exports={request,openTransfer,probeKnownPredecessor,probeUpgradeRuntime,requestKnownPredecessor,createRequester,closeAll,stats};

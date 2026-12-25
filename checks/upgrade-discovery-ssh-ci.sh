@@ -191,7 +191,9 @@ const wait=async fn=>{const end=Date.now()+12000;while(Date.now()<end){const x=a
       // Explicit fixture-only owner stage through the OLD supported protocol,
       // never through inspection or Connect. The synthetic candidate cannot
       // be treated as trusted source and must not run its execution sentinel.
-      const manifest=remote.runtimeManifest(),files=Object.fromEntries(Object.keys(manifest).map(n=>[n,fs.readFileSync(n,"utf8")]));
+      // Exact historical Preview 22 fixture remains below the OLD receiver's
+      // legacy raw limit even as the current enrolled v2 runtime grows.
+      const files=require("./checks/legacy-bounded-candidate.cjs")();
       const sentinel=path.join(dir,"candidate-executed");
       files["nodes.cjs"]+="\nrequire('node:fs').writeFileSync("+JSON.stringify(sentinel)+",'unexpected');\n";
       const candidateManifest=Object.fromEntries(Object.entries(files).map(([n,text])=>[n,crypto.createHash("sha256").update(text,"utf8").digest("hex")]));
@@ -199,6 +201,14 @@ const wait=async fn=>{const end=Date.now()+12000;while(Date.now()<end){const x=a
       const fields={nodeId:pin.nodeId,runtime:prior.runtime,serverFingerprint:pin.fingerprint,epochId:sealed.epoch.id,key:"upgrade-discovery-inactive",sourceRevision:"a".repeat(40),candidateRuntime,manifest:candidateManifest,files};
       assert(Object.values(files).reduce((n,text)=>n+Buffer.byteLength(text),0)<=350*1024,"legacy raw bundle limit must remain intact");
       assert(Buffer.byteLength(JSON.stringify({id:crypto.randomUUID(),method:"maintenance.candidateStage",data:fields}))<400*1024);
+      const raw=Object.values(files).reduce((n,text)=>n+Buffer.byteLength(text),0);
+      const oversized={...files,"nodes.cjs":files["nodes.cjs"]+"x".repeat(351*1024-raw)};
+      const oversizeManifest=Object.fromEntries(Object.entries(oversized).map(([n,text])=>[n,crypto.createHash("sha256").update(text,"utf8").digest("hex")]));
+      const oversize={...fields,files:oversized,manifest:oversizeManifest,candidateRuntime:remote.runtimeFingerprint(oversizeManifest)};
+      assert(Buffer.byteLength(JSON.stringify({id:crypto.randomUUID(),method:"maintenance.candidateStage",data:oversize}))<400*1024,"raw cap refusal must reach the old signed application");
+      await assert.rejects(old("maintenance.candidateStage",oversize),/bounded bundle size/);
+      assert.equal((await inspect()).candidate.state,"absent");
+      assert.equal(sealedDigest(),sealedDb);
       const stage=await old("maintenance.candidateStage",fields);assert.equal(stage.state,"validated-inactive");assert.equal(stage.executed,false);
       const staged=await inspect();assert.equal(staged.reason,"inactive-stage-awaiting-process-barrier");
       assert.deepEqual(staged.candidate,{state:"validated-inactive",runtime:candidateRuntime,epochId:sealed.epoch.id});

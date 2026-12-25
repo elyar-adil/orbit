@@ -1368,6 +1368,27 @@ function maintenanceService(db,method,data,context) {
   if(method==="maintenance.peek")return {nodeId:node,runtime,epoch:epoch?{id:epoch.id}:null,admissionSealed:!!epoch,upgradeSupported:false};
   if(method==="maintenance.status")return report();
   if(data.nodeId!==node||data.runtime!==runtime)throw Error("Exact maintenance node and current runtime required");
+  if(method==="maintenance.transferEnroll"){
+    if(!context.localTransferEnrollment||!epoch||epoch.runtime!==runtime||epoch.id!==data.epochId||
+       Object.values(maintenanceBlockers(db)).some(n=>n!==0))throw Error("Explicit idle sealed local transfer enrollment required");
+    const key=db.prepare("SELECT nodeId,publicKey FROM server_identity WHERE id=1").get();
+    const scope={nodeId:node,runtime,serverFingerprint:data.serverFingerprint,generation:data.generation,epochId:epoch.id};
+    if(!key||key.nodeId!==node||serverIdentity.fingerprint(key.publicKey)!==scope.serverFingerprint||!serverIdentity.transferScope(scope))
+      throw Error("Exact owner transfer enrollment identity required");
+    return require("./remote-daemon.cjs").enrollTransfer(scope,serviceDir());
+  }
+  if(method==="maintenance.transferHandshake"||serverIdentity.TRANSFER_CAPABILITIES.includes(method)){
+    if(typeof context.transferLease!=="function"||!epoch||epoch.id!==data.epochId||epoch.runtime!==runtime)
+      throw Error("Exact enrolled live sealed transfer epoch and lease required");
+    const key=db.prepare("SELECT nodeId,publicKey FROM server_identity WHERE id=1").get();
+    const scope={nodeId:node,runtime,serverFingerprint:data.serverFingerprint,generation:data.generation,epochId:epoch.id};
+    if(!key||key.nodeId!==node||serverIdentity.fingerprint(key.publicKey)!==scope.serverFingerprint||!serverIdentity.transferScope(scope))
+      throw Error("Exact independently pinned transfer identity required");
+    context.transferLease(scope);
+    if(Object.values(maintenanceBlockers(db)).some(n=>n!==0))throw Error("Sealed node has unresolved application work; transfer refused");
+    if(method==="maintenance.transferHandshake")return serverIdentity.transferProof(db,scope,data.challenge);
+    return require("./remote-daemon.cjs").stagedTransfer(method,data.payload,scope,serviceDir());
+  }
   if(method==="maintenance.candidateStage"||method==="maintenance.candidateStatus"){
     if(!epoch||epoch.id!==data.epochId||epoch.runtime!==runtime)
       throw Error("Exact live sealed maintenance epoch required for inactive candidate");
