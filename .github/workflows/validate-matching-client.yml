@@ -1,0 +1,22 @@
+name: Matching client candidate validation
+on:
+  push:
+    branches: [validation/uwa-matching-client]
+permissions:
+  contents: read
+jobs:
+  source-integrity:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+      - name: Assert exact reviewed candidate tree, parent, and trigger-only child
+        run: |
+          test "$(git rev-parse HEAD^^)" = 6d23372d5b1c27fd05a8512eae04d75e61369367
+          test "$(git rev-parse HEAD^:)" = 72aaa4eecb67ee3fd42af0a260c61b483cae7705
+          test "$(git diff --name-only HEAD^ HEAD)" = '.github/workflows/validate-matching-client.yml'
+  main-checks:
+    needs: source-integrity
+    uses: ./.github/workflows/ci.yml
