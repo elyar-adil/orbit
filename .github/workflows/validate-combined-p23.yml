@@ -1,0 +1,22 @@
+name: Combined Preview23 successor validation
+on:
+  push:
+    branches: [validation/uwa-combined-p23]
+permissions:
+  contents: read
+jobs:
+  source-integrity:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+      - name: Assert exact reviewed candidate tree, published parent, and trigger-only child
+        run: |
+          test "$(git rev-parse HEAD^^)" = c75931d66e8c469fba3e359abcf010123cc873ea
+          test "$(git rev-parse HEAD^:)" = 68c5e7d380b1c963a7830ea87c893e40811c2487
+          test "$(git diff --name-only HEAD^ HEAD)" = '.github/workflows/validate-combined-p23.yml'
+  main-checks:
+    needs: source-integrity
+    uses: ./.github/workflows/ci.yml
