@@ -9,7 +9,8 @@ const releases=Object.freeze({
   "2.0.19":Object.freeze(["398eaf8ffb9d3d65b7d3b63b3d3c375a90d14a73a2a59e58ab98d24507cb1198","v2.0.19-preview.20"]),
   "2.0.20":Object.freeze(["d796416730e22bb434c120e93f3ffa8bdcff3a2cb75c1f9bbcba469a4a0aefd8","v2.0.20-preview.21"]),
   "2.0.21":Object.freeze(["71d2e5dce44d7736054bece4fad85bd33890f5c1f1dc4a38589b846d8153f0c8","v2.0.21-preview.22"]),
-  "2.0.22":Object.freeze(["f7c2a46cee0650611d6114f6ca8f2e1857eb89dc6f748d5d442ad57e0d731150","v2.0.22-preview.23"])
+  "2.0.22":Object.freeze(["f7c2a46cee0650611d6114f6ca8f2e1857eb89dc6f748d5d442ad57e0d731150","v2.0.22-preview.23"]),
+  "2.0.23":Object.freeze(["ebfeebec23e3558cf3279ea9f1dd9865469a5de0fe1aef31c6ea633942304c82","v2.0.23-preview.24"])
 });
 export function matchingOldClient(p,status){
   const o=status?.upgradeObservation,proof=o?.proof,b=p?.binding,pin=status?.pin;

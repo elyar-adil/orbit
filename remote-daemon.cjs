@@ -98,7 +98,21 @@ const PRIOR_222=Object.freeze({
     "remote-bootstrap.py":"221cd2d55e1e77178dde38d60cc40a355693b49a8a7b6e2dfe534a1a0bb0d3ad"
   }),capabilities:UPGRADE_219_220_CAPABILITIES
 });
-const KNOWN_UPGRADE_RELEASES=Object.freeze([PRIOR_218,PRIOR_219,PRIOR_220,PRIOR_221,PRIOR_222]);
+// Published Preview 24: the ordinary signed v1 read-only predecessor only.
+const PRIOR_223=Object.freeze({
+  version:"2.0.23",sourceRevision:"0548c67d69b4138b20a7b9ae8c3188d16c09b24a",
+  runtime:"ebfeebec23e3558cf3279ea9f1dd9865469a5de0fe1aef31c6ea633942304c82",
+  manifest:Object.freeze({...PRIOR_222.manifest,
+    "backend.cjs":"6b5f8beaf30053734da0fe959884f8584c7444cc4685b82baa70e647bff06e13",
+    "cli.cjs":"91265bcdb63d34005006bf38447ad3b60109bbf7d078c6fbdc3ef3890314fa71",
+    "service.cjs":"561f1c60aed762bc98c3c261375a10b28fbbf124815a9bb39948a31b8e211fcf",
+    "server-identity.cjs":"744485569ade8e4d7d3782aca583567211afbd9054a827f6bc4f2f394331abd7",
+    "remote-channel.cjs":"fa0487c9324039166ab530fddac571290c0924c22c59f85171fc32c4b1010baa",
+    "remote-daemon.cjs":"ac000871c7ffdacbd9841fca9fca7768a8d92a7f08ad3cf556adac191e8cf2e8",
+    "remote-bootstrap.py":"6ee6f14a5e1334680c64d9318e8c10d74cec813afd65b85ccfe9fae2aeb4e454"
+  }),capabilities:Object.freeze([...UPGRADE_219_220_CAPABILITIES,"primary.queueMove","primary.queueMutationReceipt"].sort())
+});
+const KNOWN_UPGRADE_RELEASES=Object.freeze([PRIOR_218,PRIOR_219,PRIOR_220,PRIOR_221,PRIOR_222,PRIOR_223]);
 const knownUpgradeRuntime=runtime=>KNOWN_UPGRADE_RELEASES.find(r=>r.runtime===runtime)||null;
 
 function bundle() {
@@ -445,9 +459,9 @@ function stagedTransfer(method,data,scope,serviceDir){
   return transferStore.actual(root,scope,names,method,data);
 }
 
-function exchange(target, port, payload) {
+function exchange(target, port, payload, scriptFile="remote-bootstrap.py") {
   const script = fs.readFileSync(
-    path.join(__dirname, "remote-bootstrap.py"),
+    path.join(__dirname, scriptFile),
     "utf8",
   );
   const [bin, args] = command({ target, port, root: "." }, true, [
@@ -462,7 +476,7 @@ function exchange(target, port, payload) {
       args,
       {
         timeout: payload.method==="upgrade"?105000:35000,
-        maxBuffer: 4 * 1024 * 1024,
+        maxBuffer: payload.method==="managed-proof-attest"?4096:4 * 1024 * 1024,
         windowsHide: true,
       },
       (error, stdout, stderr) => {
@@ -490,6 +504,32 @@ function exchange(target, port, payload) {
     child.stdin.on("error", () => {});
     child.stdin.end(JSON.stringify(payload));
   });
+}
+const stableManifest=Object.freeze({"launcher.py":"62a0e92aa051fb63e9d65175ee77bdd73d55bc170673af9bdf2726a49eb3c08f","lease.cjs":"e168575df42bd0998511b1dcaca22fc56f8c067afb738cb9d1ee48c1999da19f","provenance.cjs":"cd7ab875fdbf55fe34aba7294878d6ce27cbbb59bb6d09b3b1d478dfefc8062f"});
+const stableLauncher="797355c5c0c7a5e5ffc72a69573266717a1cd3a28e06a3e1910b6dbbc5e000d9";
+function stableBytes(){
+  const stable=Object.fromEntries(Object.keys(stableManifest).map(n=>[n,fs.readFileSync(path.join(__dirname,"managed-launcher",n),"utf8")]));
+  if(Object.keys(stable).some(n=>sha256(Buffer.from(stable[n]))!==stableManifest[n])||Object.values(stable).reduce((a,v)=>a+Buffer.byteLength(v),0)>16384)
+    throw Error("Local stable launcher pin mismatch or size exceeded");
+  return stable;
+}
+async function managedProofService(method,target,port,generation){
+  if(!target||!candidateHex(generation)||!["install","status","stop","key"].includes(method))
+    throw Error("Explicit exact managed proof owner scope required");
+  const {files,manifest}=bundle(),stable=stableBytes();
+  return exchange(target,port,{method:"managed-proof-"+method,manifest,stableManifest,launcher:stableLauncher,generation,...(method==="install"?{files,stable}:{})},"managed-launcher/bootstrap.py");
+}
+async function managedProofAttest(target,port,nodeId,generation){
+  const {service}=require("./service.cjs"),endpoint={target,port,nodeId},pin=service("server.lookup",endpoint);
+  if(!pin||!candidateHex(generation))throw Error("Independently verified existing managed proof node pin and generation required");
+  const stable=stableBytes(),proof={exports:{}};
+  new Function("module","exports","require",stable["provenance.cjs"])(proof,proof.exports,require);
+  const approved={launcherProtocol:"uwa-stable-launcher-proof-v1",launcherDigest:stableLauncher,manifest:stableManifest,runtime:runtimeFingerprint(),generation};
+  const challenge=proof.exports.createChallenge(approved,pin);
+  const request={method:"managed-proof-attest",manifest:bundle().manifest,stableManifest,launcher:stableLauncher,generation,challenge:challenge.request};
+  if(Buffer.byteLength(JSON.stringify(request))>4096)throw Error("Managed provenance request exceeds 4KiB");
+  const reply=await exchange(target,port,request,"managed-launcher/bootstrap.py");
+  return challenge.verify(reply,service("server.lookup",endpoint));
 }
 async function remoteService(method, target, port, expectedInstallNode = undefined) {
   if (!target) throw Error("SSH target is required");
@@ -689,7 +729,7 @@ module.exports = {
   remoteMaintenance,
   inspectInstalledRuntime,
   knownUpgradeRuntime,
-  remoteService,
+  remoteService,managedProofService,managedProofAttest,
   remoteRpc,
   runtimeManifest:()=>bundle().manifest,
   runtimeFingerprint,

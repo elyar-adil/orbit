@@ -2,7 +2,7 @@
 const { parseArgs } = require("node:util");
 const fs = require("node:fs");
 const path = require("node:path");
-const { service, trackedRun, waitEvent } = require("./service.cjs");
+const { service, trackedRun, waitEvent, managedProofLease } = require("./service.cjs");
 const botContext = Object.hasOwn(process.env, "UWA_BOT_TOKEN")
   ? { credential: process.env.UWA_BOT_TOKEN }
   : {};
@@ -12,6 +12,7 @@ const usage =
   "uwa bot create --name NAME --engine ENGINE [--memory TEXT] [--role ROLE] [--inbox-root DIR|off] [--inbox-model MODEL]\nuwa node list [--probe] | info [--ssh HOST --node ID]\nuwa workspace list | inspect --root DIR | read --root DIR --base SHA --path REL | status --root DIR --base SHA [--ssh HOST --node ID]\nuwa bot bind REMOTE_BOT_ID --ssh HOST --name NAME --root REMOTE_GIT_ROOT --base SHA\nuwa bot list | get ID | discover | whoami | start ID --root DIR --prompt TEXT [--background --key UNIQUE_KEY] [--ssh HOST --port PORT] [--allow-delegation --verify-json JSON_ARGV] | stop TASK_ID\nuwa service start | status | stop [--ssh HOST --port PORT]\nuwa maintenance status | seal --node NODE --runtime SHA256 --key KEY | release EPOCH --node NODE --runtime SHA256 (local owner only; no upgrade)\nuwa server key [--ssh HOST --node NODE_ID] | trust --ssh HOST --node NODE_ID --fingerprint VERIFIED_SHA256 | pins | unpin --ssh HOST --node NODE_ID\nuwa server status | previous-status | call --method METHOD --data-json JSON | batch --requests-json READ_REQUESTS --ssh HOST --node NODE_ID\nuwa server candidate-status --epoch EPOCH | candidate-stage --epoch EPOCH --key KEY --candidate-file LOCAL_BUNDLE_JSON [--ssh HOST --node NODE_ID] (inactive validation only)\nuwa server transfer-enroll --node NODE --runtime SHA256 --fingerprint SHA256 --generation SHA256 --epoch EPOCH (explicit sealed local owner only)\nuwa server transfer --ssh HOST --node NODE --generation SHA256 --epoch EPOCH --method METHOD --candidate-file LOCAL_PAYLOAD_JSON (enrolled staging only)\nuwa bot update ID [--engine ENGINE] [--memory-policy manual|inject|off] [--inbox-root DIR|off] [--inbox-model MODEL]\nuwa memory list|search --scope personal|project|session|task [--bot ID --root DIR --task ID --query TEXT]\nuwa memory put --scope SCOPE --key KEY --body TEXT [--source LABEL --record ID --version N --bot ID --root DIR --task ID]\nuwa memory get|delete MEMORY_ID [--bot ID --version N]\nuwa worker get | cancel JOB_ID --ssh HOST --node NODE_ID\nuwa session list | primary BOT_ID --root DIR [--ssh HOST --node NODE_ID]\n  bot start ID --primary --root DIR --prompt TEXT uses the main conversation; default starts an isolated task\n  remote primary start also requires --primary-id SESSION_ID --background --key UNIQUE --ssh HOST --node NODE_ID\nuwa session task-create PRIMARY_ID --bot BOT_ID --binding-json JSON --key UNIQUE --ssh HOST --node NODE_ID\n  session catalog | view SESSION_ID | enqueue SESSION_ID | withdraw SESSION_ID | stop SESSION_ID | resume SESSION_ID use the pinned Git workspace binding\nuwa peer offer --route-json JSON | authorize --route-json DESCRIPTOR [--ssh HOST --node NODE_ID] | activate --route-json VERIFIED_APPROVAL --fingerprint INDEPENDENTLY_VERIFIED_SHA256 | routes | revoke ROUTE_ID [--ssh HOST --node NODE_ID]\nuwa peer send ROUTE_ID --body TEXT --key UNIQUE | get ID | wait ID (task-bound, same approved route)\nuwa message send BOT_ID --body TEXT --key UNIQUE_KEY | inbox | list | get ID | wait ID | ack ID | fail ID --reason TEXT | dismiss ID\nuwa delegate create BOT_ID --body TEXT --key KEY --check-json JSON | get ID | wait ID | events ID | waiters | cancel ID | retry ID --key KEY | list";
 const print = (value) => process.stdout.write(JSON.stringify(value) + "\n");
 async function main() {
+  const managed=managedProofLease();
   const argv =
     process.argv[2] === "--_stdin" && process.argv.length === 3
       ? JSON.parse(fs.readFileSync(0, "utf8"))
@@ -80,6 +81,8 @@ async function main() {
   }
   if (rest.length) throw Error(usage);
   const method = noun + "." + verb;
+  if(managed&&(values.ssh||values.port||values.node||!["service.start","service.status","service.stop","server.key","bot.whoami"].includes(method)))
+    throw Error("Managed proof mode: work and ordinary CLI admission unsupported");
   const allowed = {
     "node.list": ["probe"],
     "node.info": ["ssh", "port", "node"],
@@ -137,6 +140,11 @@ async function main() {
     "maintenance.seal": ["node","runtime","key"],
     "maintenance.release": ["node","runtime"],
     "service.start": ["ssh", "port"],
+    "service.managed-proof-install": ["ssh", "port","generation"],
+    "service.managed-proof-status": ["ssh", "port","generation"],
+    "service.managed-proof-stop": ["ssh", "port","generation"],
+    "service.managed-proof-key": ["ssh", "port","generation"],
+    "service.managed-proof-attest": ["ssh","port","node","generation"],
     "service.status": ["ssh", "port"],
     "service.stop": ["ssh", "port"],
     "session.list": [],
@@ -484,13 +492,15 @@ async function main() {
       ),
     );
   }
-  if(values.node)throw Error("--node requires --ssh");
+  if(values.node&&!(method==="service.managed-proof-attest"&&values.ssh))throw Error("--node requires --ssh");
   if(values["primary-id"]&&!values.primary)throw Error("--primary-id requires --primary");
   if (method === "bot.start" && values.key && !values.background)
     throw Error("--key requires --background");
   if (method.startsWith("service.")) {
     if (Object.hasOwn(botContext, "credential"))
       throw Error("Bot credential cannot manage the daemon");
+    if(verb==="managed-proof-attest")return print(await require("./remote-daemon.cjs").managedProofAttest(values.ssh,values.port,values.node,values.generation));
+    if(verb.startsWith("managed-proof-"))return print(await require("./remote-daemon.cjs").managedProofService(verb.slice(14),values.ssh,values.port,values.generation));
     if (values.ssh)
       return print(
         await require("./remote-daemon.cjs").remoteService(
