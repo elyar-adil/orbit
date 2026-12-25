@@ -31,7 +31,7 @@ chmod -R a+rX "$stage/in/etc"
 # No user namespace creation by the payload, no retained caps, no setuid gains,
 # own PID/IPC/UTS, no host filesystem other than read-only system binaries.
 # share-net is ONLY the already isolated, proved network namespace.
-exec bwrap --unshare-all --share-net --disable-userns --uid 65534 --gid 65534 \
+exec bwrap --unshare-all --share-net --unshare-user --disable-userns --uid 65534 --gid 65534 \
   --cap-drop ALL --die-with-parent --new-session --clearenv \
   --ro-bind /usr /usr --symlink usr/bin /bin --symlink usr/sbin /sbin \
   --symlink usr/lib /lib --symlink usr/lib64 /lib64 \
