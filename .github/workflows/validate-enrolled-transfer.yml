@@ -1,0 +1,22 @@
+name: Enrolled transfer candidate validation
+on:
+  push:
+    branches: [validation/uwa-enrolled-transfer-r2]
+permissions:
+  contents: read
+jobs:
+  source-integrity:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+      - name: Assert exact reviewed candidate tree, parent, and trigger-only child
+        run: |
+          test "$(git rev-parse HEAD^^)" = 4998463dd06b5ebb790ed2bf016b9c3443685014
+          test "$(git rev-parse HEAD^:)" = 95b26f2367247942665865baf0f4c1bf918ff287
+          test "$(git diff --name-only HEAD^ HEAD)" = '.github/workflows/validate-enrolled-transfer.yml'
+  main-checks:
+    needs: source-integrity
+    uses: ./.github/workflows/ci.yml
