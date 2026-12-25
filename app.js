@@ -291,16 +291,20 @@ window.uwa.onAction((action) => {
 
 let connecting = 0,activeSshAttempt=null;
 class SshCanceled extends Error {}
-function cancelSshAttempt(attempt){
+function cancelSshAttempt(attempt,superseded=false){
   if(!attempt||attempt.done)return;
+  // A passive startup read owns no user-selected workspace. Yield to a
+  // newer selection without leaving its failure card or late toast behind.
+  attempt.superseded=!!(superseded&&attempt.restoring);
+  attempt.canceled=true;
   attempt.done=true;
   if(activeSshAttempt===attempt)activeSshAttempt=null;
   if(connecting===attempt.seq)connecting++;
   const message=attempt.mutation?"已停止等待。远端安装可能仍在继续；请稍后重新连接核对，不会自动重试。":"已取消等待连接。";
   attempt.cancel(new SshCanceled(message));
-  attempt.finish(false,message);
+  attempt.finish(attempt.superseded,message);
 }
-function sshProgress(config,seq,dialogEpoch){
+function sshProgress(config,seq,dialogEpoch,restoring=false){
   if(activeSshAttempt)cancelSshAttempt(activeSshAttempt);
   const global=dialogEpoch===undefined;
   const host=String(config.target)+(config.port?":"+config.port:"");
@@ -324,7 +328,7 @@ function sshProgress(config,seq,dialogEpoch){
   const formFields=!global?[...$("#fields").querySelectorAll("input,button,select")].filter(x=>x!==stop):[];
   formFields.forEach(x=>x.disabled=true);
   if(dialogButton)dialogButton.textContent="连接中…";
-  const attempt={seq,dialogEpoch,host,mutation:false,done:false,cancel:reject,
+  const attempt={seq,dialogEpoch,host,restoring,mutation:false,done:false,cancel:reject,
     stage(text,desc){title.textContent=host+" · "+text;detail.textContent=desc;card.dataset.stage=text;tick();},
     async wait(work,ms,mutation){
       if(attempt.done||seq!==connecting)throw new SshCanceled("已取消等待连接。");
@@ -341,7 +345,7 @@ function sshProgress(config,seq,dialogEpoch){
       if(activeSshAttempt===attempt)activeSshAttempt=null;
       if(ok||!global){card.remove();return;}
       spinner.remove();stop.textContent="关闭";stop.onclick=()=>card.remove();
-      card.dataset.stage="失败";detail.textContent=error||"已取消等待连接。";
+      card.dataset.stage=attempt.restoring&&attempt.canceled?"已取消":"失败";detail.textContent=error||"已取消等待连接。";
     }
   };
   stop.onclick=()=>cancelSshAttempt(attempt);
@@ -349,22 +353,24 @@ function sshProgress(config,seq,dialogEpoch){
 }
 async function connect(config,options={}) {
   const interactive=!!(config.target&&options.interactive);
+  const restoring=!!(config.target&&options.restore&&!interactive);
   const host=String(config.target)+(config.port?":"+config.port:"");
-  if(interactive&&activeSshAttempt?.host===host)return;
-  if(activeSshAttempt)cancelSshAttempt(activeSshAttempt);
+  if(interactive&&activeSshAttempt?.host===host&&!activeSshAttempt.restoring)return;
+  if(activeSshAttempt)cancelSshAttempt(activeSshAttempt,true);
   const seq = ++connecting;
-  const attempt=interactive?sshProgress(config,seq,options.dialogEpoch):null;
+  const attempt=(interactive||restoring)?sshProgress(config,seq,options.dialogEpoch,restoring):null;
   const assertActive=()=>{if(seq!==connecting||attempt?.done)throw new SshCanceled("连接已取消或替换");};
   const awaitRpc=(work,ms=45000,mutation=false)=>attempt?attempt.wait(work,ms,mutation):work;
   let p,serverResult=null,promptFingerprint=false,ok=false;
   try{
-    attempt?.stage("连接 SSH","验证已知主机密钥、远端用户和项目目录");
+    attempt?.stage(restoring?"恢复 SSH":"连接 SSH",restoring?"读取已保存的工作区；不会安装或升级 Server。":"验证已知主机密钥、远端用户和项目目录");
     let info=await awaitRpc(api(config,"info"));
     assertActive();
     let observed={...config,...info};
     p=projects.find(p=>key(p)===key(observed));
     const before=p?.binding||config.binding;
     if(revisionChanged(before,info.binding)){
+      if(restoring)throw Error("已保存的 Git 基线已变化，请选择该项目并明确确认重新绑定。");
       attempt?.stage("核对 Git 基线","等待明确确认变更后的工作树和提交");
       if(!await confirmOwner("远程 Git 基线已变化。确认重新绑定项目？\n"+
         (before.branch||"detached")+" · "+(before.base.slice(0,12)||"无提交")+
@@ -430,7 +436,7 @@ async function connect(config,options={}) {
     }
     ok=true;return p;
   }catch(error){
-    if(error instanceof SshCanceled||seq!==connecting){if(error instanceof SshCanceled)notice(error.message);return;}
+    if(error instanceof SshCanceled||seq!==connecting){if(error instanceof SshCanceled&&!attempt?.superseded)notice(error.message);return;}
     attempt?.finish(false,error.message||String(error));throw error;
   }finally{
     if(attempt&&!attempt.done)attempt.finish(ok);
@@ -1009,6 +1015,7 @@ async function ensureWorkspace() {
   if (!current) throw Error("无法打开默认工作区");
 }
 async function boot() {
+  const initialOwner=connecting;
   await loadGroups();
   try {
     await syncProfiles(true);
@@ -1017,13 +1024,38 @@ async function boot() {
   } catch (error) {
     notice("Service API 暂不可用：" + error.message);
   }
+  // A user selection made during local initialization already owns the UI.
+  // Do not start an older passive restoration on top of it.
+  if(current||connecting!==initialOwner){
+    // If a fast local selection finished before the service API became
+    // ready, initialize its own Bot registry without taking the UI back.
+    const selected=current;
+    if(selected&&serviceReady){
+      try{await registerInboxDefaults(selected);await ensurePrimaryGroups(selected);}
+      catch(error){console.error("Bot inbox workspace registration",error);}
+    }
+    return;
+  }
+  const saved=projects[0];
+  const restoring=!!saved?.target;
+  if(restoring)welcome(); // Recent/local actions stay usable during slow SSH.
+  let bootOwner=connecting;
+  const ownsBoot=()=>!current&&connecting===bootOwner;
   try {
-    if (projects.length) { if (!(await connect(projects[0]))) welcome(); }
-    else if (profiles().length || savedRooms().length) await openWorkspace();
-    else welcome();
-  } catch (e) {
+    if(saved){
+      const opening=connect(saved,restoring?{restore:true}:{});
+      bootOwner=connecting;
+      if(!await opening&&ownsBoot()&&!restoring)welcome();
+    }else if(profiles().length||savedRooms().length){
+      const root=await window.uwa.workspace();
+      if(!ownsBoot())return;
+      const opening=connect({root,defaultWorkspace:true});bootOwner=connecting;
+      await opening;
+    }else welcome();
+  } catch(e) {
+    if(!ownsBoot())return;
     notice(e);
-    welcome();
+    if(!restoring)welcome();
   }
 }
 

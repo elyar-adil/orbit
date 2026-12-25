@@ -411,3 +411,45 @@ pin 完成已有认证；接受数据前重复核对，不用先检查后重新�
   该兼容路径；未确认执行、旧版本维护限制保持不变。
 - 不代表跨实体物理节点、用户真实模型、macOS/Windows 或任意外部
   副作用验收，不改变现有打包和发布状态。
+
+
+## Passive startup restoration, without blocking project selection
+
+Earlier `boot()` awaited the most recent saved remote project through passive
+`connect(project)`. That path had no staged progress or cancel control and
+could wait the existing 35s remote info timeout with the recent project landing
+hidden. If another user selection advanced the connect generation, the older
+boot call still unconditionally re-opened the welcome page when its own call
+returned no project, potentially hiding the newer workspace.
+
+The saved SSH boot restoration now presents the usable recent/local project
+landing before the remote read, and uses the same global elapsed progress card
+and cancel control with a distinct "恢复 SSH" read-only phase. It never calls
+automatic install/start or explicit maintenance upgrade/fingerprint trust:
+the automatic preparation path remains limited to a user-initiated Connect.
+A changed saved Git baseline leaves the project unbound to the new revision; select it explicitly for the existing rebind confirmation. The usual subsequent read-only Server status shows actual ready/setup/repair or
+offline state; pending independent fingerprint verification continues to deny
+legacy remote Bot primary operations. Cancel stops the UI's wait (not a claim
+that SSH was killed). Superseding a passive restoration closes its progress
+card quietly; an older result/exception cannot restore the landing or overwrite
+the newly selected workspace. The generation is checked after local service
+initialization too, so boot does not initiate an old selection over a newer
+user action. This is an independent UI-only change: no backend, channel,
+manifest, trust schema, remote runtime, or package version changes.
+
+Acceptance: `UWA_AUTO_CONNECT_GUI=1 bash checks/server-ssh-ci.sh` uses actual
+Linux Electron and two disposable OpenSSH owners. Startup delay is injected
+only in the test's SSH transport wrapper, which forwards the real info request
+and records its actual completion. Saved unverified workspace reload does not
+install/start/trust or prompt automatically; the explicit independent
+verification remains necessary. The verified saved workspace is restored
+with elapsed progress and visible recent/local controls; cancel before real
+delayed response keeps saved workspace state and pin/PID unchanged. A user
+selects a separate genuinely saved local workspace during another pending
+startup restore; the real old SSH response finishes and the local workspace
+stays visible, without stale welcome/failure card/cancellation toast or any
+remote start. A real changed Git branch also leaves the saved binding intact with explicit rebind guidance and no startup modal. Explicit selection of the same saved host supersedes passive restoration without a stale response or an additional install. Explicit reopening uses the original verified Server (same
+daemon PID, no bundle/start). Existing fresh automatic Connect, cancellation
+before/after installation, strict SSH host key, no duplicate submission and
+matching runtime reuse also exercised. No physical hosts, real user data,
+native macOS/Windows, automatic upgrade or release are implied.

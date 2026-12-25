@@ -80,6 +80,19 @@ app.on("browser-window-created",(_,w)=>{
       await js("document.querySelector('#cancel').click()");
       await wait("!document.querySelector('dialog').open");
       assert(await js("document.querySelector('.remoteCatalogRead').disabled"));
+      // Saved but never independently verified project: passive restart may
+      // read its workspace/status, but it cannot install/start or auto-trust.
+      process.env.UWA_AUTO_CONNECT_CASE="startup-unverified";
+      channel.closeAll();
+      const pendingReload=new Promise(resolve=>c.once("did-finish-load",resolve));c.reload();await pendingReload;
+      await wait("document.querySelector('#sshConnectionProgress')?.dataset.stage==='恢复 SSH'");
+      await wait("!document.querySelector('#sshConnectionProgress')");await state("setup");
+      assert(!await js("document.querySelector('dialog').open"));
+      assert(await js("document.querySelector('.remoteCatalogRead').disabled"));
+      assert((await saved())[0].serverSetupPending);
+      assert.equal(service("server.lookup",{target:"uwa-ci-2",nodeId:key.nodeId}),null);
+      assert.equal(count("startup-unverified","start"),0);
+      assert.equal(descriptor("home2").pid,fresh.pid);
       await js("[...document.querySelectorAll('.remote-server-actions button')].find(b=>b.innerText.includes('验证指纹')).click()");
       await verify(key);
       assert(service("server.lookup",{target:"uwa-ci-2",nodeId:key.nodeId}));
@@ -115,6 +128,101 @@ app.on("browser-window-created",(_,w)=>{
       assert.equal(events().filter(e=>e.mode==="matching-reconnect"&&e.bundle).length,0);
       assert.equal((await saved()).length,2);
       assert.deepEqual(new Set((await saved()).map(p=>p.binding.nodeId)),new Set([f.node1,key.nodeId]));
+      // Set up a genuinely selectable saved local project, then leave the
+      // pinned remote project first (the next app startup restores it).
+      await js("document.querySelector('#defaultWorkspace').click()");
+      await wait("document.querySelector('#connection').innerText==='本地工作区'");
+      const localRoot=(await saved()).find(p=>p.defaultWorkspace&&!p.target).root;
+      process.env.UWA_AUTO_CONNECT_CASE="startup-prepare-existing";
+      await start("uwa-ci");await wait("!document.querySelector('dialog').open");await state("ready");
+      const initial=await saved();assert.equal(initial[0].binding.nodeId,oldKey.nodeId);
+      assert(initial.some(p=>!p.target&&p.root===localRoot));
+      const priorPin=service("server.lookup",{target:"uwa-ci",nodeId:oldKey.nodeId});
+      const reload=async()=>{channel.closeAll();const loaded=new Promise(resolve=>c.once("did-finish-load",resolve));c.reload();await loaded;};
+      const globalStage=name=>wait(`document.querySelector('#sshConnectionProgress')?.dataset.stage===${literal(name)}`);
+      const actualInfoComplete=mode=>waitValue(()=>events().some(e=>e.mode===mode&&e.type==="info-complete"&&e.status===0));
+      async function waitValue(fn,limit=20000){const until=Date.now()+limit;while(!fn()){if(Date.now()>until)throw Error("Missing actual late SSH response");await pause(100);}}
+      async function restoringReady(){
+        await globalStage("恢复 SSH");
+        assert(await js("document.body.classList.contains('starting')&&!document.querySelector('#start').hidden"));
+        assert(await js(`[...document.querySelectorAll('#recent button')].some(b=>b.innerText.includes(${literal(localRoot)}))`));
+        assert(await js("!document.querySelector('#openLocal').disabled"));
+        await wait("document.querySelector('#sshConnectionProgress small').innerText.match(/[1-9]s/)!==null");
+        assert(await js("document.querySelector('#sshConnectionProgress button').innerText==='取消等待'"));
+      }
+      // Passive restore is read only and can be canceled while actual SSH
+      // info is delayed. Late reply cannot commit a project selection.
+      process.env.UWA_AUTO_CONNECT_CASE="startup-cancel";
+      await reload();await restoringReady();
+      await js("document.querySelector('#sshConnectionProgress button').click()");
+      await globalStage("已取消");
+      await actualInfoComplete("startup-cancel");await pause(200);
+      assert(await js("document.body.classList.contains('starting')&&!document.querySelector('#start').hidden"));
+      assert.equal(await js("document.querySelector('#location').innerText"),"Uwa");
+      assert.deepEqual(await saved(),initial);
+      assert.equal(count("startup-cancel","info"),1);
+      assert.equal(count("startup-cancel","start"),0);assert.equal(count("startup-cancel","probe"),0);
+      assert.deepEqual(service("server.lookup",{target:"uwa-ci",nodeId:oldKey.nodeId}),priorPin);
+      assert.equal(descriptor("home").pid,f.pid1);assert.equal(descriptor("home2").pid,fresh.pid);
+      // A newer user selection from the visible recent list supersedes
+      // pending passive restore. The original real SSH still completes, but
+      // cannot hide the newly opened local workspace, show a late error etc.
+      process.env.UWA_AUTO_CONNECT_CASE="startup-superseded";
+      await reload();await restoringReady();
+      await js(`[...document.querySelectorAll('#recent button')].find(b=>b.innerText.includes(${literal(localRoot)})).click()`);
+      await wait("document.querySelector('#connection').innerText==='本地工作区'");
+      assert(await js("!document.body.classList.contains('starting')&&document.querySelector('#start').hidden"));
+      assert(!await js("document.querySelector('#sshConnectionProgress')"));
+      await actualInfoComplete("startup-superseded");await pause(200);
+      assert(await js("document.querySelector('#connection').innerText==='本地工作区'&&!document.body.classList.contains('starting')&&document.querySelector('#start').hidden"));
+      assert(!await js("document.querySelector('#sshConnectionProgress')"));
+      assert(!await js("document.querySelector('#toast').innerText.includes('已取消等待连接')&&!document.querySelector('#toast').hidden"));
+      const after=await saved();assert.equal(after[0].root,localRoot);
+      assert.deepEqual(after.filter(p=>p.target),initial.filter(p=>p.target));
+      assert.equal(count("startup-superseded","info"),1);
+      assert.equal(count("startup-superseded","start"),0);assert.equal(count("startup-superseded","probe"),0);
+      assert.deepEqual(service("server.lookup",{target:"uwa-ci",nodeId:oldKey.nodeId}),priorPin);
+      assert.equal(descriptor("home").pid,f.pid1);
+      // A subsequent explicit Connect still follows normal authorization and
+      // exact current-pin health, and reuses the matching daemon.
+      process.env.UWA_AUTO_CONNECT_CASE="startup-explicit-reopen";
+      await start("uwa-ci");await wait("!document.querySelector('dialog').open");await state("ready");
+      assert.equal(count("startup-explicit-reopen","start"),0);
+      assert.equal(descriptor("home").pid,f.pid1);
+      assert.deepEqual(service("server.lookup",{target:"uwa-ci",nodeId:oldKey.nodeId}),priorPin);
+      // An externally changed Git branch must not trigger a modal or rebind
+      // the project during passive startup; explicit Connect can do so.
+      const beforeStale=await saved();
+      const originalBranch=execFileSync("git",["-C",f.root,"branch","--show-current"],{encoding:"utf8"}).trim();
+      try{
+        execFileSync("git",["-C",f.root,"switch","-qc","startup-fixture-other"]);
+        process.env.UWA_AUTO_CONNECT_CASE="startup-stale-baseline";
+        await reload();await globalStage("恢复 SSH");
+        await globalStage("失败");await actualInfoComplete("startup-stale-baseline");
+        assert(await js("document.querySelector('#sshConnectionProgress').innerText.includes('Git 基线已变化')"));
+        assert(!await js("document.querySelector('dialog').open"));
+        assert(await js("document.body.classList.contains('starting')&&!document.querySelector('#start').hidden"));
+        assert.deepEqual(await saved(),beforeStale);
+        assert.equal(count("startup-stale-baseline","start"),0);
+        assert.equal(count("startup-stale-baseline","probe"),0);
+      }finally{execFileSync("git",["-C",f.root,"switch","-q",originalBranch]);}
+      assert.deepEqual(service("server.lookup",{target:"uwa-ci",nodeId:oldKey.nodeId}),priorPin);
+      assert.equal(descriptor("home").pid,f.pid1);
+      // An explicit click on the very same saved host is a legitimate
+      // replacement for passive startup (not a blocked duplicate submit).
+      process.env.UWA_AUTO_CONNECT_CASE="startup-same-host-passive";
+      await reload();await restoringReady();
+      process.env.UWA_AUTO_CONNECT_CASE="startup-same-host-explicit";
+      await js(`[...document.querySelectorAll('#recent button')].find(b=>b.innerText.includes(${literal("uwa-ci · 节点 "+oldKey.nodeId.slice(0,8))})).click()`);
+      await globalStage("连接 SSH");
+      await actualInfoComplete("startup-same-host-passive");
+      await wait("!document.querySelector('#sshConnectionProgress')");await state("ready");
+      assert(await js("!document.body.classList.contains('starting')&&document.querySelector('#start').hidden"));
+      assert.equal(count("startup-same-host-passive","start"),0);assert.equal(count("startup-same-host-passive","probe"),0);
+      assert.equal(count("startup-same-host-explicit","start"),0);
+      assert.equal(descriptor("home").pid,f.pid1);assert.equal(descriptor("home2").pid,fresh.pid);
+      assert.deepEqual(service("server.lookup",{target:"uwa-ci",nodeId:oldKey.nodeId}),priorPin);
+      console.log("PASS actual Electron passive saved SSH startup visible recent/local controls, elapsed cancel, real late SSH reply ignored, user-selected local workspace stays visible, changed Git baseline explicit rebind only, same-host explicit supersession, no passive bundle/install, unchanged pins/PIDs, explicit reopen reuses verified Server");
       console.log("PASS actual Electron default Connect staged elapsed progress, cancel before/after submission, fresh automatic install, duplicate submit blocked, pending fingerprint fail-closed, pinned reuse, matching runtime reuse and distinct SSH nodes");
       finish(0);
     }catch(e){finish(1,e);}

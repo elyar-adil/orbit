@@ -171,9 +171,11 @@ if(process.argv.at(-1).slice(-30).includes("--channel")){
 const input=fs.readFileSync(0);let q={};try{q=JSON.parse(input.toString())}catch{}
 const type=q.op||q.method||"other";
 fs.appendFileSync(path.join(process.env.UWA_AUTO_CONNECT_DIR,"auto-events.jsonl"),JSON.stringify({mode,host,type,bundle:!!q.files})+"\n");
-const delay=type==="info"?1300:type==="probe"?1200:type==="start"?1300:0;
+const startup=mode.startsWith("startup-");
+const delay=type==="info"?(startup?4200:1300):type==="probe"?1200:type==="start"?1300:0;
 setTimeout(()=>{
  const result=cp.spawnSync("/usr/bin/ssh",process.argv.slice(2),{input,maxBuffer:4*1024*1024});
+ if(startup&&type==="info")fs.appendFileSync(path.join(process.env.UWA_AUTO_CONNECT_DIR,"auto-events.jsonl"),JSON.stringify({mode,host,type:"info-complete",status:result.status,bundle:false})+"\n");
  process.stdout.write(result.stdout||"");process.stderr.write(result.stderr||"");
  process.exit(result.status??1);
 },delay);
