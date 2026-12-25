@@ -1,0 +1,22 @@
+name: SQLite fixture contention validation
+on:
+  push:
+    branches: [validation/uwa-fixture-db-lock]
+permissions:
+  contents: read
+jobs:
+  source-integrity:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+      - name: Assert exact fixture-only correction, parent, and trigger-only child
+        run: |
+          test "$(git rev-parse HEAD^^)" = 01b2c8528a34a7960c58e032ce500fa68b024e59
+          test "$(git rev-parse HEAD^:)" = ac147ce6bb54755decaaf715e5ed23a4fb24fa12
+          test "$(git diff --name-only HEAD^ HEAD)" = '.github/workflows/validate-fixture-db-lock.yml'
+  main-checks:
+    needs: source-integrity
+    uses: ./.github/workflows/ci.yml
