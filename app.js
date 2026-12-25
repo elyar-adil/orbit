@@ -2046,7 +2046,8 @@ function remoteServerSection(p,box,control){
     const maintenance=control(btn(actions,"shield-check","维护准入",()=>maintenancePanel(p)),id,"server-maintenance");
     maintenance.disabled=!!state.busy;maintenance.title="明确管理整台节点的新准入，不升级";
   }
-  if(state?.state==="degraded"&&!state.previousSelected&&state.pin&&p.binding?.repoRoot){
+  const knownOtherRelease=state?.upgradeObservation?.authenticated===true&&["2.0.19","2.0.20","2.0.21"].includes(state.upgradeObservation.version);
+  if(state?.state==="degraded"&&!state.previousSelected&&state.pin&&p.binding?.repoRoot&&!knownOtherRelease){
     const old=control(btn(actions,"shield-check","使用 2.0.18 兼容模式",()=>void choosePreviousServer(p,true)),id,"server-previous-enable");
     old.disabled=!!state.busy;
   }

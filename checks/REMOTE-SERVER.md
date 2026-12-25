@@ -515,3 +515,98 @@ adapter refuse the stale result and reflect current admission status. Old
 released epoch cannot be inspected; inactive bytes remain retained. No real
 user host, paid model, cross-platform native packaging, OS quiescence or
 upgrade support is claimed.
+
+## Version-neutral authenticated upgrade observation (source candidate)
+
+This is a read-only step toward automatic safe upgrades on **explicit Connect**,
+not an upgrade mechanism. An already pinned Server with a version mismatch is
+inspected in two stages:
+
+1. The client-supplied SSH bootstrap computes a bounded digest of the fixed,
+   owner-private installed runtime inventory. It checks the expected persisted
+   node and does not initialize a directory, launch the installed runtime,
+   upload code, modify files, or change the daemon. The observation alone is
+   not trusted and is not health evidence.
+2. Only an exact locally catalogued published runtime may be selected for a
+   separate signed challenge. The catalogue currently reconstructs 2.0.18
+   (`b8b9f27ce16cf236fa45714e2c53822da18e785d`), 2.0.19
+   (`f63730d58b477d97e971bc958d40fba061210755`), 2.0.20
+   (`f1cd9cf34c26e5388ae241cf0ac2bbdd2ab1aa02`) and published
+   2.0.21 Preview 22 (`3cc670415e28fec4700f5dc6589136df45fe9603`) manifests; the exact
+   Server capability transcript, independent pinned Ed25519 key and node,
+   ephemeral keys and nonces must agree before the first encrypted status
+   frame. Unknown or altered bytes, changed key or node do not fall back to
+   an application transport. The owner pin is reread before accepting results.
+
+The dedicated channel exposes only `server.status`, the exact known
+`maintenance.status`, and `maintenance.candidateStatus` when an already
+explicitly sealed live epoch has zero application blockers. A candidate
+response is scope/manifest-digest checked and followed by another exact sealed
+epoch/zero-blocker status read; a changed or unconfirmed epoch must not be
+presented as a verified stage. No candidate bytes, full manifest, key or
+intent record are returned to the GUI. A valid inactive candidate is neither
+executed nor trusted source. Known active tasks, pending or unknown application
+records are shown as blockers; an old runtime without the maintenance fence
+is shown as such. Explicit Connect displays the read-only inspection and
+deferred reason, while passive restoration and ordinary current-version
+handshakes remain unchanged. Currently `upgradeSupported:false` and
+`quiescenceVerified:false` are mandatory.
+
+Acceptance: fetch the above exact Git objects, then run
+`bash checks/upgrade-discovery-ssh-ci.sh` in an isolated Linux fixture account.
+The test creates four disposable loopback SSH owners and synthetic OpenCode
+adapters, verifies old runtime digest and key proof, normal current-path
+refusal, wrong key/node before payload, unknown inventory/tamper, actual running
+and expired task blockers, and the existing explicit owner application seal
+against a pre-authenticated channel. On the sealed 2.0.20 and 2.0.21 fixtures, an explicitly
+staged inactive candidate is reported, altered fixture bytes are unconfirmed,
+and an execution sentinel remains absent. The automatic inspection performs
+no seal, staging, release, install or switch. Existing authoritative status
+reads may observe expiry of an already stale task lease. The fixture checks
+sealed SQLite bytes remain identical during inactive-candidate inspection.
+The explicit 2.0.18 compatibility action is not displayed when a different
+known older release was authenticated; unknown releases remain blocked. Existing manual fixture owner
+operations are only used to establish test states.
+
+### Remaining automatic upgrade acceptance gates (not implemented)
+
+- A compatible capability-negotiated maintenance entry point and locally
+  verified release revision/manifest metadata in the packaged client; never
+  infer authority from a remote-declared version or candidate digest.
+- An account-owned admission gate that participates in all daemon,
+  pre-authenticated SSH channel, independent SSH RPC/PTY, remote worker,
+  provider, and peer/outbox paths. Every admitted process/worker/transport
+  must hold a lifetime lease across descendant execution. A provider's
+  separately running shared Server must report actual session termination
+  and tracked background work; a CLI wrapper's exit is insufficient.
+  Legacy runtimes without the gate/leases cannot prove safe quiescence.
+  A failed or lost response cannot be interpreted as a lease release.
+- Stage a complete candidate side-by-side with independently verified
+  release digest, durable intent and rollback metadata while preserving the
+  old runtime and data. Explicit normal Connect can eventually initiate
+  automatic safe maintenance; do not seal/strand an existing server solely
+  because a candidate could be staged. Busy/unknown/queued/peer work,
+  active or unverifiable external execution and unresolved receipts defer
+  the switch. Never cancel or drop that work automatically.
+- Transactionally seal new application admissions, drain already admitted
+  channel requests and all tracked OS process/provider leases, acquire the
+  exclusive gate, recheck node, key, runtime, exact DB scope and zero blockers;
+  only then atomically switch complete directories/pointer and start the new
+  daemon under the gate. Confirm same node/key, runtime, DB health and
+  history before reopening admission. Old compatible clients must be fenced
+  rather than circumventing the lease. Uncertain responses reconcile the
+  exact durable epoch/intent; rollback requires verified exclusive idle
+  state and intact previous bytes. No forced process kill or stale lock
+  dismissal.
+- Real tests on independent hosts and two owners, including existing
+  authenticated channels, live PTY/provider/background tool and peer relay,
+  lost acknowledgment, restart and staged journal failure, active/unknown
+  work, stale or replaced pin, successful verified idle switch and recovery.
+  Report unavailable or unsupported platform capabilities honestly. Passive
+  restore stays read-only; explicit Connect automatically progresses only
+  when the evidence-backed gates are satisfied.
+
+The current application seal and inactive staging satisfy a small part of
+these gates. They do not prove OS-wide exclusivity. In particular, automatic
+sealing without a safe available switch would unnecessarily strand an existing
+server, and is not done here.

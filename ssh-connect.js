@@ -1,6 +1,7 @@
 // The explicit SSH opener may prepare a matching runtime once. It never
 // upgrades a mismatched runtime or starts an already-pinned server via legacy
-// SSH. Source: existing owner API, not a new transport or credential path.
+// SSH. A version mismatch may be inspected read-only using the already pinned
+// key, without enabling application fallback, sealing, or replacing files.
 export const endpointKey=p=>JSON.stringify([p.target,String(p.port||"")]);
 const exact=(a,b,fields)=>fields.every(k=>a?.[k]===b?.[k]);
 export function serverSnapshotFor(p){
@@ -11,8 +12,26 @@ export const serverInstallInFlight=p=>installs.has(endpointKey(p));
 export async function prepareServerOnConnect(observed,{request,stage,wait,assertActive}){
   const snapshot=serverSnapshotFor(observed);
   stage("检测 Uwa Server","核对已安装版本、服务状态与本地信任");
-  const status=await wait(request(snapshot,"remoteServerStatus"),45000,false);
+  let status=await wait(request(snapshot,"remoteServerStatus"),45000,false);
   assertActive();
+  if(status.state==="degraded"&&status.required&&status.pin&&snapshot.binding?.nodeId&&
+      /runtime|integrity|version/i.test(String(status.error||""))){
+    stage("检查旧 Server 版本","只读核验固定身份、旧运行时与升级阻塞；不会暂停任务或更换文件");
+    let inspection;
+    try{inspection=await wait(request({...snapshot,serverRequired:true},"remoteServerUpgradeStatus"),80000,false);}
+    catch{assertActive();}
+    assertActive();
+    if(inspection){
+      const explanation=inspection.authenticated?
+        "已验证旧版 Uwa Server "+inspection.version+"。"+
+        (inspection.reason==="active-or-unconfirmed-work"?"存在运行中、待处理或未确认的任务；":
+          inspection.reason==="inactive-stage-awaiting-process-barrier"?"已有未启用的候选版本；":
+          inspection.reason==="inactive-stage-unconfirmed"?"候选版本需核对；":"")+
+        "尚不能证明整个节点可安全升级。未暂停、安装或切换 Server。":
+        "旧运行时尚未通过独立身份与已知版本验证；未升级。";
+      status={...status,upgradeObservation:inspection,error:String(status.error||"")+"\n"+explanation};
+    }
+  }
   // Only the known unpaired, missing/matching path may install/start.
   // Errors, unknown versions, and any previously configured trust fail closed.
   if(status.state!=="setup"||status.required||status.error||observed.serverRequired)

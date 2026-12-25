@@ -486,6 +486,30 @@ test("explicit SSH preparation auto-installs only compatible unpaired observed n
   await assert.rejects(prepareServerOnConnect(observed,{...options,request:async(p,op,extra)=>op==="info"?{...observed,binding:{...binding,nodeId:"wrong-node"}}:request(p,op,extra)}),/节点/);
 });
 
+test("explicit Connect inspects known pinned older Server read-only without starting, sealing or changing trust",async()=>{
+  const {prepareServerOnConnect}=await import("./ssh-connect.js");
+  const p={target:"fixture",root:"/repo",serverRequired:true,binding:{nodeId:"node",root:"/repo",repoRoot:"/repo",base:"c".repeat(40),branch:"main"}};
+  const status={state:"degraded",required:true,pin:{nodeId:"node"},error:"Remote runtime version mismatch"};
+  const inspection={state:"verified-older",authenticated:true,version:"2.0.20",reason:"active-or-unconfirmed-work",upgradeSupported:false,quiescenceVerified:false};
+  const calls=[],stages=[];
+  const options={request:async(q,op)=>{calls.push(op);assert.deepEqual(q.binding,p.binding);
+    if(op==="remoteServerStatus")return status;
+    assert.equal(op,"remoteServerUpgradeStatus");assert.equal(q.serverRequired,true);return inspection;
+  },stage:s=>stages.push(s),wait:(work,_ms,mutation)=>{assert.equal(mutation,false);return work;},assertActive(){}};
+  const result=await prepareServerOnConnect(p,options);
+  assert.deepEqual(calls,["remoteServerStatus","remoteServerUpgradeStatus"]);
+  assert.deepEqual(stages,["检测 Uwa Server","检查旧 Server 版本"]);
+  assert.equal(result.installed,false);assert.equal(result.prompt,false);
+  assert.equal(result.status.state,"degraded");assert.equal(result.status.upgradeObservation,inspection);
+  assert.match(result.status.error,/2\.0\.20.*未确认.*未暂停、安装或切换/);
+  const noProof=await prepareServerOnConnect(p,{...options,request:async(_,op)=>op==="remoteServerStatus"?status:{state:"unverified",authenticated:false,reason:"unknown-runtime"}});
+  assert.match(noProof.status.error,/尚未通过独立身份与已知版本验证/);
+  const inspectionFailed=await prepareServerOnConnect(p,{...options,request:async(_,op)=>{if(op==="remoteServerStatus")return status;throw Error("fixture unavailable");}});
+  assert.deepEqual(inspectionFailed.status,status);
+  let active=true;
+  await assert.rejects(prepareServerOnConnect(p,{...options,request:async(_,op)=>{if(op==="remoteServerStatus")return status;active=false;throw Error("cancelled");},assertActive(){if(!active)throw Error("fixture superseded");}}),/superseded/);
+});
+
 test("canceling SSH wait after submitted installation does not issue another install while original is unconfirmed",async()=>{
   const {prepareServerOnConnect,serverInstallInFlight}=await import("./ssh-connect.js");
   const p={target:"duplicate-fixture",root:"/repo",binding:null};

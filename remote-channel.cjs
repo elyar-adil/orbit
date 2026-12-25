@@ -177,7 +177,7 @@ async function serve(clientNonce,clientPublicKey){
   process.stdin.on("end",()=>{closing=true;stopLines();});
 }
 
-function open(pin,key,predecessor=null,compatibility=false,frameBudget=identity.MAX_FRAMES){
+function open(pin,key,predecessor=null,compatibility=false,frameBudget=identity.MAX_FRAMES,upgradeInspection=false){
   if(pool.size>=MAX_CHANNELS)throw known("Too many active remote server channels");
   const remote=require("./remote-daemon.cjs"),runtime=predecessor?.runtime||remote.runtimeFingerprint(),clientNonce=randomBytes(32).toString("hex");
   const ephemeral=generateKeyPairSync("x25519"),clientPublicKey=ephemeral.publicKey.export({format:"pem",type:"spki"});
@@ -220,7 +220,11 @@ function open(pin,key,predecessor=null,compatibility=false,frameBudget=identity.
     },
     close(){fail(known("Remote server channel closed",true));},
     async request(method,data){
-      if(predecessor&&(!compatibility?(method!=="server.status"||Object.keys(data).length):!previousOps.has(method)))throw known("Known predecessor channel operation is outside explicit compatibility scope");
+      if(upgradeInspection){
+        if(!predecessor||!upgradeInspectionReads.has(method)||!predecessor.capabilities.includes(method))
+          throw known("Upgrade inspection channel is read-only");
+      }else if(predecessor&&(!compatibility?(method!=="server.status"||Object.keys(data).length):!previousOps.has(method)))
+        throw known("Known predecessor channel operation is outside explicit compatibility scope");
       await readyPromise;
       if(closed){
         if(drained&&sent>=frameBudget)throw beforeRollover();
@@ -336,6 +340,81 @@ async function probeKnownPredecessor(pin){
       active:result.active,upgradeSupported:false,quiescenceVerified:false};
   }finally{ch.close();}
 }
+// A separate, narrowly typed read-only upgrade inspection transport. The
+// SSH digest observation is untrusted until an exact *local published*
+// manifest and the independently pinned same-session Server key agree.
+// Neither inspecting nor reading an inactive candidate authorizes a seal,
+// promotion, restart, or any legacy application fallback.
+const upgradeInspectionReads=new Set(["server.status","maintenance.status","maintenance.candidateStatus"]);
+const maintenanceCountFields=["tasks","queues","messages","delegations","workers","peerOutbound","peerInbound","credentials","waiters","finalEvents"];
+const upgradeCount=x=>Number.isSafeInteger(x)&&x>=0;
+const upgradeId=x=>typeof x==="string"&&/^[a-f0-9-]{36}$/.test(x);
+const upgradeHex=x=>typeof x==="string"&&/^[a-f0-9]{64}$/.test(x);
+async function probeUpgradeRuntime(pin){
+  if(!pin||typeof pin.nodeId!=="string"||!upgradeHex(pin.fingerprint))
+    throw known("Verified Server pin required for upgrade inspection");
+  const remote=require("./remote-daemon.cjs");
+  const observation=await remote.inspectInstalledRuntime(pin.target,pin.port||null,pin.nodeId);
+  const descriptor=observation.state==="observed"?remote.knownUpgradeRuntime(observation.runtime):null;
+  const unsupported={nodeId:pin.nodeId,upgradeSupported:false,quiescenceVerified:false};
+  if(!descriptor)return {...unsupported,state:"unverified",authenticated:false,
+    reason:observation.state==="observed"?"unknown-runtime":observation.state};
+  // Never open a general application channel using the observed digest.
+  const key=JSON.stringify(["upgrade-inspection",pin.target,pin.port||"",pin.nodeId,pin.fingerprint,descriptor.runtime,randomUUID()]);
+  const ch=open(pin,key,descriptor,false,identity.MAX_FRAMES,true);
+  const base={...unsupported,state:"verified-older",authenticated:true,version:descriptor.version,runtime:descriptor.runtime};
+  const exact=value=>value?.nodeId===pin.nodeId&&value.runtime===descriptor.runtime;
+  try{
+    const live=await ch.request("server.status",{});
+    if(!exact(live)||live.daemon!=="running"||!upgradeCount(live.active))
+      throw known("Upgrade inspection running runtime or node mismatch");
+    const report={...base,active:live.active};
+    if(!descriptor.capabilities.includes("maintenance.status"))return {...report,reason:"legacy-no-maintenance-fence",
+      admissionSealed:null,blockers:null,candidate:null};
+    const maintenance=await ch.request("maintenance.status",{});
+    if(!exact(maintenance)||maintenance.upgradeSupported!==false||maintenance.quiescenceVerified!==false||
+       typeof maintenance.admissionSealed!=="boolean"||
+       !object(maintenance.blockers)||Object.keys(maintenance.blockers).length!==maintenanceCountFields.length||
+       maintenanceCountFields.some(k=>!upgradeCount(maintenance.blockers[k]))||
+       (maintenance.admissionSealed?(!upgradeId(maintenance.epoch?.id)||maintenance.epoch?.nodeId!==pin.nodeId||
+       maintenance.epoch.runtime!==descriptor.runtime||maintenance.epoch.state!=="sealed"||maintenance.state!=="sealed"):
+       maintenance.epoch!==null||maintenance.state!=="open"))
+      throw known("Upgrade inspection maintenance report mismatch");
+    const blockers=Object.fromEntries(maintenanceCountFields.map(k=>[k,maintenance.blockers[k]]));
+    const blocked=live.active>0||Object.values(blockers).some(v=>v!==0);
+    const result={...report,admissionSealed:maintenance.admissionSealed,blockers,candidate:null,
+      reason:blocked?"active-or-unconfirmed-work":"awaiting-process-barrier"};
+    if(maintenance.admissionSealed&&!blocked&&descriptor.capabilities.includes("maintenance.candidateStatus")){
+      const data={nodeId:pin.nodeId,runtime:descriptor.runtime,serverFingerprint:pin.fingerprint,epochId:maintenance.epoch.id};
+      // Read an already existing, explicitly sealed inactive stage. Do not
+      // create an epoch or candidate while the current protocol cannot switch.
+      try{
+        const candidate=await ch.request("maintenance.candidateStatus",data);
+        if(!exact(candidate)||candidate.serverFingerprint!==pin.fingerprint||candidate.epochId!==data.epochId||
+           candidate.upgradeSupported!==false||candidate.quiescenceVerified!==false||
+           !["absent","validated-inactive"].includes(candidate.state)||
+           (candidate.state==="validated-inactive"&&(!upgradeHex(candidate.candidateRuntime)||candidate.executed!==false||
+           !object(candidate.manifest)||Object.keys(candidate.manifest).length!==Object.keys(descriptor.manifest).length||
+           Object.keys(descriptor.manifest).some(k=>!upgradeHex(candidate.manifest[k]))||
+           remote.runtimeFingerprint(candidate.manifest)!==candidate.candidateRuntime)))
+          throw known("Inactive candidate scope or evidence mismatch");
+        // A candidate read can race an explicit owner release. Never report
+        // an inactive stage as belonging to a different or no-longer-live
+        // epoch. It is still not a proof of OS/process quiescence.
+        const afterwards=await ch.request("maintenance.status",{});
+        if(!exact(afterwards)||afterwards.upgradeSupported!==false||afterwards.quiescenceVerified!==false||
+           afterwards.admissionSealed!==true||afterwards.state!=="sealed"||afterwards.epoch?.id!==data.epochId||
+           afterwards.epoch.nodeId!==pin.nodeId||afterwards.epoch.runtime!==descriptor.runtime||
+           !object(afterwards.blockers)||Object.keys(afterwards.blockers).length!==maintenanceCountFields.length||
+           maintenanceCountFields.some(k=>afterwards.blockers[k]!==0))
+          return {...report,admissionSealed:null,blockers:null,candidate:{state:"unconfirmed"},reason:"maintenance-state-changed"};
+        result.candidate={state:candidate.state,...(candidate.state==="validated-inactive"?{runtime:candidate.candidateRuntime}:{}),epochId:data.epochId};
+        if(candidate.state==="validated-inactive")result.reason="inactive-stage-awaiting-process-barrier";
+      }catch{result.admissionSealed=null;result.blockers=null;result.candidate={state:"unconfirmed"};result.reason="inactive-stage-unconfirmed";}
+    }
+    return result;
+  }finally{ch.close();}
+}
 // Separate, explicitly selected desktop compatibility transport. Never
 // negotiated by the normal channel or used by resident peer traffic.
 const previousOps=new Set(["server.status","primary.desktopCatalog","primary.desktopView","primary.desktopTaskCreate","primary.queueEnqueue","primary.queueWithdraw","primary.queueStop","primary.queueResume"]);
@@ -369,4 +448,4 @@ if(require.main===module){
     process.exitCode=1;
   });
 }
-module.exports={request,probeKnownPredecessor,requestKnownPredecessor,createRequester,closeAll,stats};
+module.exports={request,probeKnownPredecessor,probeUpgradeRuntime,requestKnownPredecessor,createRequester,closeAll,stats};

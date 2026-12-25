@@ -135,6 +135,18 @@ async function serverHealth(q){
 async function setupServer(q){
   if(q.op==="remoteServerStatus")return serverHealth(q);
   const policy=serverPolicy(q),remote=require("./remote-daemon.cjs"),server=require("./service.cjs");
+  if(q.op==="remoteServerUpgradeStatus"){
+    if(!policy.required||!policy.pin||q.root!==q.binding?.root||policy.pin.nodeId!==q.binding?.nodeId)
+      throw Error("Independently pinned Server and observed workspace required for upgrade inspection");
+    const pin=policy.pin;
+    const result=await require("./remote-channel.cjs").probeUpgradeRuntime(pin);
+    // Never return an older proof after local owner trust changed while the
+    // separate inspection was in flight. This does not enable compatibility.
+    const latest=serverPolicy(q);
+    if(!latest.pin||["nodeId","fingerprint","publicKey","created"].some(k=>latest.pin[k]!==pin[k])||result.nodeId!==pin.nodeId)
+      throw Error("SSH trust changed during upgrade inspection");
+    return result;
+  }
   if(q.op==="remoteServerPreviousEnable"||q.op==="remoteServerPreviousDisable"){
     if(q.authorized!==true||!policy.pin||q.root!==q.binding?.root||
        !q.binding?.repoRoot||typeof q.binding.branch!=="string"||
@@ -372,7 +384,7 @@ function request(q) {
     throw Error("Expected Server pin is restricted to recovery reads");
   if(q.op==="remoteTaskStateHistory")return remoteTaskHistory(q);
   if(Object.hasOwn(maintenanceOps,q.op))return remoteMaintenanceOwner(q);
-  if (["remoteServerStatus","remoteServerTrust","remoteServerInstall","remoteServerUpgrade","remoteServerPreviousEnable","remoteServerPreviousDisable"].includes(q.op))return setupServer(q);
+  if (["remoteServerStatus","remoteServerUpgradeStatus","remoteServerTrust","remoteServerInstall","remoteServerUpgrade","remoteServerPreviousEnable","remoteServerPreviousDisable"].includes(q.op))return setupServer(q);
   if (q.op === "service") return require("./service.cjs").service(q.method, q.data);
   if (Object.hasOwn(remotePeerOps,q.op)) return remotePeer(q);
   const primaryOps={remotePrimaryCatalog:"catalog",remoteTaskCreate:"task-create",remotePrimaryView:"view",remotePrimaryEnqueue:"enqueue",

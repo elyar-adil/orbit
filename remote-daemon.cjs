@@ -49,6 +49,46 @@ const PRIOR_218=Object.freeze({
 }),
   capabilities:Object.freeze(["node.info", "primary.desktopCatalog", "primary.desktopTaskCreate", "primary.desktopView", "primary.queueEnqueue", "primary.queueResume", "primary.queueStop", "primary.queueWithdraw", "server.status", "workspace.inspect"])
 });
+// Local release catalogue: exact published byte manifests, not a claimed
+// version or an executable bundle supplied by the remote. Deltas below
+// reconstruct the full earlier release manifests; fingerprints are exact.
+const UPGRADE_219_220_CAPABILITIES=Object.freeze(["maintenance.candidateStage","maintenance.candidateStatus","maintenance.release","maintenance.seal","maintenance.status","node.info","peer.delivery","peer.deliveryReceipt","peer.desktopActivate","peer.desktopAuthorize","peer.desktopGet","peer.desktopOffer","peer.desktopOutbox","peer.desktopRevoke","peer.desktopRoutes","primary.desktopCatalog","primary.desktopTaskCreate","primary.desktopView","primary.queueEnqueue","primary.queueResume","primary.queueStop","primary.queueWithdraw","primary.taskStateHistory","server.status","workspace.inspect"]);
+const PRIOR_219=Object.freeze({
+  version:"2.0.19",sourceRevision:"f63730d58b477d97e971bc958d40fba061210755",
+  runtime:"398eaf8ffb9d3d65b7d3b63b3d3c375a90d14a73a2a59e58ab98d24507cb1198",
+  manifest:Object.freeze({...PRIOR_218.manifest,
+    "backend.cjs":"de9191f99a3dac0181e3ada63781cdeb8a8035a07eb43017d9fa63b88ede316c",
+    "cli.cjs":"e71707a1ec28da796a88e285ca4801f0fc052d4017ccd98de1b92153f9b2af7e",
+    "daemon.cjs":"5aaeea9f94bd74be15928f19239fd23a18475298a15c958eaf9bc8df9c6b8abd",
+    "peers.cjs":"9a59b96eee7a13f54ef091ff0c1c57a4ab8060100cced392b3b172b2cf4293f9",
+    "remote-channel.cjs":"3f6297647cc925391021d132517bbebafb5dfeeb6cd259fe5a12b5c0041b5fd3",
+    "remote-daemon.cjs":"0b2701421ab642c5926519ac9125f0e38d22542926546592dac7ab42bf848d90",
+    "server-identity.cjs":"c410bad41c2a941f4393dbb9c1409dd273a4a7f6135db517c661fe0917332ff1",
+    "service.cjs":"5efefa640c7ef82bdceaaa786617906bca0b08e80e8be0c56102b4ef7488b2ff"
+  }),
+  capabilities:UPGRADE_219_220_CAPABILITIES
+});
+const PRIOR_220=Object.freeze({
+  version:"2.0.20",sourceRevision:"f1cd9cf34c26e5388ae241cf0ac2bbdd2ab1aa02",
+  runtime:"d796416730e22bb434c120e93f3ffa8bdcff3a2cb75c1f9bbcba469a4a0aefd8",
+  manifest:Object.freeze({...PRIOR_219.manifest,
+    "daemon-client.cjs":"31d9f28079c0c722f9804bc9ad260d1deefd1977b8155511e12ba8efe4387cc4",
+    "daemon.cjs":"17e9d85eb14d6f94b5be8fad2708b43304ee347d9a8eac3e638c087fefba0abb",
+    "service.cjs":"228f085d7693d70d87bfc32e9f4b7c85143d0a50913f86feecae0ef034a5d288"
+  }),
+  capabilities:UPGRADE_219_220_CAPABILITIES
+});
+// Public v2.0.21-preview.22 tag; only service.cjs changed from 2.0.20.
+const PRIOR_221=Object.freeze({
+  version:"2.0.21",sourceRevision:"3cc670415e28fec4700f5dc6589136df45fe9603",
+  runtime:"71d2e5dce44d7736054bece4fad85bd33890f5c1f1dc4a38589b846d8153f0c8",
+  manifest:Object.freeze({...PRIOR_220.manifest,
+    "service.cjs":"a1cbfca14b985ea78309d00072b685dee1b0fba54feaa199f162f6bcc3c524d4"
+  }),capabilities:UPGRADE_219_220_CAPABILITIES
+});
+const KNOWN_UPGRADE_RELEASES=Object.freeze([PRIOR_218,PRIOR_219,PRIOR_220,PRIOR_221]);
+const knownUpgradeRuntime=runtime=>KNOWN_UPGRADE_RELEASES.find(r=>r.runtime===runtime)||null;
+
 function bundle() {
   const files = Object.fromEntries(
     names.map((name) => [
@@ -281,6 +321,15 @@ async function remoteService(method, target, port, expectedInstallNode = undefin
   }
   return exchange(target, port, { method, manifest });
 }
+async function inspectInstalledRuntime(target,port,nodeId){
+  // This observation is deliberately not authenticated by the Uwa key. Use
+  // only to select a local exact release; never as evidence of health/trust.
+  const value=await exchange(target,port,{method:"inspect-installed",manifest:bundle().manifest,expectedNode:nodeId});
+  if(value?.nodeId!==nodeId||!["observed","missing","unknown-inventory","interrupted"].includes(value.state)||
+     (value.state==="observed"?!candidateHex(value.runtime):Object.hasOwn(value,"runtime")))
+    throw Error("Invalid installed runtime observation");
+  return value;
+}
 async function remoteMaintenance(target,port,nodeId,upgrade=false){
   const {files,manifest}=bundle();
   return exchange(target,port,{method:upgrade?"upgrade":"inspect-version",manifest,expectedNode:nodeId,
@@ -450,6 +499,8 @@ function executeRemote(record, _parent, api, limits = {}) {
 }
 module.exports = {
   remoteMaintenance,
+  inspectInstalledRuntime,
+  knownUpgradeRuntime,
   remoteService,
   remoteRpc,
   runtimeManifest:()=>bundle().manifest,

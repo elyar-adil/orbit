@@ -149,6 +149,59 @@ def quiescent(base, expected):
                     raise ValueError("Authenticated Server/peer state requires a newer maintenance protocol")
 
 
+def inspect_installed(q, base, runtime):
+    """Read fixed installed files without executing or trusting them.
+
+    A digest is only a hint for the client's locally known release catalogue;
+    the subsequent independently pinned Server proof is still required.
+    No directory creation, migration, daemon invocation, or key change.
+    """
+    expected = q.get("expectedNode")
+    if not isinstance(expected, str) or not re.fullmatch(r"[a-f0-9-]{36}", expected) or existing_node() != expected:
+        raise ValueError("Installed runtime observation requires the exact observed SSH node")
+    result = {"nodeId": expected}
+    journal = base / "remote-upgrade.json"
+    if journal.exists() or journal.is_symlink():
+        private_file(journal)
+        return {**result, "state": "interrupted"}
+    if not runtime.exists() and not runtime.is_symlink():
+        return {**result, "state": "missing"}
+    fd = os.open(runtime, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        d = os.fstat(fd)
+        if d.st_uid != os.getuid() or d.st_mode & 0o077:
+            raise ValueError("Unsafe installed runtime directory")
+        if set(os.listdir(fd)) != FILES:
+            return {**result, "state": "unknown-inventory"}
+        manifest, total = {}, 0
+        for name in sorted(FILES):
+            handle = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
+            try:
+                st = os.fstat(handle)
+                if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid() or st.st_mode & 0o077 or st.st_nlink != 1:
+                    raise ValueError("Unsafe installed runtime file")
+                total += st.st_size
+                if total > 400 * 1024:
+                    raise ValueError("Installed runtime exceeds bounded discovery size")
+                data = bytearray()
+                while len(data) <= st.st_size:
+                    chunk = os.read(handle, min(st.st_size + 1 - len(data), 65536))
+                    if not chunk:
+                        break
+                    data.extend(chunk)
+                after = os.fstat(handle)
+                if len(data) != st.st_size or (after.st_size, after.st_mtime_ns, after.st_ctime_ns) != (st.st_size, st.st_mtime_ns, st.st_ctime_ns):
+                    raise ValueError("Installed runtime changed during discovery")
+                manifest[name] = digest(data)
+            finally:
+                os.close(handle)
+        if set(os.listdir(fd)) != FILES or existing_node() != expected:
+            raise ValueError("Installed runtime or SSH node changed during discovery")
+        return {**result, "state": "observed", "runtime": runtime_hash(manifest)}
+    finally:
+        os.close(fd)
+
+
 def maintenance(q, base, runtime, manifest, inspect=False):
     expected = q.get("expectedNode")
     if not isinstance(expected, str) or not re.fullmatch(r"[a-f0-9-]{36}", expected) or existing_node() != expected:
@@ -317,7 +370,7 @@ def process():
     method = q["method"]
     if channel != (method == "channel"):
         raise ValueError("Invalid transport operation")
-    if method not in ("probe", "start", "status", "stop", "rpc", "channel", "inspect-version", "upgrade"):
+    if method not in ("probe", "start", "status", "stop", "rpc", "channel", "inspect-version", "inspect-installed", "upgrade"):
         raise ValueError("Unsupported remote daemon operation")
     manifest = q["manifest"]
     if set(manifest) != FILES or any(not isinstance(v, str) or not re.fullmatch("[a-f0-9]{64}", v) for v in manifest.values()):
@@ -334,6 +387,8 @@ def process():
         return {"installed": False}
     base = Path.home() / ".uwa"
     runtime = base / "remote-runtime"
+    if method == "inspect-installed":
+        return inspect_installed(q, base, runtime)
     if method in ("inspect-version", "upgrade"):
         return maintenance(q, base, runtime, manifest, inspect=method == "inspect-version")
     private_dir(base)
