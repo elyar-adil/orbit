@@ -1,0 +1,45 @@
+name: Validate native OpenCode model boundary (isolated)
+on:
+  push:
+    branches: [validation/uwa-native-steer-proof]
+permissions:
+  contents: read
+jobs:
+  native-proof:
+    if: github.ref == 'refs/heads/validation/uwa-native-steer-proof'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+          fetch-depth: 3
+      - name: Verify exact source and validation-only overlay
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD^^)" = 4998463dd06b5ebb790ed2bf016b9c3443685014
+          test "$(git rev-parse HEAD^^^{tree})" = 72aaa4eecb67ee3fd42af0a260c61b483cae7705
+          test "$(git rev-parse HEAD^{tree})" = "$(git show -s --format=%T "$GITHUB_SHA")"
+          test "$(git rev-parse HEAD^^{tree})" = f1049e067c2b4c72312832653ae3e12f5f02d533
+          test "$(git rev-parse HEAD^:opencode-managed.cjs)" = f33a3c946dfb42b7ca4d52e8584c14bb7e07a12d
+          test "$(git rev-parse HEAD^:checks/opencode-managed.test.cjs)" = 385f44f556d37f059aadd9835d6e3d979e289f2a
+          test "$(git rev-parse HEAD^:opencode-managed-journal.cjs)" = 3211cd56f3896debfe8bef57efb215b7ea8df5fc
+          test "$(git rev-parse HEAD^:checks/opencode-managed-journal.test.cjs)" = 398e141c197beafa3a03134dcfe6b18729d72096
+          test "$(git rev-parse HEAD^:package.json)" = e5d9893541daee11bb696334159ce66f926470dc
+          actual="$(git diff-tree --no-commit-id --name-only -r HEAD | LC_ALL=C sort)"
+          expected="$(printf '%s\n' .github/workflows/validate-native-opencode-model-boundary.yml checks/native-opencode-proof/namespace-run.sh checks/native-opencode-proof/native-proof.cjs checks/native-opencode-proof/stage-and-run.sh | LC_ALL=C sort)"
+          test "$actual" = "$expected"
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '24'
+      - name: Prepare standard namespace tooling
+        run: |
+          set -euo pipefail
+          if ! command -v bwrap >/dev/null; then
+            sudo -n apt-get update
+            sudo -n apt-get install -y --no-install-recommends bubblewrap
+          fi
+          command -v bwrap unshare ip setpriv
+      - name: Run checksum-pinned native proof with no external network
+        run: bash checks/native-opencode-proof/stage-and-run.sh
