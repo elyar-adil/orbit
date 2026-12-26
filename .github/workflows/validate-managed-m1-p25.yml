@@ -1,0 +1,92 @@
+name: Validate P25-based explicit restricted managed proof (isolated)
+on:
+  push:
+    branches: [validation/uwa-managed-m1-p25]
+permissions:
+  contents: read
+jobs:
+  integrity:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+      - name: Verify exact public Preview25 marker, reviewed restricted source-only tree and trigger
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^^)" = 7643d5c6b1e2470007bf7be2e7e2ee8d2c5ee21d
+          test "$(git rev-parse HEAD^:)" = 822b397f816a115622e3478b68c787813366b227
+          test "$(git diff --name-only HEAD^ HEAD)" = .github/workflows/validate-managed-m1-p25.yml
+          test -z "$(git diff --name-only HEAD^^ HEAD -- release-preview.json src-tauri/Cargo.toml src-tauri/tauri.conf.json .github/workflows/auto-preview-release.yml .github/workflows/pages.yml .github/workflows/tauri.yml server-identity.cjs remote-channel.cjs)"
+  existing-main-gates:
+    needs: integrity
+    uses: ./.github/workflows/ci.yml
+  restricted-proof-and-owner-real-ssh:
+    needs: integrity
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Decode eight exact published immutable catalogue descriptors and reject malformed deltas
+        run: node --test checks/catalogue-compact.test.cjs
+      - name: Actual isolated restricted proof, ordinary legacy, concurrent fresh root race and pre-pinned signed scope via real OpenSSH
+        run: bash checks/managed-proof-ssh-ci.sh
+      - name: Actual installed owner-local current CLI read-only matching predecessor 2.0.18 via real OpenSSH
+        run: |
+          git fetch --depth 1 origin b8b9f27ce16cf236fa45714e2c53822da18e785d
+          bash checks/catalogue-owner-ssh-ci.sh
+  actual-platform-staging:
+    needs: integrity
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-22.04, windows-latest, macos-26]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Explicit Windows checkout with autocrlf=true
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config core.autocrlf true
+          git checkout-index --force --all
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: npm ci --no-audit
+      - name: Actual platform default stage omits all experimental resources
+        env:
+          UWA_MANAGED_PROOF_RESOURCES: ""
+        run: |
+          python checks/stage-tauri.py
+          node checks/managed-staged-resource-smoke.cjs src-tauri/sidecar off
+          python checks/runtime-checkout-parity.py
+      - name: Actual platform explicit opt-in strict pinned split resources and exact runtime
+        env:
+          UWA_MANAGED_PROOF_RESOURCES: "1"
+        run: |
+          python checks/stage-tauri.py
+          node checks/managed-staged-resource-smoke.cjs src-tauri/sidecar on
+          python checks/runtime-checkout-parity.py
+      - if: runner.os != 'Windows'
+        run: node checks/sidecar-smoke.cjs src-tauri/sidecar
+      - name: Actual disposable Linux/Windows package.py plus staged local read-only proof, no native package or publication
+        if: runner.os == 'Linux'
+        run: python checks/managed-resource-stage.test.py
