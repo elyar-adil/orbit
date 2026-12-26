@@ -1,15 +1,37 @@
 // Actual current Electron renderer/IPC over fixture real SSH. The public
 // Windows installer is extracted only; shell clicks are intercepted.
-const {app,shell}=require("electron"),fs=require("node:fs"),os=require("node:os"),path=require("node:path"),assert=require("node:assert/strict");
+const {app,shell}=require("electron"),fs=require("node:fs"),path=require("node:path"),assert=require("node:assert/strict");
 const root=process.env.UWA_P24_MATCHING_ROOT,variant=process.env.UWA_P24_MATCHING_VARIANT;
 assert(root&&["canonical-mac-linux","windows-crlf"].includes(variant));
-const profile=fs.mkdtempSync(path.join(os.tmpdir(),"uwa-p24-matching-gui-"));app.setPath("userData",profile);
+// Shell owns the disposable profile and removes it only after the actual
+// Electron/Xvfb process group has exited. Never delete an active profile.
+const profile=process.env.UWA_P24_MATCHING_PROFILE;
+assert.equal(profile,path.join(path.dirname(path.dirname(root)),"p24-gui-profile"));
+const profileStat=fs.lstatSync(profile);assert(profileStat.isDirectory()&&!profileStat.isSymbolicLink());
+app.setPath("userData",profile);
 const channel=require("../remote-channel.cjs"),opened=[];
 shell.openExternal=async url=>{opened.push(url);};
-let done=false;
-function finish(code,error){if(done)return;done=true;clearTimeout(deadline);if(error)console.error(error);channel.closeAll();fs.rmSync(profile,{recursive:true,force:true});app.exit(code);}
-const deadline=setTimeout(()=>finish(1,Error("Preview24 matching GUI timeout")),90000);
+let finishing=false,fixtureWindow=null;
+// Deliberately keep watchdog armed through channel/window/app teardown.
+// Only a real zero process exit can make the shell report a passing GUI.
+// A native/event-loop hang is independently bounded by the shell timeout.
+const deadline=setTimeout(()=>{console.error("Preview24 GUI assertion/teardown timeout",variant);process.exit(1);},90000);
+process.once("exit",()=>clearTimeout(deadline));
+function finish(code,error){
+ if(finishing)return;finishing=true;if(error)console.error(error);
+ try{
+  channel.closeAll();
+  // This is an isolated read-only test window, after assertions. Product
+  // beforeunload confirmation remains unmodified for real user windows.
+  if(fixtureWindow&&!fixtureWindow.isDestroyed())fixtureWindow.destroy();
+  assert(!fixtureWindow||fixtureWindow.isDestroyed(),"Fixture window failed to destroy");
+ }catch(e){console.error("Preview24 fixture teardown failed",e);code=1;}
+ console.log("Preview24 fixture teardown requested",variant,code);
+ app.exit(code);
+}
 app.on("browser-window-created",(_,w)=>{
+ if(fixtureWindow){finish(1,Error("Unexpected additional fixture window"));return;}
+ fixtureWindow=w;
  const c=w.webContents,js=s=>c.executeJavaScript(s),literal=JSON.stringify;
  const wait=async expr=>{const end=Date.now()+30000;while(!await js(expr)){if(Date.now()>end)throw Error(expr+"\n"+await js("document.body.innerText.slice(0,1800)"));await new Promise(r=>setTimeout(r,80));}};
  const buttons=".remote-server-actions button",base="https://github.com/elyar-adil/uwa/releases/download/v2.0.23-preview.24/";
@@ -32,7 +54,7 @@ app.on("browser-window-created",(_,w)=>{
     const end=Date.now()+5000;while(!opened.includes(url)&&Date.now()<end)await new Promise(r=>setTimeout(r,25));
    }
    assert.deepEqual(opened,desired.map(a=>a[1]));
-   console.log("PASS actual Electron exact authenticated Preview24 matching platform links only",variant);
+   console.log("ASSERTIONS PASS actual Electron exact authenticated Preview24 matching platform links only",variant);
    finish(0);
   }catch(e){finish(1,e);}
  });

@@ -22,6 +22,7 @@ mkdir "$temp/old"
 old_revision="$1"
 version="$2"
 variant="${3:-}"
+echo "BEGIN actual historical SSH fixture $version $variant"
 git -C "${UWA_UPGRADE_SOURCE_REPO:-.}" archive "$old_revision" | tar -x -C "$temp/old"
 if [[ -n "$variant" ]]; then
   mkdir "$temp/other"
@@ -284,8 +285,16 @@ const wait=async fn=>{const end=Date.now()+12000;while(Date.now()<end){const x=a
 })().catch(e=>{console.error(e);process.exitCode=1;}).finally(()=>{channel.closeAll();oldChannel.closeAll();});
 NODE
 if [[ -n "$variant" && "${UWA_P24_GUI:-1}" == 1 ]]; then
-  UWA_P24_MATCHING_ROOT="$repo" UWA_P24_MATCHING_VARIANT="$variant" xvfb-run -a node_modules/.bin/electron --no-sandbox checks/p24-matching-desktop.cjs
+  # A printed assertion line is not a completed GUI gate. The owned process
+  # group must exit cleanly before removing its profile or reporting PASS.
+  profile="$temp/p24-gui-profile"
+  mkdir -m 700 "$profile"
+  echo "BEGIN actual Preview24 GUI $variant"
+  UWA_P24_MATCHING_ROOT="$repo" UWA_P24_MATCHING_VARIANT="$variant" UWA_P24_MATCHING_PROFILE="$profile" \
+    timeout --signal=TERM --kill-after=5s 100s xvfb-run -a node_modules/.bin/electron --no-sandbox checks/p24-matching-desktop.cjs
+  echo "PASS actual Electron exact authenticated Preview24 matching platform links only $variant (process exited zero)"
 fi
+echo "END actual historical SSH fixture assertions $version $variant; owner cleanup follows"
 )
 run_case b8b9f27ce16cf236fa45714e2c53822da18e785d 2.0.18
 run_case f63730d58b477d97e971bc958d40fba061210755 2.0.19
