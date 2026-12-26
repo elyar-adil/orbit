@@ -1,0 +1,30 @@
+name: Validation - Uwa reading position baseline
+on:
+  push:
+    branches: [validation/uwa-reading-baseline]
+permissions:
+  contents: read
+jobs:
+  baseline:
+    if: github.ref == 'refs/heads/validation/uwa-reading-baseline'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify exact Preview26 source and fixture-only overlay
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD^)" = 915232bd8b9db4626275c46454b3e68dc3b83788
+          test "$(git rev-parse 'HEAD^^{tree}')" = dc4ca1a0f591e4069638c8662712e03590523b7e
+          test "$(git diff --name-only HEAD^ HEAD)" = "$(printf '%s\n' .github/workflows/validation-reading-baseline.yml checks/reading-position-desktop.cjs)"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm ci --no-audit
+      - run: npm run build
+      - name: Actual Electron reading anchor acceptance - baseline, failures remain failures
+        run: xvfb-run -a node_modules/.bin/electron --no-sandbox checks/reading-position-desktop.cjs
+
