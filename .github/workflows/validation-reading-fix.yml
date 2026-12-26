@@ -17,9 +17,10 @@ jobs:
       - name: Verify exact Preview26 source parent, reviewed renderer tree and sole workflow overlay
         run: |
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git rev-parse HEAD^^)" = 915232bd8b9db4626275c46454b3e68dc3b83788
-          test "$(git rev-parse 'HEAD^^{tree}')" = 19412d3ba010d8afc7be9d030fee52db9099af4d
-          test "$(git diff --name-only HEAD^ HEAD)" = .github/workflows/validation-reading-fix.yml
+          test "$(git rev-parse HEAD^1)" = ca020af79325ba213877ddbf30bd353983e9ef2b
+          test "$(git rev-parse 'HEAD^2^')" = 915232bd8b9db4626275c46454b3e68dc3b83788
+          test "$(git rev-parse 'HEAD^2^{tree}')" = 22178f23d27a97f3a2d262b5d3336baf1f4f7919
+          test "$(git diff --name-only HEAD^2 HEAD)" = .github/workflows/validation-reading-fix.yml
   focused:
     needs: integrity
     runs-on: ubuntu-22.04

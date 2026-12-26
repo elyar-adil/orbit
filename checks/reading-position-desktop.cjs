@@ -139,7 +139,7 @@ app.on("browser-window-created",(_,w)=>{
    check("timeline-direct-drag",moves.every(m=>Math.abs(m.actual-m.expected)<6)&&thumbBefore===thumbAfter,{moves,thumbBefore,thumbAfter});
    await cdp.sendCommand("Input.dispatchMouseEvent",{type:"mouseMoved",x:500,y:100});await pause(220);
    // Retain prior timeline's reversibility and keyboard navigation checks.
-   const reverse=await js(`async()=>{const rail=document.querySelector('.morphRail');let out=[];for(const type of ['pointerenter','pointerleave','pointerenter','pointerleave']){rail.dispatchEvent(new PointerEvent(type,{clientY:200}));await new Promise(requestAnimationFrame);out.push(+rail.style.getPropertyValue('--open'))}return out}`);
+   const reverse=await js(`(async()=>{const rail=document.querySelector('.morphRail');let out=[];for(const type of ['pointerenter','pointerleave','pointerenter','pointerleave']){rail.dispatchEvent(new PointerEvent(type,{clientY:200}));await new Promise(requestAnimationFrame);out.push(+rail.style.getPropertyValue('--open'))}return out})()`);
    check("timeline-reverse",reverse[0]>0&&reverse[0]<1&&reverse[1]<=reverse[0]&&reverse[2]>reverse[1]&&reverse[3]<=reverse[2],reverse);
    await js("document.querySelector('.morphRail').focus()");
    await cdp.sendCommand("Input.dispatchKeyEvent",{type:"keyDown",key:"Home",code:"Home"});await cdp.sendCommand("Input.dispatchKeyEvent",{type:"keyUp",key:"Home",code:"Home"});
