@@ -1,0 +1,89 @@
+name: Read-only isolated Linux admission feasibility
+on:
+  push:
+    branches: [validation/uwa-managed-admission-feasibility]
+permissions:
+  contents: read
+jobs:
+  read-only-feasibility:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify exact historical P25 source, diagnostic-only child
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^)" = 7643d5c6b1e2470007bf7be2e7e2ee8d2c5ee21d
+          test "$(git rev-parse HEAD^:)" = 6a52a88e06d23ee43a58f9b5bed4a4fe38f4f83a
+          test "$(git diff --name-only HEAD^ HEAD)" = .github/workflows/validate-managed-admission-feasibility.yml
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Read-only capability probe, no cgroup writes, sudo, namespace bypass, model or work
+        shell: bash
+        run: |
+          python - <<'PY'
+          import hashlib,json,os,pathlib,select,shutil,socket,stat,struct
+          from pathlib import Path
+          out={"diagnostic_only":True,"certified_containment":False,"work_admission":False,"provider_native_idle_verified":False}
+          # Kernel process identity capability in this independently allocated
+          # standard runner. Open only our own pidfd and close it.
+          try:
+              fd=os.pidfd_open(os.getpid(),0);poll=select.poll();poll.register(fd,select.POLLIN)
+              out["pidfd_supported"]=not poll.poll(0);os.close(fd)
+          except OSError as e:out["pidfd_supported"]=False;out["pidfd_errno"]=e.errno
+          # Ephemeral same-process Unix sockets only; no handoff, service,
+          # network endpoint or namespace/container bypass.
+          try:
+              a,b=socket.socketpair(socket.AF_UNIX,socket.SOCK_SEQPACKET)
+              try:
+                  pid,uid,gid=struct.unpack("3i",a.getsockopt(socket.SOL_SOCKET,socket.SO_PEERCRED,struct.calcsize("3i")))
+                  out["unix_seqpacket_supported"]=True;out["peercred_supported"]=pid==os.getpid() and uid==os.getuid()
+              finally:a.close();b.close()
+          except OSError as e:out["unix_seqpacket_supported"]=False;out["peercred_supported"]=False;out["unix_errno"]=e.errno
+          # Find the current unified cgroup and matching mount root, not a
+          # guessed /sys/fs/cgroup path. All checks are read-only metadata.
+          current=next((line.split(":",2)[2] for line in Path("/proc/self/cgroup").read_text().splitlines() if line.startswith("0::")),None)
+          mounts=[]
+          for line in Path("/proc/self/mountinfo").read_text().splitlines():
+              lhs,rhs=line.split(" - ",1);fields=lhs.split()
+              if rhs.split()[0]=="cgroup2":
+                  unescape=lambda s:s.replace("\\040"," ").replace("\\011","\t").replace("\\134","\\")
+                  mounts.append((Path(unescape(fields[3])),Path(unescape(fields[4])),fields[5].split(",")))
+          out["cgroup_v2_mount_present"]=bool(mounts);out["delegation_metadata_candidate"]=False
+          for root,mount,options in mounts:
+              if current is None:continue
+              try:
+                  rel=Path(current).relative_to(root);scope=(mount/rel).resolve(strict=True)
+                  scope.relative_to(mount.resolve(strict=True))
+                  d=scope.stat();procs=scope/"cgroup.procs";controllers=scope/"cgroup.controllers"
+                  if not procs.is_file() or not controllers.is_file():continue
+                  out["cgroup_scope_owned_uid"]=d.st_uid==os.getuid();out["cgroup_mount_rw"]="rw" in options
+                  out["cgroup_scope_writable_metadata"]=os.access(scope,os.W_OK|os.X_OK)
+                  out["cgroup_procs_writable_metadata"]=os.access(procs,os.W_OK)
+                  out["cgroup_controllers_present"]=bool(controllers.read_text().strip())
+                  out["delegation_metadata_candidate"]=all(out.get(k,False) for k in ("cgroup_scope_owned_uid","cgroup_mount_rw","cgroup_scope_writable_metadata","cgroup_procs_writable_metadata","cgroup_controllers_present"))
+                  break
+              except (OSError,ValueError):continue
+          # Metadata only. Do not open PTY, invoke unknown OpenCode, fetch
+          # a provider binary or connect any account/model.
+          try:out["pty_device_metadata"]=stat.S_ISCHR(Path("/dev/ptmx").stat().st_mode)
+          except OSError:out["pty_device_metadata"]=False
+          executable=shutil.which("opencode");out["opencode_binary_present"]=bool(executable)
+          if executable:
+              p=Path(executable).resolve(strict=True)
+              if p.is_file():
+                  with p.open("rb") as f:out["opencode_binary_sha256_unverified"]=hashlib.file_digest(f,"sha256").hexdigest()
+          out["kernel_feasibility_candidate"]=all(out.get(k,False) for k in ("pidfd_supported","unix_seqpacket_supported","peercred_supported","delegation_metadata_candidate","pty_device_metadata"))
+          # Read-only permission metadata can never certify actual
+          # containment or provider-native idle. No successful work claim.
+          print(json.dumps(out,sort_keys=True))
+          if not out["kernel_feasibility_candidate"]:
+              print("UNAVAILABLE: isolated runner does not meet read-only kernel/delegation prerequisites; no work or provider proof")
+          else:
+              print("CANDIDATE ONLY: kernel/delegation metadata warrants separate reviewed actual containment tests; no certified work or provider proof")
+          PY
