@@ -124,8 +124,15 @@ test("Fixture direct SQLite writes wait boundedly for a competing real BEGIN IMM
   const db=new DatabaseSync(file);db.exec("CREATE TABLE fixture(id TEXT PRIMARY KEY)");db.close();
   const children=[];t.after(()=>{for(const p of children)if(p.exitCode===null)p.kill();fs.rmSync(root,{recursive:true,force:true});});
   const child=(code,args=[])=>{const p=spawn(process.execPath,["-e",code,...args],{stdio:["ignore","ignore","inherit","ipc"]});children.push(p);return p;};
-  const message=p=>new Promise((resolve,reject)=>{p.once("message",resolve);p.once("error",reject);});
-  const holder=child(`const d=new (require("node:sqlite").DatabaseSync)(process.argv[1]);d.exec("BEGIN IMMEDIATE");d.prepare("INSERT INTO fixture VALUES(?)").run("holder");process.send("locked");process.once("message",()=>{d.exec("COMMIT");d.close();process.send("released");process.disconnect()});`,[file]);
+  const message=p=>new Promise((resolve,reject)=>{
+    const cleanup=()=>{p.off("message",onMessage);p.off("error",onError);p.off("exit",onExit);p.off("disconnect",onDisconnect);};
+    const onMessage=value=>{cleanup();resolve(value);},onError=error=>{cleanup();reject(error);};
+    const onExit=(code,signal)=>onError(Error(`Fixture child exited ${code}/${signal} before expected message`));
+    const onDisconnect=()=>onError(Error("Fixture child disconnected before expected message"));
+    p.once("message",onMessage);p.once("error",onError);p.once("exit",onExit);p.once("disconnect",onDisconnect);
+    if(p.exitCode!==null||p.signalCode!==null||!p.connected)onError(Error("Fixture child already exited/disconnected"));
+  });
+  const holder=child(`const d=new (require("node:sqlite").DatabaseSync)(process.argv[1]);d.exec("PRAGMA busy_timeout=5000");d.exec("BEGIN IMMEDIATE");d.prepare("INSERT INTO fixture VALUES(?)").run("holder");process.send("locked");process.once("message",()=>{d.exec("COMMIT");d.close();process.send("released");process.disconnect()});`,[file]);
   assert.equal(await message(holder),"locked");
   // Reproduce the exact prior direct fixture contention without a wait.
   const raw=new DatabaseSync(file);raw.exec("PRAGMA busy_timeout=0");
