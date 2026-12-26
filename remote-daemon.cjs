@@ -23,133 +23,111 @@ const names = [
   "remote-bootstrap.py",
   "nodes.cjs",
 ];
-// Frozen exact published 2.0.18 runtime (b8b9f27). Only this known
-// predecessor is eligible for the separate read-only maintenance proof;
-// the ordinary current-runtime channel never negotiates a downgrade.
-const PRIOR_218=Object.freeze({
-  version:"2.0.18",
-  runtime:"2c8358a2e96be21c676d6f10071f10ad4f65b4f21f537a9254d86395008860b2",
-  manifest:Object.freeze({
-  "backend.cjs": "51df154d0d19c5de1187572c3346ae1a0fb275fd7a73c3590585b7459ee6410b",
-  "bots.cjs": "9449af89354f439ab1692af4239df2f94fa6b68b4014888a0f774cf6e0017b34",
-  "cli.cjs": "7a182b7564f3a4d0d11bf3db0568db39b85de82c2241c1ea50640f93a89fd06c",
-  "daemon.cjs": "8ac57717aba2be93ceaddcd76d0c692d5a614ffe22b25f7b56640364fad6d6a8",
-  "daemon-client.cjs": "52ca7900c712819d05b4618af5c43216ae997da5922fac77e148ec66fa125133",
-  "delegations.cjs": "da83e1662187bb77647425794703e6430ba75fdb7a724104d7313fb078ea53fa",
-  "local.cjs": "25271b5174493ad5d648d30479b69d5df4ce04403c70796ceaf1d1bdd38921b9",
-  "service.cjs": "6ba0beda5820f846413e41f371cbf21cd13a1df2f39c7340033afa324cee40c7",
-  "memory.cjs": "569351ee9074a512e785dddbcc679d5193d6ec959cb3fc9d90d7c4c2ca94c68c",
-  "peers.cjs": "e65748cafa3d72bf7b3c907dd575fcb6740ce45e1fc7677fdb10913fe93d6aeb",
-  "server-identity.cjs": "d3138c38bae46b6823575b69688677531bff3f2140438a7ca09d8a46ae6912da",
-  "remote-channel.cjs": "f059a6c597e726a1c8dc7702d56671e27b1de5dbe4c714c0e901711610db95c4",
-  "worker.py": "634e23eccb6b785bf3f9382a88b434c6b19ba5c3d86a9cd96c3bf0703ad12e2c",
-  "remote-daemon.cjs": "f9b88f3bb35815c749e0ddb0d9810864cddd6ccb7c6279bd599e3a939a593ebf",
-  "remote-bootstrap.py": "18089acb6d10d7447339e65a918cbf5332292c6d30189d41c68a868280c4b2ed",
-  "nodes.cjs": "6d457003fe856a01e7eeec9bba2ec4a619cb514c9a2b26d98aeb91505f1ee406"
-}),
-  capabilities:Object.freeze(["node.info", "primary.desktopCatalog", "primary.desktopTaskCreate", "primary.desktopView", "primary.queueEnqueue", "primary.queueResume", "primary.queueStop", "primary.queueWithdraw", "server.status", "workspace.inspect"])
-});
-// Local release catalogue: exact published byte manifests, not a claimed
-// version or an executable bundle supplied by the remote. Deltas below
-// reconstruct the full earlier release manifests; fingerprints are exact.
+// Closed, exact published predecessor catalogue. Compact fixed file-index
+// deltas reconstruct the original immutable ordered hexadecimal manifests.
+function H(s){
+  if(typeof s!=="string"||! /^[A-Za-z0-9_-]{43}$/.test(s))throw Error("Invalid catalogue digest");
+  const b=Buffer.from(s,"base64url");
+  if(b.length!==32||b.toString("base64url")!==s)throw Error("Noncanonical catalogue digest");
+  return b.toString("hex");
+}
+function M(base,rows,runtime){
+  const manifest={...base},seen=new Set();
+  if(!Array.isArray(rows)||rows.length>names.length)throw Error("Invalid catalogue delta");
+  for(const row of rows){
+    if(!Array.isArray(row)||row.length!==2)throw Error("Invalid catalogue row");
+    const [i,value]=row;
+    if(!Number.isInteger(i)||i<0||i>=names.length||seen.has(i))throw Error("Invalid catalogue file index");
+    seen.add(i);manifest[names[i]]=H(value);
+  }
+  if(JSON.stringify(Object.keys(manifest))!==JSON.stringify(names)||runtimeFingerprint(manifest)!==runtime)
+    throw Error("Catalogue exact inventory/runtime mismatch");
+  return Object.freeze(manifest);
+}
+const LEGACY_218_CAPS=Object.freeze(["node.info","primary.desktopCatalog","primary.desktopTaskCreate","primary.desktopView","primary.queueEnqueue","primary.queueResume","primary.queueStop","primary.queueWithdraw","server.status","workspace.inspect"]);
 const UPGRADE_219_220_CAPABILITIES=Object.freeze(["maintenance.candidateStage","maintenance.candidateStatus","maintenance.release","maintenance.seal","maintenance.status","node.info","peer.delivery","peer.deliveryReceipt","peer.desktopActivate","peer.desktopAuthorize","peer.desktopGet","peer.desktopOffer","peer.desktopOutbox","peer.desktopRevoke","peer.desktopRoutes","primary.desktopCatalog","primary.desktopTaskCreate","primary.desktopView","primary.queueEnqueue","primary.queueResume","primary.queueStop","primary.queueWithdraw","primary.taskStateHistory","server.status","workspace.inspect"]);
-const PRIOR_219=Object.freeze({
-  version:"2.0.19",sourceRevision:"f63730d58b477d97e971bc958d40fba061210755",
-  runtime:"398eaf8ffb9d3d65b7d3b63b3d3c375a90d14a73a2a59e58ab98d24507cb1198",
-  manifest:Object.freeze({...PRIOR_218.manifest,
-    "backend.cjs":"de9191f99a3dac0181e3ada63781cdeb8a8035a07eb43017d9fa63b88ede316c",
-    "cli.cjs":"e71707a1ec28da796a88e285ca4801f0fc052d4017ccd98de1b92153f9b2af7e",
-    "daemon.cjs":"5aaeea9f94bd74be15928f19239fd23a18475298a15c958eaf9bc8df9c6b8abd",
-    "peers.cjs":"9a59b96eee7a13f54ef091ff0c1c57a4ab8060100cced392b3b172b2cf4293f9",
-    "remote-channel.cjs":"3f6297647cc925391021d132517bbebafb5dfeeb6cd259fe5a12b5c0041b5fd3",
-    "remote-daemon.cjs":"0b2701421ab642c5926519ac9125f0e38d22542926546592dac7ab42bf848d90",
-    "server-identity.cjs":"c410bad41c2a941f4393dbb9c1409dd273a4a7f6135db517c661fe0917332ff1",
-    "service.cjs":"5efefa640c7ef82bdceaaa786617906bca0b08e80e8be0c56102b4ef7488b2ff"
-  }),
-  capabilities:UPGRADE_219_220_CAPABILITIES
-});
-const PRIOR_220=Object.freeze({
-  version:"2.0.20",sourceRevision:"f1cd9cf34c26e5388ae241cf0ac2bbdd2ab1aa02",
-  runtime:"d796416730e22bb434c120e93f3ffa8bdcff3a2cb75c1f9bbcba469a4a0aefd8",
-  manifest:Object.freeze({...PRIOR_219.manifest,
-    "daemon-client.cjs":"31d9f28079c0c722f9804bc9ad260d1deefd1977b8155511e12ba8efe4387cc4",
-    "daemon.cjs":"17e9d85eb14d6f94b5be8fad2708b43304ee347d9a8eac3e638c087fefba0abb",
-    "service.cjs":"228f085d7693d70d87bfc32e9f4b7c85143d0a50913f86feecae0ef034a5d288"
-  }),
-  capabilities:UPGRADE_219_220_CAPABILITIES
-});
-// Public v2.0.21-preview.22 tag; only service.cjs changed from 2.0.20.
-const PRIOR_221=Object.freeze({
-  version:"2.0.21",sourceRevision:"3cc670415e28fec4700f5dc6589136df45fe9603",
-  runtime:"71d2e5dce44d7736054bece4fad85bd33890f5c1f1dc4a38589b846d8153f0c8",
-  manifest:Object.freeze({...PRIOR_220.manifest,
-    "service.cjs":"a1cbfca14b985ea78309d00072b685dee1b0fba54feaa199f162f6bcc3c524d4"
-  }),capabilities:UPGRADE_219_220_CAPABILITIES
-});
-// Public v2.0.22-preview.23 tag c75931d; all sixteen published blobs
-// independently verified before extending this exact read-only catalogue.
-const PRIOR_222=Object.freeze({
-  version:"2.0.22",sourceRevision:"c75931d66e8c469fba3e359abcf010123cc873ea",
-  runtime:"f7c2a46cee0650611d6114f6ca8f2e1857eb89dc6f748d5d442ad57e0d731150",
-  manifest:Object.freeze({...PRIOR_221.manifest,
-    "backend.cjs":"59ce62adad17fc2d3585e954f5ac84f0d76705da31c66f59de623bbd144fea62",
-    "remote-channel.cjs":"e9952d8478ba614a15c0c9a0c66ca3886e663a87eaa7eae4a69de569cc871a4f",
-    "remote-daemon.cjs":"e9110ab0a3e32134130e19ce329bab3b0c4012433a9684ce570564e9b4ab1dbd",
-    "remote-bootstrap.py":"221cd2d55e1e77178dde38d60cc40a355693b49a8a7b6e2dfe534a1a0bb0d3ad"
-  }),capabilities:UPGRADE_219_220_CAPABILITIES
-});
-// Preview 24 shipped the same version with two actual runtime identities.
-// SHA-verified published macOS/Linux packages match the canonical tag; the
-// actual Windows installer contains CRLF in all sixteen sidecar files. Treat
-// both exact manifests separately; never convert or guess installed bytes.
 const UPGRADE_223_CAPABILITIES=Object.freeze([...UPGRADE_219_220_CAPABILITIES,"primary.queueMove","primary.queueMutationReceipt"].sort());
-const PRIOR_223=Object.freeze({
-  version:"2.0.23",sourceRevision:"0548c67d69b4138b20a7b9ae8c3188d16c09b24a",
-  runtime:"ebfeebec23e3558cf3279ea9f1dd9865469a5de0fe1aef31c6ea633942304c82",
-  packageVariant:"canonical-mac-linux",
-  manifest:Object.freeze({
-    "backend.cjs":"6b5f8beaf30053734da0fe959884f8584c7444cc4685b82baa70e647bff06e13",
-    "bots.cjs":"9449af89354f439ab1692af4239df2f94fa6b68b4014888a0f774cf6e0017b34",
-    "cli.cjs":"91265bcdb63d34005006bf38447ad3b60109bbf7d078c6fbdc3ef3890314fa71",
-    "daemon.cjs":"17e9d85eb14d6f94b5be8fad2708b43304ee347d9a8eac3e638c087fefba0abb",
-    "daemon-client.cjs":"31d9f28079c0c722f9804bc9ad260d1deefd1977b8155511e12ba8efe4387cc4",
-    "delegations.cjs":"da83e1662187bb77647425794703e6430ba75fdb7a724104d7313fb078ea53fa",
-    "local.cjs":"25271b5174493ad5d648d30479b69d5df4ce04403c70796ceaf1d1bdd38921b9",
-    "service.cjs":"561f1c60aed762bc98c3c261375a10b28fbbf124815a9bb39948a31b8e211fcf",
-    "memory.cjs":"569351ee9074a512e785dddbcc679d5193d6ec959cb3fc9d90d7c4c2ca94c68c",
-    "peers.cjs":"9a59b96eee7a13f54ef091ff0c1c57a4ab8060100cced392b3b172b2cf4293f9",
-    "server-identity.cjs":"744485569ade8e4d7d3782aca583567211afbd9054a827f6bc4f2f394331abd7",
-    "remote-channel.cjs":"fa0487c9324039166ab530fddac571290c0924c22c59f85171fc32c4b1010baa",
-    "worker.py":"634e23eccb6b785bf3f9382a88b434c6b19ba5c3d86a9cd96c3bf0703ad12e2c",
-    "remote-daemon.cjs":"ac000871c7ffdacbd9841fca9fca7768a8d92a7f08ad3cf556adac191e8cf2e8",
-    "remote-bootstrap.py":"6ee6f14a5e1334680c64d9318e8c10d74cec813afd65b85ccfe9fae2aeb4e454",
-    "nodes.cjs":"6d457003fe856a01e7eeec9bba2ec4a619cb514c9a2b26d98aeb91505f1ee406",
-  }),capabilities:UPGRADE_223_CAPABILITIES
-});
-const PRIOR_223_WINDOWS=Object.freeze({
-  version:"2.0.23",sourceRevision:"0548c67d69b4138b20a7b9ae8c3188d16c09b24a",
-  runtime:"2cd24b88b409b0b60dc366d7e6792d7823899a4bcc952020dd702a150ebc4511",
-  packageVariant:"windows-crlf",packageSha256:"87777ae9203cf64b3a9d4f57228c29304fed9dfa02f477470bd00e3fcc523575",
-  manifest:Object.freeze({
-    "backend.cjs":"173ceccf25fd0e87b2bcd943c3c8bbcc0b154afd87c8f22dfe44af8f5aae062d",
-    "bots.cjs":"b4464dbe682dc2ae7036cb1f2afdc411768659114274c0097c7793a6ed01933e",
-    "cli.cjs":"4e228da384d887a1fbfbc84425afe38c7ff243a5b862e977fe843779e7ba2fbe",
-    "daemon.cjs":"31ed4e16c350a4ea55b7f970bedab3a15197ef904fff51fc304e84c97c0799cb",
-    "daemon-client.cjs":"9b032a24c9d9c6be67990567b927f5dfb7524c30ee614f3e9c873575bd818644",
-    "delegations.cjs":"3399832e06d8a3e832ab97c1144219c68e40d221d71a2faf13383bcd003511c3",
-    "local.cjs":"840b451de6d49ae5ce31bf9f17f155bf37792cacf00f11b34001211110b34bae",
-    "service.cjs":"25e395f7a2905430a08f51e7e03c2eb76f7ec3520101d3ac7c5c75c4604f4699",
-    "memory.cjs":"c49f7326e5017f9ebbbaebaedb8b46bcb6ab55fdcdc6e04bef457fbd7d9b0e32",
-    "peers.cjs":"93024bfa96a2b66707bf025a0fdbf8daa86a42f48877e20b255333f7291ad8b7",
-    "server-identity.cjs":"3a36ca0e339522f759122f5391f079b1cea7ddb661c3f8f437796a20e12d60a9",
-    "remote-channel.cjs":"02ca1505e08030c429dbc9dc78ff4670178d831793a99886c959ffa1a2397523",
-    "worker.py":"214e0da4598608b234e8adf35e70000e00ebe35de989a382eeaa9d57697368a8",
-    "remote-daemon.cjs":"92977722a92e02d21104aed04f3e03ca3362a7660b6d4fcdd8c19ddedaa9d7d6",
-    "remote-bootstrap.py":"a9ce23a22ebdd067855e0d0273100dc3ac5b87c01a3e4929d8885d67a5921d8a",
-    "nodes.cjs":"5765485c11649dbdf3df1f8bd9844287a2cc2b55bc4f1168e5f62063b2b2917e",
-  }),capabilities:UPGRADE_223_CAPABILITIES
-});
-const KNOWN_UPGRADE_RELEASES=Object.freeze([PRIOR_218,PRIOR_219,PRIOR_220,PRIOR_221,PRIOR_222,PRIOR_223,PRIOR_223_WINDOWS]);
+const R0=H("LINYoulr4hxnbW8QBx8QrU9ltPIfU3qSVNhjlQCIYLI");
+const PRIOR_218=Object.freeze({version:"2.0.18",runtime:R0,manifest:M({},[
+    [0,"Ud8VTQ0Zxd4Rh1csM0auGg-ydf16c8NZBYW3RZ7mQQs"],
+    [1,"lEmviTVPQ5qxaSr0I53y-U-mtotAFIiKD3dM9uABezQ"],
+    [2,"ehgrdWTzpNDRG_PbBWjbObhd6CwiQcHqUGQPk6if0Gw"],
+    [3,"isV3F6uivpPOrdzXbQxpLVphT_4isl97VmQDZPrW1qg"],
+    [4,"Usp5AMcSgZ0FtGGK9cQyFq6ZfaWSL6x34UjsZvoSUTM"],
+    [5,"2oPhZiGHu3dkdCV5RwPmQwunX9t6ckEE1zE_sHjqU_o"],
+    [6,"JScbUXRJOtXWSNMEebadXfTOBEA8cHls6vHRvdOJIbk"],
+    [7,"a6C-2lgg-EZBPkHzccvyHNE6HfLznHNAAzr6MkzuQMc"],
+    [8,"VpNR7pB0pRLnhd3bzGedUZPW7JWcs_ydkNfEwsqUxow"],
+    [9,"5ldIyvo9cr97PJB91XX8tnQM5F4fx2d_2xCRP-k9aus"],
+    [10,"0xOMOLrka2gjV1tpaIZ3Uxv_PyFAQ4p8oJ2KRq5pEto"],
+    [11,"8FmmxZfnJqHI3HcC1WZx4nsd5dvkxxTA6QFxFhDblcQ"],
+    [12,"Y04j7MtreFvz-TgqiLQ0xrGbpcPYapzZbDvwcDrRLiw"],
+    [13,"-biPO7NYFcdJ4N2w2YEIZM3dbMt8Ynm9WZ46k5pZPr8"],
+    [14,"GAiay20Q10RzOeZakYy_UzIpLG0wGJ1BxoqGgoDEsu0"],
+    [15,"bUVwA_6FagHn7uybui7EphnLUUyaKybZiuuRUF8e5AY"],
+  ],R0),capabilities:LEGACY_218_CAPS});
+const R1=H("OY6vj_udPWW307Y7PTw3WpDRSnOipZ5Yq5jSRQfLEZg");
+const PRIOR_219=Object.freeze({version:"2.0.19",sourceRevision:"f63730d58b477d97e971bc958d40fba061210755",runtime:R1,manifest:M(PRIOR_218.manifest,[
+    [0,"3pGR-Zo9rAGB462mN4HN64qANaB-tDAX2fpjuI7eMWw"],
+    [2,"5xcHoewo2nlqiOKFykgB8PwFLUAXzNmN4bkhU_myr34"],
+    [3,"Wq7qn5S9dL4Vko8ZI5_SOhhHUpihXJWOr5vI35xrir0"],
+    [7,"Xv76ZAx--Cvc6qp4ZheQa8oLCOgOi-DFYQK073SIsv8"],
+    [9,"mlm5bu56E_VO8JH_DBxXpKuAYBAMztOSs7Fyss9Ck_k"],
+    [10,"xBC61BwqlB9Dk9u5wUCd0nOkp_YTXbUXxmH-CRczL_E"],
+    [11,"P2KXZHzJJTkQIdEyUXu-uvtd_uts0ln-WhK1wAQbX9M"],
+    [13,"CycBQhq2QsWSZRmskSXw440iVCkmVGWS2serQr-EjZA"],
+  ],R1),capabilities:UPGRADE_219_220_CAPABILITIES});
+const R2=H("15ZBZzDiK7Q0wSDpPz_6i9z_Oiy3XB-bvLpGmkoK79g");
+const PRIOR_220=Object.freeze({version:"2.0.20",sourceRevision:"f1cd9cf34c26e5388ae241cf0ac2bbdd2ab1aa02",runtime:R2,manifest:M(PRIOR_219.manifest,[
+    [3,"F-nYXrFNb5S1vo-tJwi0MwTuNH2ajqw-Y4wIf--6Crs"],
+    [4,"MdnygHnAxyL5gEvJrSYNHe79GXe4FVUR4Suo7-Q4fMQ"],
+    [7,"Io8IXXaT1w2Hv8Mun0t8hRQ9ClCRP4b-7K4O8DSl0og"],
+  ],R2),capabilities:UPGRADE_219_220_CAPABILITIES});
+const R3=H("cdLl3ORNdzYFS-zk-thb0ziQ9cHx3Eo4WJuEbYFT8Mg");
+const PRIOR_221=Object.freeze({version:"2.0.21",sourceRevision:"3cc670415e28fec4700f5dc6589136df45fe9603",runtime:R3,manifest:M(PRIOR_220.manifest,[
+    [7,"ocv8oUuYXqeDCdAAcraF3uGw-6VP6qGZ8WL2vMPFJNQ"],
+  ],R3),capabilities:UPGRADE_219_220_CAPABILITIES});
+const R4=H("98KkbO4GUGEdYRT2yo8uGFfridxvdI1dRCrVfg1zEVA");
+const PRIOR_222=Object.freeze({version:"2.0.22",sourceRevision:"c75931d66e8c469fba3e359abcf010123cc873ea",runtime:R4,manifest:M(PRIOR_221.manifest,[
+    [0,"Wc5ira0X_C01helU9ayE8NdnBdoxxm9Z3mI7vRRP6mI"],
+    [11,"6ZUthHi6YUoVwMmgxmyjiG5mOofqp-rkpp3lacyHGk8"],
+    [13,"6REKsKPjITQTDhnOMpurOwxAEkM6loTOVwVk6bSrHb0"],
+    [14,"IhzS1V4edxeN3jjWDMQKNVaTtJqKe24t_lNKGguw060"],
+  ],R4),capabilities:UPGRADE_219_220_CAPABILITIES});
+const R5=H("6_7r7CPjVYzzJ56p8d2YZUaaXeD-Gu8xxupjOUIwTII");
+const PRIOR_223=Object.freeze({version:"2.0.23",sourceRevision:"0548c67d69b4138b20a7b9ae8c3188d16c09b24a",runtime:R5,packageVariant:"canonical-mac-linux",manifest:M(PRIOR_222.manifest,[
+    [0,"a1-L6vMAU3NNoP6VmIT4WEx0RMxGhbgrqnDmR7_wbhM"],
+    [2,"kSZbzbY9NABQBr84RHrTtgEJu_fQeMb73D7ziQMU-nE"],
+    [7,"Vh8cYK7XYryYw8JhN1oQso-78SSBWpuzmUijG44hH88"],
+    [10,"dESFVprejk19N4KspYNWchGvvZBUqCf2vE8vOUMxq9c"],
+    [11,"-gSHyTJAORZqtTD92sVxKQwJJMIsWfhRcfwyxLEBC6o"],
+    [13,"rAAIccf_2svZhB_Kn8p3aKjZKn8IrTz1Vq2sGR6M8ug"],
+    [14,"bubxSl4TNGgMZNkxjowQ10zsgTr9Zbhcz-n64q605FQ"],
+  ],R5),capabilities:UPGRADE_223_CAPABILITIES});
+const R6=H("LNJLiLQJsLYNw2bX5nkteCOJmkvMlSAg3XAqFQ68RRE");
+const PRIOR_223_WINDOWS=Object.freeze({version:"2.0.23",sourceRevision:"0548c67d69b4138b20a7b9ae8c3188d16c09b24a",runtime:R6,packageVariant:"windows-crlf",packageSha256:H("h3d66SA89ks6nU9XIowpME_tnfoC9HdHC9AOP8xSNXU"),manifest:M(PRIOR_223.manifest,[
+    [0,"FzzszyX9DoeyvNlDw8i7zAsVSv2HyPIt_kSvj1quBi0"],
+    [1,"tEZNvmgtwq5wNssfKv3EEXaGWRFCdMAJfHeTpu0Bkz4"],
+    [2,"TiKNo4TYh6H7-8hEJa_jjH_yQ6W4Yul3_oQ3eee6L74"],
+    [3,"Me1OFsNQpOpVt_lwvtqzoVGX75BP_1H8ME6EyXwHmcs"],
+    [4,"mwMqJMnZxr5nmQVnuSf137dSTDDuYU8-nIc1db2BhkQ"],
+    [5,"M5mDLgbYo-gyq5fBFEIZxo5A0iHXGi-vEzg7zQA1EcM"],
+    [6,"hAtFHebUmuXOMb-fF_FVvzd5LKzwDxGzQAEhERCzS64"],
+    [7,"JeOV96KQVDCgj1Hn4Dwut29-w1IBAdOsfFx1xGBPRpk"],
+    [8,"xJ9zJuUBf567uuuu24tGvLarVf3NxuBL70V_vX2bDjI"],
+    [9,"kwJL-paitmcHvwJaD9v42qhqQvSId-ILJVMz9yka2Lc"],
+    [10,"OjbKDjOVIvdZEi9TkfB5sc6n3bZhw_j0N3lqIOEtYKk"],
+    [11,"AsoVBeCAMMQp28nceP9GcBeNgxeTqZiGyVn_oaI5dSM"],
+    [12,"IU4NpFmGCLI06K3zXnAADgDr413piaOC7qqdV2lzaKg"],
+    [13,"kpd3IqkuAtIRBK7QTz4DyjNip2YLbU_N2MGd3tqp19Y"],
+    [14,"qc4joi690GeFXg0CcxANw6xbh8AaPkkp2IhdZ6WSHYo"],
+    [15,"V2VIXBFknb3z3x-L2YRCh6LMK1W8TxFo5fYgY7KykX4"],
+  ],R6),capabilities:UPGRADE_223_CAPABILITIES});
+const R7=H("zkWc_zyk6fZ9WWpDIKSo45pO4aSlBe49B64DBuW3j9w");
+const PRIOR_224=Object.freeze({version:"2.0.24",sourceRevision:"7643d5c6b1e2470007bf7be2e7e2ee8d2c5ee21d",runtime:R7,manifest:M(PRIOR_223.manifest,[
+    [13,"k3GZgO4-VnHNfJsA04w6tiTFe-oJgL0ligV0KTzlmUY"],
+  ],R7),capabilities:UPGRADE_223_CAPABILITIES});
+const KNOWN_UPGRADE_RELEASES=Object.freeze([PRIOR_218,PRIOR_219,PRIOR_220,PRIOR_221,PRIOR_222,PRIOR_223,PRIOR_223_WINDOWS,PRIOR_224]);
 const knownUpgradeRuntime=runtime=>KNOWN_UPGRADE_RELEASES.find(r=>r.runtime===runtime)||null;
 
 function bundle() {
@@ -496,11 +474,8 @@ function stagedTransfer(method,data,scope,serviceDir){
   return transferStore.actual(root,scope,names,method,data);
 }
 
-function exchange(target, port, payload) {
-  const script = fs.readFileSync(
-    path.join(__dirname, "remote-bootstrap.py"),
-    "utf8",
-  );
+function exchange(target, port, payload, verifiedBootstrap=null) {
+  const script = verifiedBootstrap??fs.readFileSync(path.join(__dirname,"remote-bootstrap.py"),"utf8");
   const [bin, args] = command({ target, port, root: "." }, true, [
     "python3",
     "-c",
@@ -513,7 +488,7 @@ function exchange(target, port, payload) {
       args,
       {
         timeout: payload.method==="upgrade"?105000:35000,
-        maxBuffer: 4 * 1024 * 1024,
+        maxBuffer: payload.method==="managed-proof-attest"?4096:4 * 1024 * 1024,
         windowsHide: true,
       },
       (error, stdout, stderr) => {
@@ -541,6 +516,40 @@ function exchange(target, port, payload) {
     child.stdin.on("error", () => {});
     child.stdin.end(JSON.stringify(payload));
   });
+}
+const stableManifest=Object.freeze({"launcher.py":"62a0e92aa051fb63e9d65175ee77bdd73d55bc170673af9bdf2726a49eb3c08f","lease.cjs":"e168575df42bd0998511b1dcaca22fc56f8c067afb738cb9d1ee48c1999da19f","provenance.cjs":"cd7ab875fdbf55fe34aba7294878d6ce27cbbb59bb6d09b3b1d478dfefc8062f"});
+const stableLauncher="797355c5c0c7a5e5ffc72a69573266717a1cd3a28e06a3e1910b6dbbc5e000d9";
+function managedAssets(){
+  const file=path.join(__dirname,"managed-resources.cjs");let fd;
+  try{fd=fs.openSync(file,fs.constants.O_RDONLY|(fs.constants.O_NOFOLLOW||0)|(fs.constants.O_NONBLOCK||0));}
+  catch{throw Error("Optional verified managed proof resources unavailable");}
+  const loader={exports:{}};try{
+    const st=fs.fstatSync(fd),b=Buffer.alloc(16385),n=fs.readSync(fd,b,0,b.length,null);
+    if(!st.isFile()||st.nlink!==1||n!==st.size||n>16384||sha256(b.subarray(0,n))!=="1906413757330cdc17573bcb8ba70ee17b4c34313a26c0912235b0a963f0d979")throw Error("Managed client loader digest mismatch");
+    new Function("module","exports","require",b.subarray(0,n).toString("utf8"))(loader,loader.exports,require);
+  }finally{fs.closeSync(fd);}
+  const assets=loader.exports.load(__dirname);
+  if(JSON.stringify(assets.manifest)!==JSON.stringify(stableManifest)||assets.launcher!==stableLauncher)
+    throw Error("Managed package differs from independent runtime pins");
+  return assets;
+}
+async function managedProofService(method,target,port,generation){
+  if(!target||!candidateHex(generation)||!["install","status","stop","key"].includes(method))
+    throw Error("Explicit exact managed proof owner scope required");
+  const {files,manifest}=bundle(),{stable,bootstrap}=managedAssets();
+  return exchange(target,port,{method:"managed-proof-"+method,manifest,stableManifest,launcher:stableLauncher,generation,...(method==="install"?{files,stable}:{})},bootstrap);
+}
+async function managedProofAttest(target,port,nodeId,generation){
+  const {service}=require("./service.cjs"),endpoint={target,port,nodeId},pin=service("server.lookup",endpoint);
+  if(!pin||!candidateHex(generation))throw Error("Independently verified existing managed proof node pin and generation required");
+  const {stable,bootstrap}=managedAssets(),proof={exports:{}};
+  new Function("module","exports","require",stable["provenance.cjs"])(proof,proof.exports,require);
+  const approved={launcherProtocol:"uwa-stable-launcher-proof-v1",launcherDigest:stableLauncher,manifest:stableManifest,runtime:runtimeFingerprint(),generation};
+  const challenge=proof.exports.createChallenge(approved,pin);
+  const request={method:"managed-proof-attest",manifest:bundle().manifest,stableManifest,launcher:stableLauncher,generation,challenge:challenge.request};
+  if(Buffer.byteLength(JSON.stringify(request))>4096)throw Error("Managed provenance request exceeds 4KiB");
+  const reply=await exchange(target,port,request,bootstrap);
+  return challenge.verify(reply,service("server.lookup",endpoint));
 }
 async function remoteService(method, target, port, expectedInstallNode = undefined) {
   if (!target) throw Error("SSH target is required");
@@ -740,7 +749,7 @@ module.exports = {
   remoteMaintenance,
   inspectInstalledRuntime,
   knownUpgradeRuntime,
-  remoteService,
+  remoteService,managedProofService,managedProofAttest,
   remoteRpc,
   runtimeManifest:()=>bundle().manifest,
   runtimeFingerprint,

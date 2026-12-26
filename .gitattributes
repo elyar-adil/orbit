@@ -17,3 +17,11 @@ frame-runtime.txt text eol=lf
 /server-identity.cjs text eol=lf
 /service.cjs text eol=lf
 /worker.py text eol=lf
+
+# Exact separately pinned optional managed resources.
+/managed-resources.cjs text eol=lf
+/managed-launcher/bootstrap.py text eol=lf
+/managed-launcher/launcher.py text eol=lf
+/managed-launcher/lease.cjs text eol=lf
+/managed-launcher/provenance.cjs text eol=lf
+/managed-launcher/resource-lock.json text eol=lf

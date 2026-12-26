@@ -45,9 +45,9 @@ jobs:
         run: |
           git fetch --depth 1 origin b8b9f27ce16cf236fa45714e2c53822da18e785d
           UWA_PREVIOUS_GUI=1 bash checks/previous-server-ssh-ci.sh
-      - name: Verify read-only upgrade discovery and matching clients for published releases including both exact Preview24 platform variants; fail closed on prior main
+      - name: Verify read-only upgrade discovery and matching clients for published releases including both exact Preview24 platform variants and verified Preview25; fail closed on prior main
         run: |
-          git fetch --depth 1 origin b8b9f27ce16cf236fa45714e2c53822da18e785d f63730d58b477d97e971bc958d40fba061210755 f1cd9cf34c26e5388ae241cf0ac2bbdd2ab1aa02 3cc670415e28fec4700f5dc6589136df45fe9603 c75931d66e8c469fba3e359abcf010123cc873ea 0548c67d69b4138b20a7b9ae8c3188d16c09b24a 6d23372d5b1c27fd05a8512eae04d75e61369367
+          git fetch --depth 1 origin b8b9f27ce16cf236fa45714e2c53822da18e785d f63730d58b477d97e971bc958d40fba061210755 f1cd9cf34c26e5388ae241cf0ac2bbdd2ab1aa02 3cc670415e28fec4700f5dc6589136df45fe9603 c75931d66e8c469fba3e359abcf010123cc873ea 0548c67d69b4138b20a7b9ae8c3188d16c09b24a 7643d5c6b1e2470007bf7be2e7e2ee8d2c5ee21d 6d23372d5b1c27fd05a8512eae04d75e61369367
           bash checks/upgrade-discovery-ssh-ci.sh
       - run: xvfb-run -a node_modules/.bin/electron --no-sandbox checks/team.cjs
       - run: xvfb-run -a node_modules/.bin/electron --no-sandbox checks/memory-desktop.cjs

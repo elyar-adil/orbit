@@ -419,6 +419,7 @@ function remoteQueueOrder(q){
   }).catch(error=>{throw Error((error.known&&!error.uncertain?"REMOTE_REJECTED: ":"REMOTE_UNCONFIRMED: ")+error.message);});
 }
 function request(q) {
+  if(require("./service.cjs").managedProofLease())throw Error("Managed proof mode: desktop application operations unavailable");
   if(Object.hasOwn(q,"expectedServer")&&!["remoteServerStatus","remotePrimaryCatalog","remotePrimaryView","remotePeerOutbox","remotePeerGet","remoteMaintenanceCandidateStatus","remoteTaskStateHistory","remotePrimaryQueueMove","remotePrimaryQueueMutationReceipt"].includes(q.op))
     throw Error("Expected Server pin is restricted to recovery reads");
   if(q.op==="remoteTaskStateHistory")return remoteTaskHistory(q);
@@ -542,6 +543,7 @@ function request(q) {
   });
 }
 function launch(q, output) {
+  if(require("./service.cjs").managedProofLease())throw Error("Managed proof mode: PTY/provider launch unavailable");
   if (q.agent && !agents.includes(q.agent)) throw Error("未知工具");
   const prompt = q.prompt?.startsWith("-") ? " " + q.prompt : q.prompt;
   const flags = { gemini: ["-i"], opencode: ["--prompt"] };

@@ -22,6 +22,7 @@ mkdir "$temp/old"
 old_revision="$1"
 version="$2"
 variant="${3:-}"
+echo "BEGIN actual historical SSH fixture $version $variant"
 git -C "${UWA_UPGRADE_SOURCE_REPO:-.}" archive "$old_revision" | tar -x -C "$temp/old"
 if [[ -n "$variant" ]]; then
   mkdir "$temp/other"
@@ -159,6 +160,18 @@ const wait=async fn=>{const end=Date.now()+12000;while(Date.now()<end){const x=a
   }
   assert.equal(remote.runtimeFingerprint(descriptor.manifest),prior.runtime);
   assert.deepEqual(before,descriptor.manifest);
+  if(version==="2.0.24"){
+    // Exact previously published P25 remote is not silently enrolled or
+    // converted. Even an explicit restricted managed fresh-install request
+    // refuses this existing unmanaged fixture before publishing any root.
+    const generation=crypto.randomBytes(32).toString("hex");
+    await assert.rejects(remote.managedProofService("install",endpoint.target,null,generation),/requires absent private Uwa root/);
+    assert.deepEqual(snapshot(),before);
+    assert(!fs.existsSync(path.join(dir,"home",".uwa","stable-admission-v1")));
+    assert(!fs.existsSync(path.join(dir,"home",".uwa","stable-launcher-v1")));
+    const still=await old("server.status",{});assert.equal(still.runtime,prior.runtime);assert.equal(still.active,0);
+    console.log("PASS exact published P25 unmanaged remote refuses explicit restricted fresh install; no conversion");
+  }
   const frames=channel.stats.requests;
   await assert.rejects(backend.request({...endpoint,op:"remotePrimaryCatalog"}),/runtime|version|integrity/i);
   assert.equal(channel.stats.requests,frames,"normal application remains closed");
@@ -170,7 +183,7 @@ const wait=async fn=>{const end=Date.now()+12000;while(Date.now()<end){const x=a
   const {matchingOldClient,openMatchingOldClient}=await import("./ssh-connect.js");
   const health=await backend.request({...endpoint,op:"remoteServerStatus"}),state={...health,upgradeObservation:report};
   const release=matchingOldClient(endpoint,state);
-  assert.equal(release.tag,"v"+version+"-preview."+({"2.0.18":19,"2.0.19":20,"2.0.20":21,"2.0.21":22,"2.0.22":23,"2.0.23":24}[version]));
+  assert.equal(release.tag,"v"+version+"-preview."+({"2.0.18":19,"2.0.19":20,"2.0.20":21,"2.0.21":22,"2.0.22":23,"2.0.23":24,"2.0.24":25}[version]));
   const opened=[],open=(...a)=>opened.push(a);
   if(variant){
     assert.equal(release.variant,variant);
@@ -226,7 +239,7 @@ const wait=async fn=>{const end=Date.now()+12000;while(Date.now()<end){const x=a
     const sealedDb=sealedDigest();
     const absent=await inspect();assert.equal(absent.admissionSealed,true);assert.equal(absent.candidate.state,"absent");
     assert.equal(sealedDigest(),sealedDb,"read-only inspection preserves sealed SQLite bytes");
-    if(["2.0.20","2.0.21","2.0.22","2.0.23"].includes(version)){
+    if(["2.0.20","2.0.21","2.0.22","2.0.23","2.0.24"].includes(version)){
       // Explicit fixture-only owner stage through the OLD supported protocol,
       // never through inspection or Connect. The synthetic candidate cannot
       // be treated as trusted source and must not run its execution sentinel.
@@ -280,12 +293,20 @@ const wait=async fn=>{const end=Date.now()+12000;while(Date.now()<end){const x=a
   assert.equal(keyAfter.fingerprint,keyBefore.fingerprint);
   assert(!fs.existsSync(path.join(dir,"home",".uwa","remote-upgrade.json")));
   assert(!fs.existsSync(path.join(dir,"home",".uwa","remote-runtime.previous")));
-  console.log("PASS",version,variant,"actual signed read-only upgrade inspection, wrong key/node + unknown bytes fail before payload, no current fallback, active runtime/key/PID preserved"+(version==="2.0.18"?"":", actual active/unknown blockers and preauthenticated application seal")+(["2.0.20","2.0.21","2.0.22","2.0.23"].includes(version)?", inactive candidate and tamper status":""));
+  console.log("PASS",version,variant,"actual signed read-only upgrade inspection, wrong key/node + unknown bytes fail before payload, no current fallback, active runtime/key/PID preserved"+(version==="2.0.18"?"":", actual active/unknown blockers and preauthenticated application seal")+(["2.0.20","2.0.21","2.0.22","2.0.23","2.0.24"].includes(version)?", inactive candidate and tamper status":""));
 })().catch(e=>{console.error(e);process.exitCode=1;}).finally(()=>{channel.closeAll();oldChannel.closeAll();});
 NODE
 if [[ -n "$variant" && "${UWA_P24_GUI:-1}" == 1 ]]; then
-  UWA_P24_MATCHING_ROOT="$repo" UWA_P24_MATCHING_VARIANT="$variant" xvfb-run -a node_modules/.bin/electron --no-sandbox checks/p24-matching-desktop.cjs
+  # A printed assertion line is not a completed GUI gate. The owned process
+  # group must exit cleanly before removing its profile or reporting PASS.
+  profile="$temp/p24-gui-profile"
+  mkdir -m 700 "$profile"
+  echo "BEGIN actual Preview24 GUI $variant"
+  UWA_P24_MATCHING_ROOT="$repo" UWA_P24_MATCHING_VARIANT="$variant" UWA_P24_MATCHING_PROFILE="$profile" \
+    timeout --signal=TERM --kill-after=5s 100s xvfb-run -a node_modules/.bin/electron --no-sandbox checks/p24-matching-desktop.cjs
+  echo "PASS actual Electron exact authenticated Preview24 matching platform links only $variant (process exited zero)"
 fi
+echo "END actual historical SSH fixture assertions $version $variant; owner cleanup follows"
 )
 run_case b8b9f27ce16cf236fa45714e2c53822da18e785d 2.0.18
 run_case f63730d58b477d97e971bc958d40fba061210755 2.0.19
@@ -294,4 +315,5 @@ run_case 3cc670415e28fec4700f5dc6589136df45fe9603 2.0.21
 run_case c75931d66e8c469fba3e359abcf010123cc873ea 2.0.22
 run_case 0548c67d69b4138b20a7b9ae8c3188d16c09b24a 2.0.23 canonical-mac-linux
 run_case 0548c67d69b4138b20a7b9ae8c3188d16c09b24a 2.0.23 windows-crlf
+run_case 7643d5c6b1e2470007bf7be2e7e2ee8d2c5ee21d 2.0.24
 run_case 6d23372d5b1c27fd05a8512eae04d75e61369367 baseline-6d23372

@@ -111,18 +111,30 @@ test("upgrade inspection catalogue reconstructs only exact independently known p
     ["2.0.19","398eaf8ffb9d3d65b7d3b63b3d3c375a90d14a73a2a59e58ab98d24507cb1198"],
     ["2.0.20","d796416730e22bb434c120e93f3ffa8bdcff3a2cb75c1f9bbcba469a4a0aefd8"],
     ["2.0.21","71d2e5dce44d7736054bece4fad85bd33890f5c1f1dc4a38589b846d8153f0c8"],
-    ["2.0.22","f7c2a46cee0650611d6114f6ca8f2e1857eb89dc6f748d5d442ad57e0d731150"]
+    ["2.0.22","f7c2a46cee0650611d6114f6ca8f2e1857eb89dc6f748d5d442ad57e0d731150"],
+    ["2.0.23","ebfeebec23e3558cf3279ea9f1dd9865469a5de0fe1aef31c6ea633942304c82"],
+    ["2.0.23","2cd24b88b409b0b60dc366d7e6792d7823899a4bcc952020dd702a150ebc4511"],
+    ["2.0.24","ce459cff3ca4e9f67d596a4320a4a8e39a4ee1a4a505ee3d07ae0306e5b78fdc"]
   ];
   for(const [version,digest] of expected){
     const release=knownUpgradeRuntime(digest);assert.equal(release.version,version);
     assert.equal(runtimeFingerprint(release.manifest),digest);assert.equal(Object.keys(release.manifest).length,16);
     assert(release.capabilities.includes("server.status"));
   }
-  const preview23=knownUpgradeRuntime(expected.at(-1)[1]);
+  const preview23=knownUpgradeRuntime(expected[4][1]);
   assert.equal(preview23.sourceRevision,"c75931d66e8c469fba3e359abcf010123cc873ea");
-  assert.equal(knownUpgradeRuntime(expected.at(-2)[1]).sourceRevision,"3cc670415e28fec4700f5dc6589136df45fe9603");
+  assert.equal(knownUpgradeRuntime(expected[3][1]).sourceRevision,"3cc670415e28fec4700f5dc6589136df45fe9603");
   assert(!preview23.capabilities.includes("primary.queueMove")&&!preview23.capabilities.includes("maintenance.transferBegin"));
-  assert.deepEqual(preview23.capabilities,knownUpgradeRuntime(expected.at(-2)[1]).capabilities);
+  assert.deepEqual(preview23.capabilities,knownUpgradeRuntime(expected[3][1]).capabilities);
+  const preview24=knownUpgradeRuntime(expected[5][1]);
+  assert.equal(preview24.sourceRevision,"0548c67d69b4138b20a7b9ae8c3188d16c09b24a");
+  assert.deepEqual(preview24.capabilities,[...preview23.capabilities,"primary.queueMove","primary.queueMutationReceipt"].sort());
+  assert(!preview24.capabilities.some(name=>name.startsWith("maintenance.transfer")));
+  const windows24=knownUpgradeRuntime(expected[6][1]),preview25=knownUpgradeRuntime(expected[7][1]);
+  assert.equal(windows24.packageVariant,"windows-crlf");assert.equal(preview24.packageVariant,"canonical-mac-linux");
+  assert.equal(preview25.sourceRevision,"7643d5c6b1e2470007bf7be2e7e2ee8d2c5ee21d");
+  assert.deepEqual(windows24.capabilities,preview24.capabilities);assert.deepEqual(preview25.capabilities,preview24.capabilities);
+  assert([windows24,preview25].every(d=>!d.capabilities.some(name=>name.startsWith("maintenance.transfer"))));
   assert.equal(knownUpgradeRuntime("f".repeat(64)),null);
   assert.equal(knownUpgradeRuntime(runtimeFingerprint()),null,"new current runtime is not an older release");
 });
