@@ -17,12 +17,16 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD^^)" = ab371375fa3effeeef5d09279a1e7917821c24c8
-          test "$(git rev-parse HEAD^:)" = e316343a37a894e79f4745e0926262ab0b903082
-          test "$(git rev-parse HEAD^:checks/upgrade-discovery-ssh-ci.sh)" = a80f5aa607f8ddafe424a16db538968a3bacbaf7
-          test "$(git rev-parse HEAD^:checks/fixture-db-transaction.cjs)" = 3f90473116e583e3b3303597c9ab1720cb53ff6c
-          test "$(git diff --name-only HEAD^^ HEAD^)" = checks/upgrade-discovery-ssh-ci.sh
-          test "$(git diff --name-only HEAD^ HEAD)" = .github/workflows/validate-p27-fixture-lock.yml
+          test "$(git rev-parse HEAD^1)" = a1fcfac203b4ff940b927e371a26808c7ec6cd49
+          test "$(git rev-parse HEAD^2^)" = ab371375fa3effeeef5d09279a1e7917821c24c8
+          test "$(git rev-parse HEAD^2:)" = 1cc740dd6888604a1eba14bb22d44a719c4a2ddb
+          test "$(git rev-parse HEAD^2:checks/upgrade-discovery-ssh-ci.sh)" = a80f5aa607f8ddafe424a16db538968a3bacbaf7
+          test "$(git rev-parse HEAD^2:checks/fixture-db-transaction.cjs)" = 3f90473116e583e3b3303597c9ab1720cb53ff6c
+          test "$(git rev-parse HEAD^2:checks/enrolled-transfer-local.test.cjs)" = d2aad9fcf2974e85c1f18b46b30773d90cae066f
+          test "$(git diff --name-only HEAD^2^ HEAD^2)" = "$(printf '%s\n' checks/enrolled-transfer-local.test.cjs checks/upgrade-discovery-ssh-ci.sh)"
+          node --check checks/enrolled-transfer-local.test.cjs
+          test "$(git diff --name-only HEAD^2 HEAD)" = .github/workflows/validate-p27-fixture-lock.yml
+          test "$(git diff --name-only HEAD^1 HEAD)" = "$(printf '%s\n' .github/workflows/validate-p27-fixture-lock.yml checks/enrolled-transfer-local.test.cjs)"
           bash -n checks/upgrade-discovery-ssh-ci.sh
       - uses: actions/setup-node@v4
         with:
@@ -61,6 +65,33 @@ jobs:
             console.log("PASS persistent actual SQLite lock fails closed after bounded",Math.round(timeoutMs),"ms; no task row changed, no swallow/retry");
            }finally{if(hold){hold.p.kill();await hold.done.catch(()=>{});}fs.rmSync(dir,{recursive:true,force:true});}
           })().catch(e=>{console.error(e);process.exitCode=1});
+          NODE
+      - name: Actual disposable SQLite holder COMMIT contention and deterministic early child exit
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --disable-warning=ExperimentalWarning <<'NODE'
+          const assert=require("node:assert/strict"),{DatabaseSync}=require("node:sqlite"),{spawn}=require("node:child_process"),fs=require("node:fs"),os=require("node:os"),path=require("node:path"),{performance}=require("node:perf_hooks");
+          const dir=fs.mkdtempSync(path.join(os.tmpdir(),"uwa-fixture-commit-lock-")),file=path.join(dir,"state.sqlite"),children=[];
+          const child=(code,args)=>{const p=spawn(process.execPath,["-e",code,...args],{stdio:["ignore","ignore","inherit","ipc"]});children.push(p);return p;};
+          function message(p){return new Promise((resolve,reject)=>{const clean=()=>{p.off("message",onMessage);p.off("error",onError);p.off("exit",onExit);p.off("disconnect",onDisconnect);};const onMessage=x=>{clean();resolve(x)},onError=e=>{clean();reject(e)},onExit=(code,signal)=>onError(Error(`Fixture child exited ${code}/${signal} before expected message`)),onDisconnect=()=>onError(Error("Fixture child disconnected before expected message"));p.once("message",onMessage);p.once("error",onError);p.once("exit",onExit);p.once("disconnect",onDisconnect);if(p.exitCode!==null||p.signalCode!==null||!p.connected)onError(Error("Fixture child already exited/disconnected"));});}
+          const holderCode=`const {DatabaseSync}=require("node:sqlite");const d=new DatabaseSync(process.argv[1]);d.exec("PRAGMA busy_timeout="+process.argv[2]);d.exec("BEGIN IMMEDIATE");d.prepare("INSERT INTO fixture VALUES(?)").run(process.argv[3]);process.send("locked");process.once("message",()=>{try{d.exec("COMMIT");d.close();process.send("released");process.disconnect()}catch(e){d.exec("ROLLBACK");d.close();process.send({error:e.message});process.disconnect()}});`;
+          const readerCode=`const {DatabaseSync}=require("node:sqlite");const d=new DatabaseSync(process.argv[1]);d.exec("BEGIN");d.prepare("SELECT * FROM fixture").all();process.send("reading");process.once("message",()=>{setTimeout(()=>{d.exec("COMMIT");d.close();process.send("released");process.disconnect()},Number(process.argv[2]))});`;
+          const read=()=>{const d=new DatabaseSync(file);try{return d.prepare("SELECT id FROM fixture ORDER BY id").all().map(x=>x.id)}finally{d.close()}};
+          (async()=>{try{
+           const db=new DatabaseSync(file);db.exec("CREATE TABLE fixture(id TEXT PRIMARY KEY)");db.close();
+           let holder=child(holderCode,[file,"0","old"]);assert.equal(await message(holder),"locked");
+           let reader=child(readerCode,[file,"0"]);assert.equal(await message(reader),"reading");
+           const oldResult=message(holder);holder.send("release");const old=await oldResult;assert.match(old.error,/database is locked/);
+           const released=message(reader);reader.send("release");assert.equal(await released,"released");assert.deepEqual(read(),[]);
+           console.log("PASS actual old holder COMMIT busy_timeout=0 fails against real competing SQLite read lock, no row committed");
+           holder=child(holderCode,[file,"5000","fixed"]);assert.equal(await message(holder),"locked");
+           reader=child(readerCode,[file,"650"]);assert.equal(await message(reader),"reading");
+           const fixedResult=message(holder),readerResult=message(reader),started=performance.now();reader.send("release");holder.send("release");
+           assert.equal(await fixedResult,"released");assert.equal(await readerResult,"released");assert.deepEqual(read(),["fixed"]);
+           console.log("PASS actual holder COMMIT busy_timeout=5000 survives same real read lock",Math.round(performance.now()-started),"ms; exactly one committed row");
+           const early=child("process.exit(7)",[]);await assert.rejects(message(early),/exited|disconnected/);console.log("PASS child early exit rejects expected IPC rather than parent timeout");
+          }finally{for(const p of children)if(p.exitCode===null)p.kill();fs.rmSync(dir,{recursive:true,force:true});}})().catch(e=>{console.error(e);process.exitCode=1});
           NODE
   existing-main-gates:
     needs: integrity-and-contention
