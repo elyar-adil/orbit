@@ -109,9 +109,10 @@ function modal(title, fields, run) {
   form.querySelector("h3").textContent = title;
   box.replaceChildren();
   form.querySelector("p").textContent = "";
-  for (let [key, label, value] of fields) {
+  for (let [key, label, value, type] of fields) {
     el("small", box, label);
-    const inp = el("input", box);
+    const inp = el(type==="textarea"?"textarea":"input", box);
+    if(type==="textarea")inp.rows=4;
     inp.name = key;
     inp.value = value || "";
     inp.required = !["port", "memory", "model", "role"].includes(key);
@@ -2244,7 +2245,7 @@ function openRemotePrimary(p,bot,sessionId=bot.primaryId){
   const actions=row(footer,"remote-primary-actions");
   const detail=small(actions,isTask?"远端持久队列 · 独立上下文":"远端持久队列 · 唯一主会话");
   el("b",actions);
-  const retryOrder=btn(actions,"rotate-cw","核对排序",()=>void queueOrder(null,null,null,true));retryOrder.hidden=true;
+  const retryOrder=btn(actions,"rotate-cw","核对队列",()=>void queueOrder(null,null,null,true));retryOrder.hidden=true;
   const retryWithdraw=btn(actions,"rotate-cw","核对撤回",()=>void queueAction("Withdraw",{id:persisted.withdraw.id},true));retryWithdraw.hidden=true;
   const retry=btn(actions,"rotate-cw","核对同一请求",()=>void submit(true));retry.hidden=true;
   const send=btn(actions,"arrow-up","发送",()=>void submit(false));send.disabled=true;
@@ -2255,8 +2256,8 @@ function openRemotePrimary(p,bot,sessionId=bot.primaryId){
     if(raw){
       persisted=JSON.parse(raw);
       if(typeof persisted.draft!=="string"||!Array.isArray(persisted.restored)||(persisted.intent&&(!persisted.intent.binding||typeof persisted.intent.key!=="string"))||
-        (persisted.order&&(!persisted.order.binding||!persisted.order.proof||!["requestKey","queueId","anchorId"].every(k=>typeof persisted.order[k]==="string")||
-          !Number.isSafeInteger(persisted.order.expectedRevision)||!["before","after"].includes(persisted.order.position))))throw Error("Invalid stored remote draft");
+        (persisted.order&&(!persisted.order.binding||!persisted.order.proof||!["requestKey","queueId"].every(k=>typeof persisted.order[k]==="string")||
+          !Number.isSafeInteger(persisted.order.expectedRevision)||(persisted.order.action!==undefined?(!["edit","delete"].includes(persisted.order.action)||(persisted.order.action==="edit"&&typeof persisted.order.body!=="string")):(typeof persisted.order.anchorId!=="string"||!["before","after"].includes(persisted.order.position))))))throw Error("Invalid stored remote draft");
     }
   }catch(error){storageOk=false;notice("无法读取远端草稿，发送已禁用");}
   input.value=persisted.draft||"";
@@ -2287,7 +2288,7 @@ function openRemotePrimary(p,bot,sessionId=bot.primaryId){
     retry.disabled=!verified||!currentBinding||sending||!storageOk;
     composerLabel.textContent=persisted.intent?"发送确认未完成；仅可核对同一请求，不会生成新的发送。":
       persisted.withdraw?"撤回结果未确认；核对原请求可恢复正文。":
-      persisted.order?"排序未确认；仅核对原操作，不会再次移动消息。":
+      persisted.order?"队列操作未确认；仅核对原操作，不会重复提交。":
       !verified||!currentBinding?"SSH "+label+"未验证，发送已禁用":
       sealed?"节点新准入已封锁，可编辑草稿、查询历史和核对原请求。":
       "消息提交到此节点的持久队列；关闭窗口不会取消已接受的请求。";
@@ -2362,9 +2363,9 @@ function openRemotePrimary(p,bot,sessionId=bot.primaryId){
     }
     finally{sending=false;if(!disposed){controls();paint();}}
   }
-  async function queueOrder(entry,anchor,position,reconcile=false){
+  async function queueOrder(entry,anchor,position,reconcile=false,change=null){
     if(!verified||!pinnedReadReady()||!pinnedProof||!storageOk||sending||refreshing||guard.active||
-      remoteCatalogKey(t.p)!==t.remoteIdentity||t.p.serverSetupPending||!Number.isSafeInteger(queueView?.queueRevision))return;
+      remoteCatalogKey(t.p)!==t.remoteIdentity||t.p.serverSetupPending||!Number.isSafeInteger(queueView?.queueRevision)){if(change)throw Error("队列暂不可操作，请稍后重试。");return;}
     const snapshot=t.remoteSnapshot,scope=t.remoteIdentity,proof={...pinnedProof};
     const valid=()=>!disposed&&remoteCatalogKey(t.p)===scope&&t.remoteIdentity===scope&&
       sameServerProof(currentServerProof(remoteServers.get(serverEndpointKey(t.p))),proof);
@@ -2373,26 +2374,43 @@ function openRemotePrimary(p,bot,sessionId=bot.primaryId){
       if(!intent||!sameServerProof(intent.proof,proof)||remoteCatalogKey({...snapshot,binding:intent.binding})!==scope)return;
     }else{
       if(intent||persisted.intent||persisted.withdraw||serverSealed(t.p)||queueView.admissionSealed||
-        entry?.state!=="pending"||entry.taskId!==null||anchor?.state!=="pending"||anchor.taskId!==null)return;
-      intent={requestKey:"ssh-order:"+crypto.randomUUID(),expectedRevision:queueView.queueRevision,
-        queueId:entry.id,anchorId:anchor.id,position,binding:{...snapshot.binding},proof};
-      if(!save({...persisted,order:intent}))return;
+        entry?.state!=="pending"||entry.taskId!==null||(!change&&(anchor?.state!=="pending"||anchor.taskId!==null))){if(change)throw Error("队列暂不可操作，请刷新后重试。");return;}
+      if(change&&(!queueView.queueChanges||active!==t||queueView.queueRevision!==change.revision||
+        !queueView.queue.some(x=>x.id===entry.id&&x.state==="pending"&&x.taskId===null&&x.body===entry.body)))throw Error("队列已变化，请重新打开操作。");
+      intent={requestKey:(change?"ssh-change:":"ssh-order:")+crypto.randomUUID(),expectedRevision:queueView.queueRevision,
+        queueId:entry.id,...(change?{action:change.action,...(change.action==="edit"?{body:change.body}:{})}:{anchorId:anchor.id,position}),binding:{...snapshot.binding},proof};
+      if(!save({...persisted,order:intent})){if(change)throw Error("无法保存队列操作，未发送。");return;}
     }
     sending=true;controls();
     try{
-      const result=await api({...snapshot,binding:intent.binding},"remotePrimaryQueue"+(reconcile?"MutationReceipt":"Move"),{
+      const result=await api({...snapshot,binding:intent.binding},"remotePrimaryQueue"+(reconcile?"MutationReceipt":intent.action==="edit"?"Edit":intent.action==="delete"?"Delete":"Move"),{
         primaryId:sessionId,botId:bot.id,requestKey:intent.requestKey,expectedRevision:intent.expectedRevision,
-        queueId:intent.queueId,anchorId:intent.anchorId,position:intent.position,expectedServer:proof});
+        queueId:intent.queueId,...(intent.action?{action:intent.action,...(intent.action==="edit"?{body:intent.body}:{})}:{anchorId:intent.anchorId,position:intent.position}),expectedServer:proof});
       if(!valid())return;
-      if(!result){detail.textContent="未找到原排序记录；保留未确认操作，仅可再次核对。";return;}
+      if(!result){detail.textContent="未找到原队列操作记录；保留未确认操作，仅可再次核对。";return;}
       if(persisted.order?.requestKey!==intent.requestKey)return;
-      save({...persisted,order:null});queueNotice("远端队列顺序已确认");
+      save({...persisted,order:null});queueNotice(intent.action==="edit"?"队列消息编辑已确认":intent.action==="delete"?"队列消息删除已确认":"远端队列顺序已确认");
       void t.refresh();
     }catch(error){
       if(!valid())return;
-      if(!reconcile&&String(error.message||error).includes("REMOTE_REJECTED:"))save({...persisted,order:null});
+      if(!reconcile&&String(error.message||error).includes("REMOTE_REJECTED:")){save({...persisted,order:null});if(change){void t.refresh();throw error;}}
       notice(error);void t.refresh();
     }finally{sending=false;if(!disposed){controls();paint();}}
+  }
+  function editRemoteQueued(entry){
+    if(entry.clipped||!queueView?.queueChanges)return;
+    const revision=queueView.queueRevision;
+    modal("编辑待发送消息",[["body","消息",entry.body,"textarea"]],async({body})=>{
+      if(!body.trim()||new TextEncoder().encode(body).length>16384)throw Error("消息必须为 1–16384 字节");
+      if(body===entry.body)return;
+      await queueOrder(entry,null,null,false,{action:"edit",body,revision});
+    });
+  }
+  async function deleteRemoteQueued(entry){
+    const revision=queueView?.queueRevision;
+    if(await confirmOwner("删除这条尚未开始的队列消息？不会恢复到草稿。")){
+      try{await queueOrder(entry,null,null,false,{action:"delete",revision});}catch(error){notice(error);}
+    }
   }
   // This is an explicit read-only disclosure, not a new send/stop/retry.
   // Keep it independent of the polled log DOM and discard stale replies.
@@ -2512,6 +2530,11 @@ function openRemotePrimary(p,bot,sessionId=bot.primaryId){
         move("chevron-up","上移","up",eligible(items[i-1])?items[i-1]:null,"before");
         move("chevron-down","下移","down",eligible(items[i+1])?items[i+1]:null,"after");
         if(first<i)move("arrow-up-to-line","优先下一条用户消息","next",items[first],"before");
+        if(view.queueChanges===true){
+          const change=(glyph,label,action,callback,disabled=false)=>{const b=btn(line,glyph,"",callback);b.dataset.remoteOrder=action;b.dataset.unavailable=String(disabled);b.disabled=disabled;b.setAttribute("aria-label",label);b.title=label;};
+          change("pencil","编辑队列消息","edit",()=>editRemoteQueued(entry),entry.clipped===true);
+          change("trash-2","删除队列消息（不恢复草稿）","delete",()=>void deleteRemoteQueued(entry));
+        }
       }
       if(["pending","blocked"].includes(entry.state))btn(line,"x","撤回",()=>void queueAction("Withdraw",entry));
       if(entry.state==="running")btn(line,"square","停止",()=>void queueAction("Stop",entry));

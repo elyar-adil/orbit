@@ -423,6 +423,14 @@ dialog {
 #fields > .row {
   font-size: 12px;
 }
+#fields textarea {
+  border: 1px solid var(--edge, #393942);
+  border-radius: 9px;
+  background: var(--base, #16171c);
+  padding: 10px;
+  margin: 5px 0 10px;
+  resize: vertical;
+}
 #team {
   --chat-inset: 22px;
   padding: 0 var(--chat-inset) 20px;

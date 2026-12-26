@@ -137,6 +137,9 @@ const assertCliFails=(fn,re)=>assert.throws(fn,e=>re.test(e.stdout?.toString()||
   const rankReceipt=await backend.request({...rankScope,op:"remotePrimaryQueueMove",expectedServer:bProof,
     requestKey:"ssh-order:remote-peer-fairness",expectedRevision:rankView.queueRevision,queueId:rankC.id,anchorId:rankA.id,position:"before"});
   assert.deepEqual(rankReceipt.orderIds,[peerHold.id,rankC.id,rankA.id]);
+  const edited=await backend.request({...rankScope,op:"remotePrimaryQueueEdit",expectedServer:bProof,
+    requestKey:"ssh-change:peer-fair-edit",action:"edit",expectedRevision:rankReceipt.resultRevision,queueId:rankC.id,body:"PEER_FAIR_OWNER_D"});
+  assert.deepEqual(edited.orderIds,[peerHold.id,edited.replacementId,rankA.id]);
   fs.writeFileSync(path.join(b.binding.root,"incoming-release-PEER"),"go");
 
   channel.closeAll();
@@ -150,8 +153,8 @@ const assertCliFails=(fn,re)=>assert.throws(fn,e=>re.test(e.stdout?.toString()||
   assert.equal(completed.receipt.result,"REPLY_SCOPED_PEER_BODY_FIRST");
   const fairFile=path.join(b.binding.root,"rank-peer-fair-order");
   await wait(()=>fs.existsSync(fairFile)&&fs.readFileSync(fairFile,"utf8").trim().split("\n").length===3);
-  assert.deepEqual(fs.readFileSync(fairFile,"utf8").trim().split("\n"),["SCOPED_PEER_BODY_FIRST","PEER_FAIR_OWNER_C","PEER_FAIR_OWNER_A"]);
-  console.log("PASS actual signed remote peer keeps older inbound priority against changed owner rank on receiver daemon");
+  assert.deepEqual(fs.readFileSync(fairFile,"utf8").trim().split("\n"),["SCOPED_PEER_BODY_FIRST","PEER_FAIR_OWNER_D","PEER_FAIR_OWNER_A"]);
+  console.log("PASS actual signed remote older inbound priority preserved against edited owner replacement at changed rank");
   const inboxAudit=await backend.request({op:"remoteTaskStateHistory",target:b.ssh,root:b.binding.root,binding:b.binding,
     serverRequired:true,expectedServer:bProof,sessionId:b.primaryId,botId:b.botId,taskId:completed.receipt.taskId,before:null});
   assert.deepEqual(inboxAudit.events.map(e=>e.state),["running","completed"]);

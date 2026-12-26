@@ -11,7 +11,7 @@ let finished=false;
 function finish(code,error){
   if(finished)return;finished=true;clearTimeout(deadline);
   if(error)console.error(error);
-  for(const release of ["release-gui-recovery","release-gui-rank"])try{fs.writeFileSync(path.join(f.root,release),"fixture teardown");}catch{}
+  for(const release of ["release-gui-recovery","release-gui-rank","release-gui-change"])try{fs.writeFileSync(path.join(f.root,release),"fixture teardown");}catch{}
   channel.closeAll();fs.rmSync(home,{recursive:true,force:true});app.exit(code);
 }
 const deadline=setTimeout(()=>finish(1,Error("Server enrollment GUI timeout")),150000);
@@ -95,6 +95,38 @@ app.on("browser-window-created",(_,w)=>{
       await wait(`document.querySelector('${pane} .remote-primary-queue').hidden`);
       assert.deepEqual(fs.readFileSync(path.join(f.root,"gui-rank-order"),"utf8").trim().split("\n"),["GUI_RANK_HOLD","GUI_RANK_C","GUI_RANK_A","GUI_RANK_B"]);
       console.log("PASS actual pinned Electron rank Up/Down/Next controls and three exact provider launches");
+      channel.closeAll();process.env.UWA_CHANNEL_CASE="gui-change";
+      await rankSend("GUI_CHANGE_HOLD");await wait(`document.querySelector('${pane} .remote-queue-row[data-state=running]')?.innerText.includes('GUI_CHANGE_HOLD')`);
+      await rankSend("GUI_CHANGE_A");await rankOrder(["GUI_CHANGE_A"]);
+      await rankSend("GUI_CHANGE_B");await rankOrder(["GUI_CHANGE_A","GUI_CHANGE_B"]);
+      const clipped="GUI_CHANGE_CLIPPED_"+"x".repeat(4200);
+      await rankSend(clipped);await wait(`${rankRows}.length===3`);
+      assert(await js(`${rankRows}.find(r=>r.innerText.includes('GUI_CHANGE_CLIPPED'))?.querySelector('[data-remote-order=edit]')?.disabled`));
+      await js(`{const x=document.querySelector(${literal(composer)});x.value="KEEP_DRAFT";x.dispatchEvent(new Event("input",{bubbles:true}));}`);
+      await rankClick("GUI_CHANGE_A","edit");await wait("document.querySelector('#modal textarea[name=body]')&&document.querySelector('dialog').open");
+      assert.equal(await js("document.querySelector('#modal textarea[name=body]').value"),"GUI_CHANGE_A");
+      const edited="GUI_CHANGE_EDITED\n第二行";
+      await js(`document.querySelector('#modal textarea[name=body]').value=${literal(edited)}`);
+      const rankEditButton=`${rankRows}.find(r=>r.innerText.includes('GUI_CHANGE_A'))?.querySelector('[data-remote-order=edit]')`;
+      await wait(`${rankEditButton}&&!${rankEditButton}.disabled`);
+      channel.closeAll();process.env.UWA_CHANNEL_CASE="gui-edit-lost";fs.writeFileSync(path.join(f.dir,"channel-drop-gui-edit-lost"),"drop");
+      await js("document.querySelector('#modal').requestSubmit()");
+      await wait(`document.querySelector('${pane} .remote-primary-composer > small').innerText.includes('队列操作未确认')`);
+      assert(await js(`Object.keys(localStorage).filter(k=>k.startsWith('uwa.remote.primary:')).some(k=>JSON.parse(localStorage[k]).order?.action==='edit')`));
+      await wait(`[...document.querySelectorAll('${pane} .remote-primary-actions button')].some(b=>b.innerText.includes('核对队列')&&!b.disabled)`);
+      await js(`[...document.querySelectorAll('${pane} .remote-primary-actions button')].find(b=>b.innerText.includes('核对队列')).click()`);
+      await wait(`${rankRows}[0].querySelector('span').textContent===${literal(edited)}`);
+      await wait(`!Object.keys(localStorage).filter(k=>k.startsWith('uwa.remote.primary:')).some(k=>JSON.parse(localStorage[k]).order)`);
+      assert.equal(await js(`document.querySelector(${literal(composer)}).value`),"KEEP_DRAFT");
+      await js("void(window.confirm=()=>Promise.resolve(false))");await rankClick("GUI_CHANGE_B","delete");
+      await new Promise(r=>setTimeout(r,150));assert(await js(`${rankRows}.some(r=>r.innerText.includes('GUI_CHANGE_B'))`));
+      await js("void(window.confirm=()=>Promise.resolve(true))");await rankClick("GUI_CHANGE_B","delete");
+      await wait(`${rankRows}.length===2`);
+      await rankClick("GUI_CHANGE_CLIPPED","delete");await wait(`${rankRows}.length===1`);
+      assert.equal(await js(`document.querySelector(${literal(composer)}).value`),"KEEP_DRAFT");
+      fs.writeFileSync(path.join(f.root,"release-gui-change"),"go");await wait(`document.querySelector('${pane} .remote-primary-queue').hidden`);
+      assert.deepEqual(fs.readFileSync(path.join(f.root,"gui-change-order"),"utf8").trim().split("\n"),["GUI_CHANGE_HOLD","GUI_CHANGE_EDITED"]);
+      console.log("PASS actual pinned Electron remote multiline edit dropped ACK read-only reconciliation, clipped Edit disabled, confirmed Delete never restores draft");
       channel.closeAll();process.env.UWA_CHANNEL_CASE="gui-recovery-unknown";
       await js(`{const x=document.querySelector(${literal(composer)});x.value="GUI_RECOVER_HOLD";x.dispatchEvent(new Event("input",{bubbles:true}));}`);
       await wait(`!document.querySelector(${literal(send)}).disabled`);

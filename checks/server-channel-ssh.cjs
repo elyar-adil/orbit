@@ -125,6 +125,37 @@ const nothingSent=scenario=>{
   await assert.rejects(call("remotePrimaryQueueMutationReceipt",{...lostArgs,position:"after"}),/key reused/);
   assert.equal(await call("remotePrimaryQueueMutationReceipt",{...lostArgs,requestKey:"ssh-order:missing"}),null);
   console.log("PASS two independently proved SSH owner channels: exactly one queue CAS, immutable rows, dropped-ACK read-only reconciliation");
+  // The same real held provider isolates concurrent Edit/Delete CAS and lost
+  // mutation ACKs from scheduling. Only the edited replacement may execute.
+  caseName("change-setup");
+  const put=marker=>call("remotePrimaryEnqueue",{primaryId:f.primaryId,botId:f.botId,body:"CHANGE_FIXTURE_"+marker,requestKey:"change-fixture-"+marker});
+  const raceRow=await put("RACE"),editRow=await put("OLD"),deleteRow=await put("DELETE"),cv=await rankView();assert.equal(cv.queueChanges,true);
+  const H=v=>require("node:crypto").createHash("sha256").update(v).digest("hex"),body="CHANGE_FIXTURE_EDITED";
+  const mutation=(action,key,queueId,expectedRevision,body)=>({...rankScope,action,key,queueId,expectedRevision,...(action==="edit"?{body,bodyDigest:H(body)}:{})});
+  channel.closeAll();caseName("change-race");
+  const ce=mutation("edit","ssh-change:race-edit",raceRow.id,cv.queueRevision,"CHANGE_FIXTURE_RACE_EDIT"),cd=mutation("delete","ssh-change:race-delete",raceRow.id,cv.queueRevision);
+  const changes=await Promise.allSettled([rq1.request(pin,"primary.queueEdit",ce),rq2.request(pin,"primary.queueDelete",cd)]);
+  assert.equal(changes.filter(r=>r.status==="fulfilled").length,1);assert.match(changes.find(r=>r.status==="rejected").reason.message,/changed/);
+  assert.equal(count("change-race","proof"),2);assert.equal(count("change-race","frame"),2);
+  const won=changes.find(r=>r.status==="fulfilled").value;
+  const args=(action,key,queueId,expectedRevision,body)=>({...guard,primaryId:f.primaryId,botId:f.botId,action,requestKey:key,queueId,expectedRevision,...(action==="edit"?{body}:{})});
+  if(won.replacementId){const latest=await rankView();await call("remotePrimaryQueueDelete",args("delete","ssh-change:clean-race",won.replacementId,latest.queueRevision));}
+  const ev=await rankView(),editArgs=args("edit","ssh-change:lost-edit",editRow.id,ev.queueRevision,body);
+  channel.closeAll();caseName("edit-lost");fs.writeFileSync(path.join(dir,"channel-drop-edit-lost"),"drop");
+  await assert.rejects(call("remotePrimaryQueueEdit",editArgs),/REMOTE_UNCONFIRMED/);assert.equal(count("edit-lost","frame"),1);assert.equal(count("edit-lost","drop"),1);
+  channel.closeAll();caseName("edit-receipt");const editReceipt=await call("remotePrimaryQueueMutationReceipt",editArgs);
+  assert.equal(editReceipt.resultRevision,ev.queueRevision+2);assert.equal(editReceipt.replacementKey,"ssh-replacement:lost-edit");assert(!Object.hasOwn(editReceipt,"body"));
+  assert.deepEqual(editReceipt.orderIds,ev.queue.map(r=>r.id===editRow.id?editReceipt.replacementId:r.id));
+  const oldEdit=await put("OLD");assert.deepEqual([oldEdit.id,oldEdit.body,oldEdit.requestKey,oldEdit.created,oldEdit.state],[editRow.id,editRow.body,editRow.requestKey,editRow.created,"withdrawn"]);
+  await assert.rejects(call("remotePrimaryQueueMutationReceipt",{...editArgs,body:"MISMATCH"}),/key reused/);
+  await assert.rejects(call("remotePrimaryQueueDelete",{...editArgs,action:"delete"}),/key reused/);
+  const dv=await rankView(),delArgs=args("delete","ssh-change:lost-delete",deleteRow.id,dv.queueRevision);
+  channel.closeAll();caseName("delete-lost");fs.writeFileSync(path.join(dir,"channel-drop-delete-lost"),"drop");
+  await assert.rejects(call("remotePrimaryQueueDelete",delArgs),/REMOTE_UNCONFIRMED/);assert.equal(count("delete-lost","frame"),1);assert.equal(count("delete-lost","drop"),1);
+  channel.closeAll();caseName("delete-receipt");const deleteReceipt=await call("remotePrimaryQueueMutationReceipt",delArgs);
+  assert.equal(deleteReceipt.resultRevision,dv.queueRevision+1);assert.deepEqual(deleteReceipt.orderIds,dv.queue.map(r=>r.id).filter(id=>id!==deleteRow.id));
+  const oldDelete=await put("DELETE");assert.deepEqual([oldDelete.id,oldDelete.body,oldDelete.requestKey,oldDelete.created,oldDelete.state],[deleteRow.id,deleteRow.body,deleteRow.requestKey,deleteRow.created,"withdrawn"]);
+  console.log("PASS actual two SSH owner channels edit/delete CAS, immutable tombstones, exact lost-ACK bodyless reads");
   // Disconnect the authenticated transport entirely, not the resident
   // remote daemon. No query or GUI is necessary for task completion.
   channel.closeAll();
@@ -141,6 +172,7 @@ const nothingSent=scenario=>{
   assert.equal(finished.id,found.taskId);
   assert.equal(fs.readFileSync(path.join(f.root,"server-order"),"utf8"),"start\ndone\n");
   await wait(async()=>!(await rankView()).queue.length);
+  assert.equal(fs.readFileSync(path.join(f.root,"change-order"),"utf8"),"CHANGE_FIXTURE_EDITED\n");
   channel.closeAll();caseName("rank-daemon-restart");
   const oldPid=cli("service","status","--ssh","uwa-ci").pid;assert(oldPid);
   cli("service","stop","--ssh","uwa-ci");
@@ -148,6 +180,12 @@ const nothingSent=scenario=>{
   caseName("rank-after-restart");
   assert.deepEqual(await call("remotePrimaryQueueMutationReceipt",lostArgs),rankReceipt);
   assert.equal(count("rank-after-restart","frame"),1);
+  channel.closeAll();caseName("change-after-restart");
+  assert.deepEqual(await call("remotePrimaryQueueMutationReceipt",editArgs),editReceipt);
+  assert.deepEqual(await call("remotePrimaryQueueMutationReceipt",delArgs),deleteReceipt);
+  assert.equal(count("change-after-restart","frame"),2);
+  assert.equal(fs.readFileSync(path.join(f.root,"change-order"),"utf8"),"CHANGE_FIXTURE_EDITED\n");
+  console.log("PASS actual remote daemon restart retains edit and delete receipts; only replacement provider launched once");
   assert.deepEqual(fs.readFileSync(path.join(f.root,"rank-order"),"utf8").trim().split("\n"),expectedOrder);
   console.log("PASS exact rank receipt survives actual SSH daemon restart, no repeated provider launch");
   channel.closeAll();

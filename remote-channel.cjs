@@ -129,11 +129,11 @@ async function dispatch(method,data,node,runtime,channelFingerprint){
       throw Error("Invalid typed remote task history request");
     return service(method,q,{expectedNode:node});
   }
-  if(method==="primary.queueMove"||method==="primary.queueMutationReceipt"){
-    const q=scoped(data,node,["id","botId","key","expectedRevision","queueId","anchorId","position"]);
-    if(![q.id,q.botId,q.key,q.queueId,q.anchorId].every(v=>typeof v==="string"&&v.length>0&&v.length<=160)||
-       !Number.isSafeInteger(q.expectedRevision)||q.expectedRevision<0||!["before","after"].includes(q.position))
-      throw Error("Invalid typed remote queue order request");
+  if(["primary.queueMove","primary.queueEdit","primary.queueDelete","primary.queueMutationReceipt"].includes(method)){
+    const change=Object.hasOwn(data,"action"),edit=data.action==="edit",read=method==="primary.queueMutationReceipt";
+    const q=scoped(data,node,["id","botId","key","expectedRevision","queueId",...(change?["action",...(edit?["bodyDigest",...(!read?["body"]:[])]:[])]:["anchorId","position"])]);
+    if(![q.id,q.botId,q.key,q.queueId,...(!change?[q.anchorId]:[])].every(v=>typeof v==="string"&&v.length>0&&v.length<=160)||
+       !Number.isSafeInteger(q.expectedRevision)||q.expectedRevision<0)throw Error("Invalid typed remote queue mutation request");
     return service(method,q,{expectedNode:node,queueOrderOwner:true});
   }
   const fields=PRIMARY_FIELDS[method],q=scoped(data,node,fields);

@@ -494,7 +494,7 @@ function desktopPrimaryView(db,data,context={}) {
     bot:{id:bot.id,name:bot.name,agent:bot.agent},readOnly:false,canSend:true,
     queue:queue.map(row=>({...queuePublic(row),body:row.body.slice(0,4096),clipped:row.body.length>4096})),
     ...(context.incomingQueueOwner===true&&context.expectedNode===binding.nodeId&&queueOrderReady(db)?
-      {queueRevision:primaryQueueRevision(db,primary.id)}:{}),
+      {queueRevision:primaryQueueRevision(db,primary.id),queueChanges:true}:{}),
     queuePaused:db.prepare("SELECT reason FROM primary_queue_pause WHERE sessionId=?").get(primary.id)?.reason||null,
     ...(context.incomingQueueOwner===true&&context.expectedNode===binding.nodeId?
       {incomingQueue:primary.kind==="task"?null:primaryIncomingQueue(db,primary,projection.messages)}:{})};
@@ -536,13 +536,18 @@ function primaryQueueMove(db,method,data,context,fence){
     throw Error("Verified current Server owner queue required");
   const {primary,binding}=queueScope(db,data);
   if(primary.kind==="task")throw Error("Queue ordering is limited to a Bot primary conversation");
-  if(typeof data.key!=="string"||!/^ssh-order:[a-zA-Z0-9_.:-]{1,150}$/.test(data.key)||
+  const action=data.action,change=action!==undefined,edit=action==="edit",read=method==="primary.queueMutationReceipt";
+  if(change?(!["edit","delete"].includes(action)||(!read&&method!== (edit?"primary.queueEdit":"primary.queueDelete"))):(!read&&method!=="primary.queueMove"))
+    throw Error("Invalid queue mutation action");
+  if(typeof data.key!=="string"||!(change?/^ssh-change:[a-zA-Z0-9_.-]{1,120}$/:/^ssh-order:[a-zA-Z0-9_.:-]{1,150}$/).test(data.key)||
     !Number.isSafeInteger(data.expectedRevision)||data.expectedRevision<0||
-    ![data.queueId,data.anchorId].every(v=>typeof v==="string"&&v.length>0&&v.length<=160)||
-    data.queueId===data.anchorId||!["before","after"].includes(data.position))
-    throw Error("Invalid primary queue order request");
+    typeof data.queueId!=="string"||!data.queueId||data.queueId.length>160||
+    (!change&&(typeof data.anchorId!=="string"||!data.anchorId||data.anchorId.length>160||data.queueId===data.anchorId||!["before","after"].includes(data.position)))||
+    (edit&&(typeof data.bodyDigest!=="string"||!/^[a-f0-9]{64}$/.test(data.bodyDigest)||(!read&&(typeof data.body!=="string"||!data.body.trim()||Buffer.byteLength(data.body)>16384||digest(data.body)!==data.bodyDigest))))||
+    ((read||!edit)&&Object.hasOwn(data,"body"))||(!edit&&Object.hasOwn(data,"bodyDigest")))throw Error("Invalid primary queue mutation request");
   const identity={sessionId:primary.id,botId:primary.botId,nodeId:primary.nodeId,root:primary.root,
-    binding,key:data.key,expectedRevision:data.expectedRevision,queueId:data.queueId,anchorId:data.anchorId,position:data.position};
+    binding,key:data.key,expectedRevision:data.expectedRevision,queueId:data.queueId,
+    ...(change?{action,...(edit?{bodyDigest:data.bodyDigest}:{})}:{anchorId:data.anchorId,position:data.position})};
   const fingerprint=digest(JSON.stringify(identity));
   const prior=db.prepare("SELECT * FROM primary_queue_mutations WHERE requestKey=?").get(data.key);
   if(prior){
@@ -552,26 +557,46 @@ function primaryQueueMove(db,method,data,context,fence){
   if(method==="primary.queueMutationReceipt")return null;
   if(fence)throw fenceError();
   if(primaryQueueRevision(db,primary.id)!==data.expectedRevision)throw Error("Remote queue changed; refresh before ordering");
-  const rows=primaryQueueRows(db,primary.id),a=rows.findIndex(r=>r.id===data.queueId),b=rows.findIndex(r=>r.id===data.anchorId);
-  if(a<0||b<0)throw Error("Queue order entry not found");
-  const start=Math.min(a,b),end=Math.max(a,b),segment=rows.slice(start,end+1);
-  if(!segment.every(r=>r.state==="pending"&&r.taskId===null&&r.binding===JSON.stringify(binding)))
-    throw Error("Only contiguous unstarted messages with the current binding can be ordered");
-  const original=segment.map(r=>r.id),ordered=original.filter(id=>id!==data.queueId);
-  const anchor=ordered.indexOf(data.anchorId);ordered.splice(anchor+(data.position==="after"?1:0),0,data.queueId);
-  if(ordered.some((id,i)=>id!==original[i])){
-    // A permutation of the exact old global slots: no insert/delete of work,
-    // no collision with other lanes, and no temporary visible order.
-    const slots=segment.map(r=>r.effectiveRank);
-    if(new Set(slots).size!==slots.length||!slots.every(Number.isSafeInteger))throw Error("Invalid primary queue slots");
-    const remove=db.prepare("DELETE FROM primary_queue_rank WHERE queueId=?");
-    const put=db.prepare("INSERT INTO primary_queue_rank VALUES (?,?)");
-    for(const id of original)remove.run(id);
-    ordered.forEach((id,i)=>put.run(id,slots[i]));
+  const rows=primaryQueueRows(db,primary.id),a=rows.findIndex(r=>r.id===data.queueId);
+  let replacement={};
+  if(change){
+    const row=rows[a];
+    if(!row||row.state!=="pending"||row.taskId!==null||row.binding!==JSON.stringify(binding))
+      throw Error("Only unstarted pending messages with the current binding can be edited or deleted");
+    const now=Date.now(),replacementKey="ssh-replacement:"+data.key.slice("ssh-change:".length);
+    if(edit&&db.prepare("SELECT 1 FROM primary_queue WHERE requestKey=?").get(replacementKey))throw Error("Replacement request key already exists");
+    db.prepare("UPDATE primary_queue SET state='withdrawn',updated=? WHERE id=?").run(now,row.id);
+    if(edit){
+      // A fresh immutable admission takes exactly the retired rank slot. The
+      // original row and request key remain durable tombstone evidence.
+      const replacementId=randomUUID();
+      db.prepare("DELETE FROM primary_queue_rank WHERE queueId=?").run(row.id);
+      db.prepare("INSERT INTO primary_queue VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)").run(replacementId,primary.id,primary.botId,primary.nodeId,primary.root,replacementKey,row.binding,data.body,"pending",null,null,now,now);
+      db.prepare("INSERT INTO primary_queue_rank VALUES (?,?)").run(replacementId,row.effectiveRank);
+      replacement={replacementId,replacementKey};
+    }
+  }else{
+    const b=rows.findIndex(r=>r.id===data.anchorId);
+    if(a<0||b<0)throw Error("Queue order entry not found");
+    const start=Math.min(a,b),end=Math.max(a,b),segment=rows.slice(start,end+1);
+    if(!segment.every(r=>r.state==="pending"&&r.taskId===null&&r.binding===JSON.stringify(binding)))
+      throw Error("Only contiguous unstarted messages with the current binding can be ordered");
+    const original=segment.map(r=>r.id),ordered=original.filter(id=>id!==data.queueId);
+    const anchor=ordered.indexOf(data.anchorId);ordered.splice(anchor+(data.position==="after"?1:0),0,data.queueId);
+    if(ordered.some((id,i)=>id!==original[i])){
+      // A permutation of the exact old global slots: no insert/delete of work,
+      // no collision with other lanes, and no temporary visible order.
+      const slots=segment.map(r=>r.effectiveRank);
+      if(new Set(slots).size!==slots.length||!slots.every(Number.isSafeInteger))throw Error("Invalid primary queue slots");
+      const remove=db.prepare("DELETE FROM primary_queue_rank WHERE queueId=?");
+      const put=db.prepare("INSERT INTO primary_queue_rank VALUES (?,?)");
+      for(const id of original)remove.run(id);
+      ordered.forEach((id,i)=>put.run(id,slots[i]));
+    }
+    // Consume each accepted compare-and-swap, including an exact-order no-op.
+    db.prepare("INSERT INTO primary_queue_revision VALUES (?,1) ON CONFLICT(sessionId) DO UPDATE SET revision=revision+1").run(primary.id);
   }
-  // Consume each accepted compare-and-swap, including an exact-order no-op.
-  db.prepare("INSERT INTO primary_queue_revision VALUES (?,1) ON CONFLICT(sessionId) DO UPDATE SET revision=revision+1").run(primary.id);
-  const receipt={...identity,resultRevision:primaryQueueRevision(db,primary.id),orderIds:primaryQueueRows(db,primary.id).map(r=>r.id)};
+  const receipt={...identity,...replacement,resultRevision:primaryQueueRevision(db,primary.id),orderIds:primaryQueueRows(db,primary.id).map(r=>r.id)};
   db.prepare("INSERT INTO primary_queue_mutations VALUES (?,?,?,?)").run(data.key,primary.id,fingerprint,JSON.stringify(receipt));
   return receipt;
 }
@@ -1586,6 +1611,8 @@ function service(method, data = {}, context = {}) {
       case "primary.queueNext":
         return fence?null:nextPrimaryQueue(db);
       case "primary.queueMove":
+      case "primary.queueEdit":
+      case "primary.queueDelete":
       case "primary.queueMutationReceipt":
         return primaryQueueMove(db,method,data,context,fence);
       case "primary.queueEnqueue":

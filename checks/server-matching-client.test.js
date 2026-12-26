@@ -10,7 +10,8 @@ test("Matching old client is exact signed workspace/pin scoped, fixed URL, and s
     ["2.0.19","v2.0.19-preview.20","398eaf8ffb9d3d65b7d3b63b3d3c375a90d14a73a2a59e58ab98d24507cb1198"],
     ["2.0.20","v2.0.20-preview.21","d796416730e22bb434c120e93f3ffa8bdcff3a2cb75c1f9bbcba469a4a0aefd8"],
     ["2.0.21","v2.0.21-preview.22","71d2e5dce44d7736054bece4fad85bd33890f5c1f1dc4a38589b846d8153f0c8"],
-    ["2.0.22","v2.0.22-preview.23","f7c2a46cee0650611d6114f6ca8f2e1857eb89dc6f748d5d442ad57e0d731150"]
+    ["2.0.22","v2.0.22-preview.23","f7c2a46cee0650611d6114f6ca8f2e1857eb89dc6f748d5d442ad57e0d731150"],
+    ["2.0.24","v2.0.24-preview.25","ce459cff3ca4e9f67d596a4320a4a8e39a4ee1a4a505ee3d07ae0306e5b78fdc"]
   ]){
     assert.equal(remote.default.knownUpgradeRuntime(runtime).version,version);
     const o={state:"verified-older",authenticated:true,workspaceVerified:true,version,runtime,nodeId:pin.nodeId,upgradeSupported:false,quiescenceVerified:false,
@@ -49,7 +50,8 @@ test("Exact published Preview24 variants offer only independently fixed matching
     const descriptor=remote.knownUpgradeRuntime(runtime);
     assert.equal(descriptor.packageVariant,variant);assert.equal(descriptor.version,"2.0.23");
     assert.equal(remote.runtimeFingerprint(descriptor.manifest),runtime);
-    assert.deepEqual(descriptor.capabilities,CAPABILITIES);
+    assert.deepEqual(descriptor.capabilities,CAPABILITIES.filter(c=>!["primary.queueEdit","primary.queueDelete"].includes(c)));
+    assert(!descriptor.capabilities.includes("primary.queueEdit")&&!descriptor.capabilities.includes("primary.queueDelete"));
     const o={state:"verified-older",authenticated:true,workspaceVerified:true,version:"2.0.23",runtime,nodeId:pin.nodeId,upgradeSupported:false,quiescenceVerified:false,
       proof:{pin:{...pin},target:p.target,port:"2222",root:p.root,binding:{...p.binding}},url:"https://evil.invalid/",platform:"untrusted"};
     const status={state:"degraded",required:true,pin,upgradeObservation:o},opened=[],open=(...a)=>opened.push(a);

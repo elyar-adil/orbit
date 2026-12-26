@@ -215,6 +215,12 @@ cat > "$temp/bin/opencode" <<'NODE'
 const fs=require("node:fs");
 let prompt="";
 process.stdin.setEncoding("utf8").on("data",v=>prompt+=v).on("end",()=>{
+  const changed=prompt.match(/CHANGE_FIXTURE_[A-Z_]+/);
+  if(changed){fs.appendFileSync("change-order",changed[0]+"\n");console.log(JSON.stringify({type:"text",sessionID:"server-receiver",part:{text:"CHANGE_REPLY"}}));return;}
+  const guiChange=prompt.match(/GUI_CHANGE_[A-Z_]+/);
+  if(guiChange){const marker=guiChange[0];fs.appendFileSync("gui-change-order",marker+"\n");
+    const reply=()=>console.log(JSON.stringify({type:"text",sessionID:"server-receiver",part:{text:"GUI_CHANGE_REPLY_"+marker}}));
+    if(marker==="GUI_CHANGE_HOLD"){const timer=setInterval(()=>{if(fs.existsSync("release-gui-change")){clearInterval(timer);reply();}},75);}else reply();return;}
   const guiRank=prompt.match(/GUI_RANK_(HOLD|A|B|C)/);
   if(guiRank){const marker=guiRank[0];fs.appendFileSync("gui-rank-order",marker+"\n");
     const reply=()=>console.log(JSON.stringify({type:"text",sessionID:"server-receiver",part:{text:"GUI_RANK_REPLY_"+marker}}));

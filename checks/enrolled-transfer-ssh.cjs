@@ -24,8 +24,13 @@ module.exports=async ({a,b,owner,cli,dir,localShim=false})=>{
   const droppedRank=await new Promise((resolve,reject)=>{const timer=setTimeout(()=>{rankDrop.kill();reject(Error("Combined rank ACK timeout"));},30000);rankDrop.once("message",r=>{clearTimeout(timer);resolve(r);});rankDrop.send({id:crypto.randomUUID(),pin,method:"primary.queueMove",data:order,drop:true});});
   rankDrop.send({stop:true});assert(droppedRank.dropped===true,"accepted queue rank acknowledgement deliberately discarded");
   const rankReceipt=await req("primary.queueMutationReceipt",order);assert.deepEqual(rankReceipt.orderIds,[qb.id,qa.id]);
+  const editBody="INERT_REPLACEMENT_A",edit={...rankScope,action:"edit",key:"ssh-change:transfer-edit",expectedRevision:rankReceipt.resultRevision,queueId:qa.id,body:editBody,bodyDigest:SHA(editBody)};
+  const editReceipt=await req("primary.queueEdit",edit),{body:ignoredBody,...editRead}=edit;
+  assert.deepEqual(editReceipt.orderIds,[qb.id,editReceipt.replacementId]);
+  const del={...rankScope,action:"delete",key:"ssh-change:transfer-delete",expectedRevision:editReceipt.resultRevision,queueId:qb.id};
+  const delReceipt=await req("primary.queueDelete",del);assert.deepEqual(delReceipt.orderIds,[editReceipt.replacementId]);
   assert.throws(()=>owner("a","maintenance","seal",...exact,"--key","transfer-must-not-seal-pending"),e=>/Maintenance admission busy/.test(e.stdout?.toString()||""));
-  await req("primary.queueWithdraw",{...rankScope,queueId:qa.id});await req("primary.queueWithdraw",{...rankScope,queueId:qb.id});
+  await req("primary.queueWithdraw",{...rankScope,queueId:editReceipt.replacementId});
   fixtureDbTransaction(dbFile,db=>{
     if(priorPause)db.prepare("UPDATE primary_queue_pause SET reason=? WHERE sessionId=?").run(priorPause.reason,a.primaryId);
     else db.prepare("DELETE FROM primary_queue_pause WHERE sessionId=?").run(a.primaryId);
@@ -33,6 +38,10 @@ module.exports=async ({a,b,owner,cli,dir,localShim=false})=>{
   const seal=owner("a","maintenance","seal",...exact,"--key","transfer-fixture-epoch"),scope={nodeId:pin.nodeId,runtime,serverFingerprint:pin.fingerprint,generation,epochId:seal.epoch.id},caps=identity.TRANSFER_CAPABILITIES;
   assert.deepEqual(await req("primary.queueMutationReceipt",order),rankReceipt,"old rank receipt remains readable under the sealed epoch");
   await assert.rejects(req("primary.queueMove",{...order,key:"ssh-order:transfer-denied-new"}),/admission sealed/);
+  assert.deepEqual(await req("primary.queueMutationReceipt",editRead),editReceipt);
+  assert.deepEqual(await req("primary.queueMutationReceipt",del),delReceipt);
+  await assert.rejects(req("primary.queueEdit",{...edit,key:"ssh-change:transfer-denied-edit"}),/admission sealed/);
+  await assert.rejects(req("primary.queueDelete",{...del,key:"ssh-change:transfer-denied-delete"}),/admission sealed/);
   const names=Object.keys(remote.runtimeManifest()).sort(),bytes=Object.fromEntries(names.map(n=>[n,fs.readFileSync(path.join(__dirname,"..",n))]));
   const sentinel=path.join(dir,"a","transfer-sentinel");
   bytes["nodes.cjs"]=Buffer.concat([bytes["nodes.cjs"],Buffer.from("\nrequire('node:fs').writeFileSync("+JSON.stringify(sentinel)+",'executed');\n/*"+"x".repeat(65536)+"*/\n")]);
@@ -66,9 +75,13 @@ module.exports=async ({a,b,owner,cli,dir,localShim=false})=>{
     const beforeCross=channel.stats.requests;
     await assert.rejects(first.request("primary.queueMove",order),/typed transfer operation/);
     await assert.rejects(second.request("primary.queueMutationReceipt",order),/typed transfer operation/);
+    await assert.rejects(first.request("primary.queueEdit",edit),/typed transfer operation/);
+    await assert.rejects(second.request("primary.queueDelete",del),/typed transfer operation/);
     assert.equal(channel.stats.requests,beforeCross,"v2 never exposes ordinary owner queue capabilities");
     assert.deepEqual(await req("primary.queueMutationReceipt",order),rankReceipt);
-    console.log("PASS combined ordinary queue rank lost ACK and read-only receipt through sealed v2 transfer; v2 cannot invoke queue mutations");
+    assert.deepEqual(await req("primary.queueMutationReceipt",editRead),editReceipt);
+    assert.deepEqual(await req("primary.queueMutationReceipt",del),delReceipt);
+    console.log("PASS combined ordinary rank lost ACK, edit/delete receipts read-only under sealed v2; v2 cannot invoke queue mutations");
     const lock=path.join(root,"maintenance-enrollment-v2","admission.lock");
     const exclusive=()=>{try{execFileSync("python3",["-c","import sys,fcntl; f=open(sys.argv[1],'rb');fcntl.flock(f,fcntl.LOCK_EX|fcntl.LOCK_NB)",lock],{stdio:"ignore"});return true;}catch{return false;}};
     assert(!exclusive(),"two independent signed channels hold shared leases");

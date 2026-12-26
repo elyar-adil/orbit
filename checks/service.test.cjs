@@ -1957,10 +1957,102 @@ test("remote primary owner rank CAS is durable, immutable, bounded and rechecks 
     assert.equal(view().queue[0].state,"unknown");assert.equal(service("primary.queueNext"),null);
     const denied={...order,key:"ssh-order:unknown",expectedRevision:view().queueRevision,queueId:z.id,anchorId:x.id};
     assert.throws(()=>service("primary.queueMove",denied,owner),/contiguous/);
+    const unknown={...scope,key:"ssh-change:unknown-delete",action:"delete",expectedRevision:view().queueRevision,queueId:x.id};
+    assert.throws(()=>service("primary.queueDelete",unknown,owner),/Only unstarted/);
+    assert.throws(()=>service("primary.queueEdit",{...unknown,key:"ssh-change:unknown-edit",action:"edit",body:"NO",bodyDigest:require("node:crypto").createHash("sha256").update("NO").digest("hex")},owner),/Only unstarted/);
     assert.equal(service("primary.queueNext"),null);
   }finally{finishUnknown({done:true,error:"fixture reconciled",exitCode:4});}
   commit();assert.throws(()=>service("primary.queueMutationReceipt",order,owner),/base or branch changed/);
   const newScope={...scope,binding:{...binding,base:git("rev-parse","HEAD").stdout.trim()}};
   const newView=service("primary.desktopView",newScope,owner);
   assert.throws(()=>service("primary.queueMove",{...order,...newScope,key:"ssh-order:old-binding",expectedRevision:newView.queueRevision,queueId:z.id,anchorId:y.id},owner),/contiguous/);
+});
+
+test("remote pending owner edit/delete tombstones immutable rows and exact receipts without duplicate provider admission",t=>{
+  const temp=fs.mkdtempSync(path.join(os.tmpdir(),"uwa-queue-change-")),prior=process.env.UWA_STATE_DIR;
+  const root=path.join(temp,"repo");fs.mkdirSync(root);process.env.UWA_STATE_DIR=path.join(temp,"state");
+  t.after(()=>{if(prior===undefined)delete process.env.UWA_STATE_DIR;else process.env.UWA_STATE_DIR=prior;fs.rmSync(temp,{recursive:true,force:true});});
+  const git=(...args)=>spawnSync("git",["-C",root,...args],{encoding:"utf8"});
+  assert.equal(git("init","-q","--initial-branch=main").status,0);
+  const commit=()=>assert.equal(git("-c","user.name=Fixture","-c","user.email=fixture@example.invalid","commit","--allow-empty","-qm","fixture").status,0);commit();
+  const bot=service("bot.create",{name:"Change Owner",agent:"opencode",inboxRoot:root}),primary=service("primary.ensure",{botId:bot.id,root});
+  const binding={nodeId:primary.nodeId,root:fs.realpathSync(root),repoRoot:fs.realpathSync(root),base:git("rev-parse","HEAD").stdout.trim(),branch:"main"};
+  const scope={id:primary.id,botId:bot.id,binding},owner={expectedNode:binding.nodeId,queueOrderOwner:true,incomingQueueOwner:true};
+  const view=()=>service("primary.desktopView",scope,owner),enqueue=(key,body)=>service("primary.queueEnqueue",{...scope,key,body});
+  const {trackedRun}=require("../service.cjs"),{DatabaseSync}=require("node:sqlite"),H=s=>require("node:crypto").createHash("sha256").update(s).digest("hex");
+  const tick=()=>Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,8);
+  const change=(action,key,queueId,body,expectedRevision=view().queueRevision)=>({...scope,action,key:"ssh-change:"+key,queueId,expectedRevision,...(action==="edit"?{body,bodyDigest:H(body)}:{})});
+  const receipt=data=>{const {body,...q}=data;return service("primary.queueMutationReceipt",q,owner);};
+  const first=enqueue("first","FIRST_ORIGINAL"),second=enqueue("second","SECOND_ORIGINAL"),third=enqueue("third","THIRD_ORIGINAL");
+  service("primary.queueMove",{...scope,key:"ssh-order:third-first",queueId:third.id,anchorId:first.id,position:"before",expectedRevision:view().queueRevision},owner);
+  const sender=service("bot.create",{name:"Other",agent:"opencode",inboxRoot:root});let senderCredential,finishSender;
+  trackedRun({botId:sender.id,agent:sender.agent,root},()=>{},(q,emit)=>{senderCredential=q.serviceCredential;finishSender=emit;return {kill(){}};});
+  const incoming=service("message.send",{recipientId:bot.id,body:"OLDER_INBOUND",key:"change-inbound"},{credential:senderCredential});finishSender({done:true,exitCode:0});tick();
+  const stale=service("primary.queueNext"),rev=view().queueRevision,edit=change("edit","edit-first",third.id,"EDITED\nMULTILINE",rev);
+  assert.equal(view().queueChanges,true);assert.equal(service("primary.desktopView",scope).queueChanges,undefined);
+  assert.equal(receipt(edit),null);
+  assert.throws(()=>service("primary.queueEdit",edit),/owner queue required/);
+  assert.throws(()=>service("primary.queueEdit",edit,{...owner,expectedNode:"bad"}),/node identity mismatch/);
+  assert.throws(()=>service("primary.queueEdit",{...edit,id:"wrong-session"},owner),/identity mismatch|not registered/);
+  assert.throws(()=>service("primary.queueEdit",{...edit,binding:{...binding,root:temp}},owner),/identity mismatch|not registered|workspace/);
+  assert.throws(()=>service("primary.queueMutationReceipt",edit,owner),/Invalid primary queue mutation/);
+  assert.throws(()=>service("primary.queueEdit",{...edit,bodyDigest:"a".repeat(64)},owner),/invalid primary queue mutation/i);
+  const e=service("primary.queueEdit",edit,owner);assert.equal(e.resultRevision,rev+2);assert.deepEqual(e.orderIds,[e.replacementId,first.id,second.id]);assert.equal(e.replacementKey,"ssh-replacement:edit-first");assert(!Object.hasOwn(e,"body"));assert(!JSON.stringify(e).includes("EDITED"));
+  assert.deepEqual(receipt(edit),e);assert.deepEqual(service("primary.queueEdit",edit,owner),e);
+  assert.throws(()=>service("primary.queueDelete",change("delete","edit-first",third.id,undefined,rev),owner),/key reused/);
+  assert.throws(()=>service("primary.queueEdit",{...edit,body:"OTHER",bodyDigest:H("OTHER")},owner),/key reused/);
+  assert.throws(()=>receipt({...edit,bodyDigest:H("OTHER")}),/key reused/);
+  const old=enqueue("third","THIRD_ORIGINAL");assert.deepEqual([old.id,old.requestKey,old.body,old.created,old.state],[third.id,third.requestKey,third.body,third.created,"withdrawn"]);
+  const replacement=view().queue[0];assert.deepEqual([replacement.id,replacement.requestKey,replacement.body],[e.replacementId,e.replacementKey,edit.body]);assert(replacement.created>third.created&&replacement.created>incoming.created);
+  assert.throws(()=>service("primary.queueDelete",change("delete","stale",second.id,undefined,rev),owner),/changed/);
+  const del=change("delete","remove-second",second.id);const d=service("primary.queueDelete",del,owner);assert.equal(d.resultRevision,del.expectedRevision+1);assert.deepEqual(d.orderIds,[e.replacementId,first.id]);assert.deepEqual(receipt(del),d);assert(!Object.hasOwn(d,"replacementId")&&!Object.hasOwn(d,"body"));
+  const oldSecond=enqueue("second","SECOND_ORIGINAL");assert.deepEqual([oldSecond.id,oldSecond.requestKey,oldSecond.body,oldSecond.created,oldSecond.state],[second.id,second.requestKey,second.body,second.created,"withdrawn"]);
+  const collision=enqueue("ssh-replacement:collision","RESERVED");assert.throws(()=>service("primary.queueEdit",change("edit","collision",first.id,"NO"),owner),/Replacement request key/);assert.equal(view().queue.find(x=>x.id===first.id).state,"pending");
+  service("primary.queueWithdraw",{...scope,queueId:collision.id});
+  assert.throws(()=>service("primary.queueDelete",{...change("delete","wrong-bot",first.id),botId:sender.id},owner),/identity mismatch|not registered/);
+  let calls=0;assert.throws(()=>trackedRun(stale,()=>{},()=>{calls++;throw Error("stale launch")}),/changed/);assert.equal(calls,0);
+  const inbound=service("inbox.next"),next=service("primary.queueNext");assert.equal(next.primaryQueueId,e.replacementId);assert.equal(next.queuedAt,replacement.created);assert(inbound.queuedAt<next.queuedAt);
+  trackedRun(inbound,()=>{},(q,emit)=>{emit({session:"change-provider"});emit({done:true,exitCode:0});return {kill(){}};});assert.equal(service("message.get",{id:incoming.id}).state,"completed");
+  let finish,credential;trackedRun(next,()=>{},(q,emit)=>{calls++;assert.equal(q.session,"change-provider");assert.equal(q.primaryInput,edit.body);finish=emit;credential=q.serviceCredential;return {kill(){}};});
+  try{
+    assert.throws(()=>service("primary.queueDelete",change("delete","active",replacement.id),owner),/Only unstarted/);
+    assert.throws(()=>service("primary.queueEdit",change("edit","active-edit",replacement.id,"NO"),owner),/Only unstarted/);
+    assert.throws(()=>service("primary.queueDelete",change("delete","actor",first.id),{...owner,credential}),/owner operation/);
+    const pending=change("delete","first-delete",first.id);assert.deepEqual(service("primary.queueDelete",pending,owner).orderIds,[replacement.id]);
+  }finally{finish({done:true,exitCode:0});}
+  assert.equal(calls,1);assert.equal(service("primary.queueNext"),null);assert.deepEqual(receipt(edit),e);assert.deepEqual(receipt(del),d);
+  const db=new DatabaseSync(path.join(process.env.UWA_STATE_DIR,"state.sqlite"),{readOnly:true});try{assert.equal(db.prepare("SELECT COUNT(*) AS n FROM primary_queue WHERE requestKey=?").get(e.replacementKey).n,1);assert.equal(db.prepare("SELECT COUNT(*) AS n FROM primary_queue_mutations WHERE requestKey=?").get(edit.key).n,1);}finally{db.close();}
+  commit();assert.throws(()=>receipt(edit),/base or branch changed/);
+});
+
+test("actual independent SQLite processes race dispatch against pending edit and delete without duplicate provider launch",{timeout:15000},async t=>{
+  const temp=fs.mkdtempSync(path.join(os.tmpdir(),"uwa-edit-dispatch-race-")),prior=process.env.UWA_STATE_DIR;
+  const root=path.join(temp,"repo");fs.mkdirSync(root);process.env.UWA_STATE_DIR=path.join(temp,"state");
+  t.after(()=>{if(prior===undefined)delete process.env.UWA_STATE_DIR;else process.env.UWA_STATE_DIR=prior;fs.rmSync(temp,{recursive:true,force:true});});
+  const git=(...args)=>spawnSync("git",["-C",root,...args],{encoding:"utf8"});
+  assert.equal(git("init","-q","--initial-branch=main").status,0);assert.equal(git("-c","user.name=Fixture","-c","user.email=fixture@example.invalid","commit","--allow-empty","-qm","fixture").status,0);
+  const bot=service("bot.create",{name:"Race Owner",agent:"opencode",inboxRoot:root}),primary=service("primary.ensure",{botId:bot.id,root});
+  const binding={nodeId:primary.nodeId,root:fs.realpathSync(root),repoRoot:fs.realpathSync(root),base:git("rev-parse","HEAD").stdout.trim(),branch:"main"},scope={id:primary.id,botId:bot.id,binding},owner={expectedNode:binding.nodeId,queueOrderOwner:true,incomingQueueOwner:true};
+  const {trackedRun}=require("../service.cjs"),H=s=>require("node:crypto").createHash("sha256").update(s).digest("hex");
+  const log=path.join(temp,"providers"),source=require.resolve("../service.cjs");
+  function racer(kind,data){
+    const script=`const {service,trackedRun}=require(${JSON.stringify(source)}),fs=require('node:fs');const kind=${JSON.stringify(kind)},data=${JSON.stringify(data)},owner=${JSON.stringify(owner)},log=${JSON.stringify(log)};process.stdout.write('READY\\n');process.stdin.resume();process.stdin.on('end',()=>{try{let value;if(kind==='dispatch'){const r=trackedRun(data,()=>{},(q,emit)=>{fs.appendFileSync(log,q.primaryInput+'\\n');emit({session:'race-provider'});emit({done:true,exitCode:0});return {kill(){}};});value={id:r.id};}else value=service(kind,data,owner);console.log(JSON.stringify({ok:true,value}));}catch(e){console.log(JSON.stringify({ok:false,error:e.message}));}});`;
+    const child=spawn(process.execPath,["-e",script],{env:process.env,stdio:["pipe","pipe","pipe"]});let buffer="",err="",resolveReady;const ready=new Promise(r=>resolveReady=r);child.stdout.setEncoding("utf8").on("data",v=>{buffer+=v;if(buffer.includes("READY\n"))resolveReady();});child.stderr.setEncoding("utf8").on("data",v=>err+=v);
+    const done=once(child,"close").then(([code])=>{assert.equal(code,0,err+buffer);return JSON.parse(buffer.trim().split("\n").at(-1));});
+    t.after(()=>{if(child.exitCode===null)child.kill();});return {child,ready,done};
+  }
+  for(const action of ["edit","delete"]){
+    fs.writeFileSync(log,"");const body="ORIGINAL_"+action,row=service("primary.queueEnqueue",{...scope,key:"race-"+action,body});
+    const rev=service("primary.desktopView",scope,owner).queueRevision,stale=service("primary.queueNext"),edited="REPLACEMENT_"+action;
+    const intent={...scope,key:"ssh-change:dispatch-"+action,queueId:row.id,expectedRevision:rev,action,...(action==="edit"?{body:edited,bodyDigest:H(edited)}:{})};
+    const a=racer("dispatch",stale),b=racer(action==="edit"?"primary.queueEdit":"primary.queueDelete",intent);
+    await Promise.all([a.ready,b.ready]);a.child.stdin.end("go");b.child.stdin.end("go");
+    const [dispatch,change]=await Promise.all([a.done,b.done]);assert.equal(Number(dispatch.ok)+Number(change.ok),1,[dispatch,change]);
+    if(change.ok){
+      assert.match(dispatch.error,/changed/);assert.equal(service("primary.queueEnqueue",{...scope,key:"race-"+action,body}).state,"withdrawn");
+      if(action==="edit"){const next=service("primary.queueNext");assert.equal(next.primaryQueueId,change.value.replacementId);trackedRun(next,()=>{},(q,emit)=>{fs.appendFileSync(log,q.primaryInput+"\n");emit({session:"race-provider"});emit({done:true,exitCode:0});return {kill(){}};});}
+      assert.equal(fs.readFileSync(log,"utf8"),action==="edit"?edited+"\n":"");
+    }else{assert.match(change.error,/changed|Only unstarted/);assert.equal(fs.readFileSync(log,"utf8"),body+"\n");}
+    assert.equal(service("primary.queueNext"),null);
+  }
 });

@@ -171,7 +171,7 @@ const wait=async fn=>{const end=Date.now()+12000;while(Date.now()<end){const x=a
   const {matchingOldClient,openMatchingOldClient}=await import("./ssh-connect.js");
   const health=await backend.request({...endpoint,op:"remoteServerStatus"}),state={...health,upgradeObservation:report};
   const release=matchingOldClient(endpoint,state);
-  assert.equal(release.tag,"v"+version+"-preview."+({"2.0.18":19,"2.0.19":20,"2.0.20":21,"2.0.21":22,"2.0.22":23,"2.0.23":24}[version]));
+  assert.equal(release.tag,"v"+version+"-preview."+({"2.0.18":19,"2.0.19":20,"2.0.20":21,"2.0.21":22,"2.0.22":23,"2.0.23":24,"2.0.24":25}[version]));
   const opened=[],open=(...a)=>opened.push(a);
   if(variant){
     assert.equal(release.variant,variant);
@@ -227,7 +227,7 @@ const wait=async fn=>{const end=Date.now()+12000;while(Date.now()<end){const x=a
     const sealedDb=sealedDigest();
     const absent=await inspect();assert.equal(absent.admissionSealed,true);assert.equal(absent.candidate.state,"absent");
     assert.equal(sealedDigest(),sealedDb,"read-only inspection preserves sealed SQLite bytes");
-    if(["2.0.20","2.0.21","2.0.22","2.0.23"].includes(version)){
+    if(["2.0.20","2.0.21","2.0.22","2.0.23","2.0.24"].includes(version)){
       // Explicit fixture-only owner stage through the OLD supported protocol,
       // never through inspection or Connect. The synthetic candidate cannot
       // be treated as trusted source and must not run its execution sentinel.
@@ -281,7 +281,7 @@ const wait=async fn=>{const end=Date.now()+12000;while(Date.now()<end){const x=a
   assert.equal(keyAfter.fingerprint,keyBefore.fingerprint);
   assert(!fs.existsSync(path.join(dir,"home",".uwa","remote-upgrade.json")));
   assert(!fs.existsSync(path.join(dir,"home",".uwa","remote-runtime.previous")));
-  console.log("PASS",version,variant,"actual signed read-only upgrade inspection, wrong key/node + unknown bytes fail before payload, no current fallback, active runtime/key/PID preserved"+(version==="2.0.18"?"":", actual active/unknown blockers and preauthenticated application seal")+(["2.0.20","2.0.21","2.0.22","2.0.23"].includes(version)?", inactive candidate and tamper status":""));
+  console.log("PASS",version,variant,"actual signed read-only upgrade inspection, wrong key/node + unknown bytes fail before payload, no current fallback, active runtime/key/PID preserved"+(version==="2.0.18"?"":", actual active/unknown blockers and preauthenticated application seal")+(["2.0.20","2.0.21","2.0.22","2.0.23","2.0.24"].includes(version)?", inactive candidate and tamper status":""));
 })().catch(e=>{console.error(e);process.exitCode=1;}).finally(()=>{channel.closeAll();oldChannel.closeAll();});
 NODE
 if [[ -n "$variant" && "${UWA_P24_GUI:-1}" == 1 ]]; then
@@ -303,4 +303,5 @@ run_case 3cc670415e28fec4700f5dc6589136df45fe9603 2.0.21
 run_case c75931d66e8c469fba3e359abcf010123cc873ea 2.0.22
 run_case 0548c67d69b4138b20a7b9ae8c3188d16c09b24a 2.0.23 canonical-mac-linux
 run_case 0548c67d69b4138b20a7b9ae8c3188d16c09b24a 2.0.23 windows-crlf
+run_case 7643d5c6b1e2470007bf7be2e7e2ee8d2c5ee21d 2.0.24
 run_case 6d23372d5b1c27fd05a8512eae04d75e61369367 baseline-6d23372

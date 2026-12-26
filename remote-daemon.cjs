@@ -149,7 +149,11 @@ const PRIOR_223_WINDOWS=Object.freeze({
     "nodes.cjs":"5765485c11649dbdf3df1f8bd9844287a2cc2b55bc4f1168e5f62063b2b2917e",
   }),capabilities:UPGRADE_223_CAPABILITIES
 });
-const KNOWN_UPGRADE_RELEASES=Object.freeze([PRIOR_218,PRIOR_219,PRIOR_220,PRIOR_221,PRIOR_222,PRIOR_223,PRIOR_223_WINDOWS]);
+// Preview25 all three actual published packages match the exact tag bytes.
+const PRIOR_224=Object.freeze({version:"2.0.24",sourceRevision:"7643d5c6b1e2470007bf7be2e7e2ee8d2c5ee21d",
+  runtime:"ce459cff3ca4e9f67d596a4320a4a8e39a4ee1a4a505ee3d07ae0306e5b78fdc",capabilities:UPGRADE_223_CAPABILITIES,
+  manifest:Object.freeze({...PRIOR_223.manifest,"remote-daemon.cjs":"93719980ee3e5671cd7c9b00d38c3ab624c57bea0980bd258a0574293ce59946"})});
+const KNOWN_UPGRADE_RELEASES=Object.freeze([PRIOR_218,PRIOR_219,PRIOR_220,PRIOR_221,PRIOR_222,PRIOR_223,PRIOR_223_WINDOWS,PRIOR_224]);
 const knownUpgradeRuntime=runtime=>KNOWN_UPGRADE_RELEASES.find(r=>r.runtime===runtime)||null;
 
 function bundle() {

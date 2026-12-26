@@ -123,6 +123,11 @@ test("upgrade inspection catalogue reconstructs only exact independently known p
   assert.equal(knownUpgradeRuntime(expected.at(-2)[1]).sourceRevision,"3cc670415e28fec4700f5dc6589136df45fe9603");
   assert(!preview23.capabilities.includes("primary.queueMove")&&!preview23.capabilities.includes("maintenance.transferBegin"));
   assert.deepEqual(preview23.capabilities,knownUpgradeRuntime(expected.at(-2)[1]).capabilities);
+  const preview25=knownUpgradeRuntime("ce459cff3ca4e9f67d596a4320a4a8e39a4ee1a4a505ee3d07ae0306e5b78fdc");
+  assert.equal(preview25.sourceRevision,"7643d5c6b1e2470007bf7be2e7e2ee8d2c5ee21d");
+  assert.equal(preview25.version,"2.0.24");assert.equal(runtimeFingerprint(preview25.manifest),preview25.runtime);
+  assert.deepEqual(preview25.capabilities,knownUpgradeRuntime("ebfeebec23e3558cf3279ea9f1dd9865469a5de0fe1aef31c6ea633942304c82").capabilities);
+  assert(!preview25.capabilities.includes("primary.queueEdit")&&!preview25.capabilities.includes("primary.queueDelete"));
   assert.equal(knownUpgradeRuntime("f".repeat(64)),null);
   assert.equal(knownUpgradeRuntime(runtimeFingerprint()),null,"new current runtime is not an older release");
 });
