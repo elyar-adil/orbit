@@ -3,6 +3,7 @@ import { prepareServerOnConnect, inspectServerOnConnect, matchingOldClient, open
 import { openOfficial } from "./update-ui.js";
 import "./ssh-connect.css";
 import { chatTimelines } from "./timeline.js";
+import { createReadingPositions, captureReading, restoreReading, readingId, localReadingId, markReading } from "./reading-position.js";
 import { recordTool, activity } from "./activity.js";
 import { contacts, addContact } from "./contacts.js";
 import { showChatMenu } from "./chat-menu.js";
@@ -480,6 +481,8 @@ function sidebar() {
 }
 function show(p, t) {
   if (!p) return;
+  // Capture the outgoing DOM scope before changing pane visibility or selection.
+  readingPositions.rememberBoard(board);
   document.body.classList.remove("starting");
   if ($("#sky canvas")) $(".welcome").prepend($("#sky canvas"));
   if (p !== current) {
@@ -510,7 +513,7 @@ function show(p, t) {
   const tabs = $("#openTabs");
   if (t) $("#panes").before(tabs);
   else $("#chatTools").before(tabs);
-  if (!t) teamView(p);
+  if (!t) teamView(p, false);
   else records(p);
   $("#projectName").textContent = name(p);
   $("#location").textContent = p.target
@@ -1075,6 +1078,7 @@ const brief = $("#brief"),
   mode = $("#mode"),
   scope = $("#scope");
 const bindTimelines = chatTimelines(board);
+const readingPositions = createReadingPositions();
 let db,
   selectedGroup = null,
   focusBot = null,
@@ -2908,7 +2912,8 @@ function emptyChat() {
   if (next) return activateTab(current, next);
   show(current);
 }
-function teamView(p, reading = new Map()) {
+function teamView(p, capture = true) {
+  if (capture) readingPositions.rememberBoard(board);
   hideSuggestions();
   if (projectKey !== key(p)) {
     restoreChatTabs(p);
@@ -3017,7 +3022,8 @@ function teamView(p, reading = new Map()) {
   // The model bar and composer change the available height. Position logs
   // only after both are mounted, before the timeline reads their geometry.
   for (const log of board.querySelectorAll(".lane > .log")) {
-    log.scrollTop = reading.get(log.id) ?? log.scrollHeight;
+    const conversation = selectedGroup ? ["group",selectedGroup.id] : ["draft",chatTab.id];
+    readingPositions.restore(log,key(p),conversation,log.id);
   }
   bindTimelines(selectedGroup?.id);
 }
@@ -3159,7 +3165,7 @@ function roomMessages(g) {
 function roomLog(g) {
   const log = $("#roomLog");
   if (!log) return;
-  const bottom = log.scrollHeight - log.clientHeight - log.scrollTop < 55;
+  const reading = captureReading(log);
   log.replaceChildren();
   const messages = roomMessages(g);
   for (let i = 0; i < messages.length; i++) {
@@ -3177,16 +3183,18 @@ function roomLog(g) {
       )
         items.push(messages[++i].source);
       activity(log, items);
+      markReading(log.lastElementChild,localReadingId(items[0]));
       continue;
     }
     const block = el("div", log);
     block.className = "msg " + m.kind;
+    markReading(block,m.kind==="user" && m.turn ? readingId("room-turn",m.turn,"user") : localReadingId(m.source));
     if (m.kind === "reply") {
       renderReply(block, m.body, !busy(m.sender));
     } else block.textContent = m.body;
   }
   for (const b of g.bots.filter(busy)) processingStatus(log,b.name+" 正在处理…");
-  if (bottom) log.scrollTop = log.scrollHeight;
+  restoreReading(log,reading);
 }
 function renderRoom(g) {
   $("#title").textContent = g.teamName;
@@ -3678,10 +3686,7 @@ function live(g) {
 function refresh(g) {
   saveGroup(g);
   if (live(g)) {
-    const positions = [...board.querySelectorAll(".log")]
-      .filter(log => log.scrollHeight - log.clientHeight - log.scrollTop >= 55)
-      .map(log => [log.id, log.scrollTop]);
-    teamView(current, new Map(positions));
+    teamView(current);
   } else if (current) {
     records(current);
     paint();
@@ -4064,20 +4069,20 @@ function summarize(g) {
 function renderLog(b) {
   const log = document.getElementById("log-" + b.id);
   if (!log) return;
-  const bottom = log.scrollHeight - log.clientHeight - log.scrollTop < 55;
+  const reading = captureReading(log);
   log.replaceChildren();
   const g=groups.find(x=>x.primary&&x.bots[0]===b);
   const projection=g&&primaryViews.get(g.id);
   const peers=(projection?.messages||[]).flatMap(m=>[
-    {kind:"peer",label:m.senderName+" → "+b.name,body:m.body,time:m.created},
-    {kind:"peerReceipt",label:b.name+" · 回执",state:m.state,
+    {kind:"peer",label:m.senderName+" → "+b.name,body:m.body,time:m.created,readingId:readingId("peer",m.id,"message")},
+    {kind:"peerReceipt",label:b.name+" · 回执",state:m.state,readingId:readingId("peer",m.id,"receipt"),
       status:({pending:({manual:"等待手动处理",unreachable:"不可达",blocked:"等待核对"}[m.delivery]||"等待处理"),running:"运行中",completed:"已完成",unknown:"状态未知",failed:"失败",received:"已接收"}[m.state]||m.state),
       body:m.result||"",error:m.error||m.reason||"",time:m.updated}
   ]);
   const localTaskIds=new Set(b.log.map(m=>m.taskId).filter(Boolean));
   const cliTurns=(projection?.turns||[]).filter(t=>!localTaskIds.has(t.id)&&t.id!==b.taskId).flatMap(t=>[
-    {kind:"user",body:t.body,time:t.started},
-    {kind:"reply",body:t.result||t.state,time:t.updated}
+    {kind:"user",body:t.body,time:t.started,readingId:readingId("cli-turn",t.id,"user")},
+    {kind:"reply",body:t.result||t.state,time:t.updated,readingId:readingId("cli-turn",t.id,"reply")}
   ]);
   const entries=peers.length||cliTurns.length?[...b.log,...peers,...cliTurns].sort((a,b)=>a.time-b.time):b.log;
   if (!entries.length) small(log, b.role);
@@ -4087,10 +4092,12 @@ function renderLog(b) {
       const items = [m];
       while (entries[i + 1]?.kind === "tool") items.push(entries[++i]);
       activity(log, items);
+      markReading(log.lastElementChild,localReadingId(items[0]));
       continue;
     }
     const block = el("div", log);
     block.className = "msg " + m.kind;
+    markReading(block,m.readingId || localReadingId(m));
     if (m.kind === "error") block.classList.add("failed");
 
     if (m.kind === "reply") {
@@ -4125,7 +4132,7 @@ function renderLog(b) {
   if (busy(b) && b.log.at(-1)?.kind !== "reply") processingStatus(log,"正在处理…");
   // Primary projections can repaint without the surrounding team view.
   if (peers.length) createIcons({ icons, root: log });
-  if (bottom) log.scrollTop = log.scrollHeight;
+  restoreReading(log,reading);
 }
 async function review(g, b) {
   let reviewed = { ...g.p, ...b.work };

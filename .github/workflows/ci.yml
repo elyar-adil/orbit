@@ -56,6 +56,7 @@ jobs:
       - run: xvfb-run -a node_modules/.bin/electron --no-sandbox checks/queue-reconcile-desktop.cjs
       - run: xvfb-run -a node_modules/.bin/electron --no-sandbox checks/local-owner-queue-desktop.cjs
       - run: xvfb-run -a node_modules/.bin/electron --no-sandbox checks/queue-tab-ux-desktop.cjs
+      - run: xvfb-run -a node_modules/.bin/electron --no-sandbox checks/reading-position-desktop.cjs
       - run: xvfb-run -a node_modules/.bin/electron --no-sandbox checks/sidebar-desktop.cjs
       - run: xvfb-run -a node_modules/.bin/electron --no-sandbox checks/inbox-desktop.cjs
       - run: xvfb-run -a node_modules/.bin/electron --no-sandbox checks/task-tree-desktop.cjs
