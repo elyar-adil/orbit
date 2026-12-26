@@ -1,0 +1,58 @@
+name: Isolated remote queue edit-delete validation
+on:
+  push:
+    branches: [validation/uwa-queue-edit-delete]
+permissions:
+  contents: read
+jobs:
+  integrity:
+    if: github.ref == 'refs/heads/validation/uwa-queue-edit-delete'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 2
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+      - name: Verify exact published parent, source tree and sole validation-only overlay
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD^^)" = e036a23e6b3ff24709a3bd913321828f082d8b84
+          test "$(git rev-parse 'HEAD^^{tree}')" = fcc9e828f4ee08c6acc267f659bbe52ef0c4bfc7
+          test "$(git diff --name-status HEAD^ HEAD)" = $'A\t.github/workflows/validation-queue-edit-delete.yml'
+          test -z "$(git diff --name-only HEAD^^ HEAD^ -- release-preview.json src-tauri/Cargo.toml src-tauri/tauri.conf.json)"
+          git diff --check HEAD^^ HEAD
+  full-main:
+    if: github.ref == 'refs/heads/validation/uwa-queue-edit-delete'
+    needs: integrity
+    uses: ./.github/workflows/ci.yml
+  focused:
+    if: github.ref == 'refs/heads/validation/uwa-queue-edit-delete'
+    needs: integrity
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+      - run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: npm ci --no-audit
+      - run: npm test
+      - run: npm run build
+      - name: Actual pinned Electron edit/delete, dropped ACK read-only receipt and daemon restart
+        run: UWA_SERVER_GUI=1 bash checks/server-ssh-ci.sh
+      - name: Actual legacy compatibility does not expose authenticated edit/delete
+        run: UWA_PINNED_GUI=1 bash checks/remote-ssh-ci.sh
+      - name: Actual signed two-node peer fairness, legacy 350KiB cap and sealed v2 boundaries
+        run: |
+          git fetch --depth 1 origin 3cc670415e28fec4700f5dc6589136df45fe9603
+          UWA_MAINTENANCE_FENCE=1 UWA_CANDIDATE_STAGE=1 UWA_TRANSFER_STAGE=1 bash checks/scoped-peer-ssh-ci.sh
