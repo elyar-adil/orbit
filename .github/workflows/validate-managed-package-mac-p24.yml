@@ -1,0 +1,73 @@
+name: Validate opt-in managed package on native macOS (isolated)
+on:
+  push:
+    branches: [validation/uwa-managed-package-mac-p24]
+permissions:
+  contents: read
+jobs:
+  integrity:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+      - name: Verify exact published Preview24 base, LF-corrected source and macOS-only trigger
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^^)" = 0548c67d69b4138b20a7b9ae8c3188d16c09b24a
+          test "$(git rev-parse HEAD^)" = caba9cdfa684a8529756f178ada83e7ac502f1b0
+          test "$(git rev-parse HEAD^:)" = 8e9b3567e672556335bab79f5f17f4851b5e4273
+          test "$(git diff --name-only HEAD^ HEAD)" = .github/workflows/validate-managed-package-mac-p24.yml
+          test -z "$(git diff --name-only HEAD^^ HEAD -- release-preview.json src-tauri/Cargo.toml src-tauri/tauri.conf.json .github/workflows/auto-preview-release.yml .github/workflows/pages.yml server-identity.cjs remote-channel.cjs)"
+  actual-native-macos-staging:
+    needs: integrity
+    runs-on: macos-26
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: npm ci --no-audit
+      - name: Actual platform Tauri default stage must omit experimental assets
+        env:
+          UWA_MANAGED_PROOF_RESOURCES: ""
+        run: |
+          python checks/stage-tauri.py
+          node checks/managed-staged-resource-smoke.cjs src-tauri/sidecar off
+      - name: Actual platform Tauri explicit validation-only stage exact separately pinned resources
+        env:
+          UWA_MANAGED_PROOF_RESOURCES: "1"
+        run: |
+          python checks/stage-tauri.py
+          node checks/managed-staged-resource-smoke.cjs src-tauri/sidecar on
+      - run: node checks/sidecar-smoke.cjs src-tauri/sidecar
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build actual native macOS opt-in validation app only (no publication)
+        env:
+          UWA_MANAGED_PROOF_RESOURCES: "1"
+        run: npm run package:tauri -- --bundles app
+      - name: Verify exact native macOS resources and signed app
+        shell: bash
+        run: |
+          set -euo pipefail
+          app=src-tauri/target/release/bundle/macos/Uwa.app
+          test -d "$app/Contents/Resources/sidecar"
+          node checks/managed-staged-resource-smoke.cjs "$app/Contents/Resources/sidecar" on
+          codesign --force --deep --sign - "$app"
+          codesign --verify --deep --strict "$app"
+          ditto -c -k --keepParent "$app" "$RUNNER_TEMP/Uwa-validation-only.zip"
+      - name: Actual native macOS service and titlebar (validation app, no rebuild or release)
+        timeout-minutes: 5
+        shell: bash
+        run: |
+          set -euo pipefail
+          python checks/macos-titlebar-probe.test.py
+          python checks/macos-titlebar-probe.py "$RUNNER_TEMP/Uwa-validation-only.zip" --source "$GITHUB_SHA" --output "$RUNNER_TEMP/validation-titlebar"
