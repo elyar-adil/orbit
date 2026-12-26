@@ -1,0 +1,67 @@
+name: Validate bounded historical fixture SQLite contention
+on:
+  push:
+    branches: [validation/uwa-p27-fixture-lock]
+permissions:
+  contents: read
+jobs:
+  integrity-and-contention:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+      - name: Verify exact failed-publication P27 source and isolated historical fixture-only correction
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^^)" = ab371375fa3effeeef5d09279a1e7917821c24c8
+          test "$(git rev-parse HEAD^:)" = e316343a37a894e79f4745e0926262ab0b903082
+          test "$(git rev-parse HEAD^:checks/upgrade-discovery-ssh-ci.sh)" = a80f5aa607f8ddafe424a16db538968a3bacbaf7
+          test "$(git rev-parse HEAD^:checks/fixture-db-transaction.cjs)" = 3f90473116e583e3b3303597c9ab1720cb53ff6c
+          test "$(git diff --name-only HEAD^^ HEAD^)" = checks/upgrade-discovery-ssh-ci.sh
+          test "$(git diff --name-only HEAD^ HEAD)" = .github/workflows/validate-p27-fixture-lock.yml
+          bash -n checks/upgrade-discovery-ssh-ci.sh
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Actual disposable file SQLite lock; old default immediate failure, existing helper bounded successful exact UPDATE and persistent-lock refusal
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --disable-warning=ExperimentalWarning <<'NODE'
+          const assert=require("node:assert/strict"),{DatabaseSync}=require("node:sqlite"),{spawn}=require("node:child_process"),fs=require("node:fs"),os=require("node:os"),path=require("node:path"),{performance}=require("node:perf_hooks");
+          const {fixtureDbTransaction}=require("./checks/fixture-db-transaction.cjs");
+          const dir=fs.mkdtempSync(path.join(os.tmpdir(),"uwa-fixture-lock-")),file=path.join(dir,"state.sqlite");
+          const childCode=`const {DatabaseSync}=require("node:sqlite");const db=new DatabaseSync(process.argv[1]);db.exec("BEGIN IMMEDIATE");process.stdout.write("READY\\n");process.stdin.once("data",()=>{process.stdin.pause();Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,Number(process.argv[2]));db.exec("COMMIT");db.close();process.exit(0)});`;
+          const child=async hold=>{
+           const p=spawn(process.execPath,["-e",childCode,file,String(hold)],{stdio:["pipe","pipe","inherit"]});
+           const done=new Promise((resolve,reject)=>p.once("exit",code=>code===0?resolve():reject(Error("Lock holder exited "+code))));
+           await new Promise((resolve,reject)=>{let s="";p.stdout.on("data",b=>{s+=b;if(s.includes("READY\n"))resolve()});p.once("error",reject);p.once("exit",()=>reject(Error("Holder exited before lock readiness")));});
+           return {p,done,release:()=>p.stdin.end("release\n")};
+          };
+          function read(){const db=new DatabaseSync(file);try{return db.prepare("SELECT * FROM tasks ORDER BY id").all().map(x=>({...x}));}finally{db.close();}}
+          function old(){const db=new DatabaseSync(file);try{assert.equal(db.prepare("PRAGMA busy_timeout").get().timeout,0);return db.prepare("UPDATE tasks SET updated=0 WHERE id=?").run("tracked");}finally{db.close();}}
+          function fixed(){return fixtureDbTransaction(file,db=>db.prepare("UPDATE tasks SET updated=0 WHERE id=?").run("tracked"));}
+          (async()=>{let hold;
+           try{
+            const db=new DatabaseSync(file);db.exec("CREATE TABLE tasks(id TEXT PRIMARY KEY,updated INTEGER);INSERT INTO tasks VALUES('tracked',123),('untouched',456)");db.close();
+            hold=await child(650);
+            const t=performance.now();assert.throws(old,/locked/);const oldMs=performance.now()-t;
+            const p=performance.now();hold.release();const result=fixed(),fixedMs=performance.now()-p;assert.equal(result.changes,1);await hold.done;hold=null;
+            assert.deepEqual(read(),[{id:"tracked",updated:0},{id:"untouched",updated:456}]);
+            console.log("PASS actual old direct SQLite fixture fails locked with busy_timeout=0",Math.round(oldMs),"ms; existing bounded fixtureDbTransaction same UPDATE while holder releases",Math.round(fixedMs),"ms, one row, other unchanged");
+            fixtureDbTransaction(file,db=>db.prepare("UPDATE tasks SET updated=123 WHERE id=?").run("tracked"));
+            hold=await child(0);
+            const q=performance.now();assert.throws(fixed,/locked/);const timeoutMs=performance.now()-q;
+            assert(timeoutMs>=4900&&timeoutMs<10000,timeoutMs);hold.release();await hold.done;hold=null;
+            assert.deepEqual(read(),[{id:"tracked",updated:123},{id:"untouched",updated:456}]);
+            console.log("PASS persistent actual SQLite lock fails closed after bounded",Math.round(timeoutMs),"ms; no task row changed, no swallow/retry");
+           }finally{if(hold){hold.p.kill();await hold.done.catch(()=>{});}fs.rmSync(dir,{recursive:true,force:true});}
+          })().catch(e=>{console.error(e);process.exitCode=1});
+          NODE
+  existing-main-gates:
+    needs: integrity-and-contention
+    uses: ./.github/workflows/ci.yml
