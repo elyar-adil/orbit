@@ -1,0 +1,30 @@
+name: Validate deterministic Preview24 matching GUI teardown
+on:
+  push:
+    branches: [validation/uwa-p24-gui-teardown]
+permissions:
+  contents: read
+jobs:
+  integrity:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+      - name: Verify exact public Preview25 source and isolated fixture-only candidate
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^^)" = 7643d5c6b1e2470007bf7be2e7e2ee8d2c5ee21d
+          test "$(git rev-parse HEAD^:)" = e5ce4a5097a074c8c8c55d466c0afb1668d518db
+          test "$(git rev-parse HEAD^:checks/p24-matching-desktop.cjs)" = beaa57e0b85decef7b4b27f8b3cf358cb08cd458
+          test "$(git rev-parse HEAD^:checks/upgrade-discovery-ssh-ci.sh)" = 02047f96ea8bf8094d65abc9c702f32fcc8cda9d
+          test "$(git diff --name-only HEAD^^ HEAD^)" = "$(printf '%s\n' checks/p24-matching-desktop.cjs checks/upgrade-discovery-ssh-ci.sh)"
+          test "$(git diff --name-only HEAD^ HEAD)" = .github/workflows/validate-p24-matching-gui-teardown.yml
+          node --check checks/p24-matching-desktop.cjs
+          bash -n checks/upgrade-discovery-ssh-ci.sh
+  existing-main-gates:
+    needs: integrity
+    uses: ./.github/workflows/ci.yml
