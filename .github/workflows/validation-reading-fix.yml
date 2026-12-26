@@ -1,0 +1,41 @@
+name: Validation - Uwa reading position fix
+on:
+  push:
+    branches: [validation/uwa-reading-fix]
+permissions:
+  contents: read
+jobs:
+  integrity:
+    if: github.ref == 'refs/heads/validation/uwa-reading-fix'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+      - name: Verify exact Preview26 source parent, reviewed renderer tree and sole workflow overlay
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD^^)" = 915232bd8b9db4626275c46454b3e68dc3b83788
+          test "$(git rev-parse 'HEAD^^{tree}')" = 19412d3ba010d8afc7be9d030fee52db9099af4d
+          test "$(git diff --name-only HEAD^ HEAD)" = .github/workflows/validation-reading-fix.yml
+  focused:
+    needs: integrity
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm ci --no-audit
+      - run: node --test checks/reading-position.test.js
+      - run: npm run build
+      - name: Actual Electron baseline regressions, timeline controls, resize and streaming
+        run: xvfb-run -a node_modules/.bin/electron --no-sandbox checks/reading-position-desktop.cjs
+  full-main:
+    needs: integrity
+    uses: ./.github/workflows/ci.yml
